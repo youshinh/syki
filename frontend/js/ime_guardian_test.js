@@ -747,6 +747,177 @@ function assertParityEverywhere(guardian, text, label) {
 
   ctx.syncCodeBlockIMEModeNow(veEditor);
   assert.strictEqual(veGetValueCalls, 0, 'zero LineBuffer.getValue() calls across edit + sync');
+
+  // 6. IMEGuardian.isInsideCode on LineBuffer without calling LineBuffer.getValue()
+  const inlineBuf = new LineBuffer('plain `code` text\n`open inline\n```\nfenced\n```');
+  let inlineGetValueCalls = 0;
+  inlineBuf.getValue = function () {
+    inlineGetValueCalls++;
+    throw new Error('isInsideCode must not call LineBuffer.getValue()');
+  };
+  guardian.invalidateFenceCache();
+  assert.strictEqual(guardian.isInsideCode(inlineBuf, 5), false, 'before inline backtick');
+  assert.strictEqual(guardian.isInsideCode(inlineBuf, 9), true, 'inside inline backtick pair');
+  assert.strictEqual(guardian.isInsideCode(inlineBuf, 14), false, 'after closing inline backtick');
+  assert.strictEqual(guardian.isInsideCode(inlineBuf, 18), false, 'start of next line col 0');
+  assert.strictEqual(guardian.isInsideCode(inlineBuf, 24), true, 'inside unclosed inline backtick on line 2');
+  assert.strictEqual(guardian.isInsideCode(inlineBuf, 38), true, 'inside fenced code block');
+  assert.strictEqual(inlineGetValueCalls, 0, 'isInsideCode must never call LineBuffer.getValue()');
+
+  // 7. VirtualEditor compositionstart/compositionend + handleZenkakuGuardOnCompositionEnd via recordDelta (zero getValue())
+  const primaryCompStartSrc = extractListenerBlock(appSrc, "editorEl.addEventListener('compositionstart', () => {");
+  const secondaryCompStartSrc = extractListenerBlock(appSrc, "editorSecondary.addEventListener('compositionstart', () => {");
+
+  function makeMockVirtualEditor(initial) {
+    const buf = new LineBuffer(initial);
+    const listeners = new Map();
+    let lastEditLocal = null;
+    let lastEditConsumed = true;
+    let getValueHits = 0;
+    const origGetValue = buf.getValue.bind(buf);
+    buf.getValue = function () {
+      getValueHits++;
+      return origGetValue();
+    };
+    const veObj = {
+      buffer: buf,
+      getLastEdit() {
+        return lastEditLocal && lastEditLocal.version === buf.version ? lastEditLocal : null;
+      },
+      consumeLastEdit() {
+        if (lastEditLocal && !lastEditConsumed && lastEditLocal.version === buf.version) {
+          lastEditConsumed = true;
+          return lastEditLocal;
+        }
+        return null;
+      },
+      applyEdit(start, end, replacement) {
+        const prevSel = { start: ed.selectionStart, end: ed.selectionEnd };
+        const removed = start < end ? buf.slice(start, end) : '';
+        const res = buf.replaceRange(start, end, replacement);
+        const caret = start + res.normText.length;
+        ed.selectionStart = caret;
+        ed.selectionEnd = caret;
+        lastEditLocal = {
+          pos: start,
+          oldEnd: end,
+          newEnd: caret,
+          removed,
+          inserted: res.normText,
+          selBefore: prevSel,
+          selAfter: { start: caret, end: caret },
+          version: buf.version,
+        };
+        lastEditConsumed = false;
+      },
+    };
+    const ed = {
+      selectionStart: buf.totalLength,
+      selectionEnd: buf.totalLength,
+      __sykiVirtualEditor: veObj,
+      get value() { return buf.getValue(); },
+      setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, ev) {
+        for (const fn of (listeners.get(type) || [])) fn(ev);
+      },
+      getValueHits: () => getValueHits,
+      resetValueHits: () => { getValueHits = 0; },
+      peekText: () => buf.lines.join('\n'),
+    };
+    return ed;
+  }
+
+  const vePrimary = makeMockVirtualEditor('hello ');
+  const veSecondary = makeMockVirtualEditor('');
+  const veUndo = TabUndoHistory.createManager({ coalesceMs: 600 });
+  veUndo.syncBaseline('vtab-1', 'hello ');
+  veUndo.syncBaseline('vtab-2', '');
+  const veGuardian = new IMEGuardian();
+
+  const veCtx = vm.createContext({
+    config: { general: { imeGuardian: true } },
+    platformCapabilities: { nativeImeSwitch: true },
+    window: { backend: { setIMEMode() {} } },
+    lastInCodeBlock: false,
+    isComposing: false,
+    suppressAutoHistoryDepth: 0,
+    cachedPrimaryScrollTop: 0,
+    cachedSecondaryScrollTop: 0,
+    activeTabId: 'vtab-1',
+    secondaryTabId: 'vtab-2',
+    pendingCompositionSnap: new WeakMap(),
+    pendingImeRetype: null,
+    autocompleteTimer: null,
+    tabUndoHistory: veUndo,
+    agentBridge: null,
+    editorEl: vePrimary,
+    editorSecondary: veSecondary,
+    imeGuardianInstance: veGuardian,
+    getImeGuardian: () => veGuardian,
+    getActiveEditor: () => vePrimary,
+    getTab: (id) => ({ id }),
+    normalizeZenkakuCode,
+    normalizeZenkakuMarkdownPrefix,
+    shouldSkipCodeZenkakuNormalization,
+    clearGhostText() {},
+    hideCursorAura() {},
+    clearTimeout() {},
+    offerEnglishRetype() {},
+    triggerCursorAuraDebounced() {},
+    onEditorInput() {},
+    replaceRangeWithUndo(ed, from, to, text) {
+      ed.__sykiVirtualEditor.applyEdit(from, to, text);
+    },
+  });
+
+  vm.runInContext(
+    `${commitImeFnSrc}\n${guardFnSrc}\n${primaryCompStartSrc}\n${primaryCompEndSrc}\n${secondaryCompStartSrc}\n${secondaryCompEndSrc}`,
+    veCtx
+  );
+
+  // 7a. Normal Japanese commit in primary VirtualEditor: zero getValue() calls, atomic delta recorded
+  vePrimary.resetValueHits();
+  vePrimary.dispatch('compositionstart', {});
+  vePrimary.__sykiVirtualEditor.applyEdit(6, 6, '日本語');
+  vePrimary.dispatch('compositionend', { data: '日本語' });
+  assert.strictEqual(vePrimary.getValueHits(), 0, 'primary normal IME commit must not call LineBuffer.getValue()');
+  assert.strictEqual(vePrimary.peekText(), 'hello 日本語');
+  const uPrim = veUndo.undo('vtab-1', vePrimary.peekText());
+  assert.strictEqual(uPrim.text, 'hello ', 'primary IME commit undone via recordDelta');
+  const rPrim = veUndo.redo('vtab-1', uPrim.text);
+  assert.strictEqual(rPrim.text, 'hello 日本語', 'primary IME commit redone cleanly');
+
+  // 7b. Zenkaku prefix rewrite in secondary VirtualEditor: two-step atomic undo with zero getValue() calls
+  veSecondary.resetValueHits();
+  veSecondary.dispatch('compositionstart', {});
+  veSecondary.__sykiVirtualEditor.applyEdit(0, 0, '＃　');
+  veSecondary.dispatch('compositionend', { data: '＃　' });
+  assert.strictEqual(veSecondary.getValueHits(), 0, 'secondary Zenkaku IME commit + guard must not call LineBuffer.getValue()');
+  assert.strictEqual(veSecondary.peekText(), '# ');
+  const uSec1 = veUndo.undo('vtab-2', veSecondary.peekText());
+  assert.strictEqual(uSec1.text, '＃　', 'first Ctrl+Z restores committed Zenkaku text');
+  const uSec2 = veUndo.undo('vtab-2', uSec1.text);
+  assert.strictEqual(uSec2.text, '', 'second Ctrl+Z restores pre-composition text');
+
+  // 7c. Empty/cancelled composition does not call getValue()
+  vePrimary.resetValueHits();
+  vePrimary.dispatch('compositionstart', {});
+  vePrimary.__sykiVirtualEditor.applyEdit(9, 9, '');
+  vePrimary.dispatch('compositionend', { data: '' });
+  assert.strictEqual(vePrimary.getValueHits(), 0, 'cancelled IME composition must not call LineBuffer.getValue()');
+
+  // 7d. Fallback when tabUndoHistory has no baseline yet: recordDelta returns false and falls back to record()
+  veCtx.activeTabId = 'vtab-nobase';
+  vePrimary.dispatch('compositionstart', {});
+  vePrimary.__sykiVirtualEditor.applyEdit(9, 9, '追加');
+  vePrimary.dispatch('compositionend', { data: '追加' });
+  const uNoBase = veUndo.undo('vtab-nobase', vePrimary.peekText());
+  assert.ok(uNoBase, 'fallback to record() must preserve undo when tab has no baseline yet');
+  assert.strictEqual(uNoBase.text, 'hello 日本語', 'fallback undo restores pre-composition text');
 })();
 
 (function editorKeydownImeCompositionGuardCases() {
