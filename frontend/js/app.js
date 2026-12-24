@@ -4136,15 +4136,7 @@
     return paneForSelect() === 'secondary' ? secondaryTabId : activeTabId;
   }
 
-  // Tab strip overflow (tab_overflow.js): "+" and the All tabs button stay in reach, cut-off ends fade, each strip's selected tab is scrolled
-  // into view. The tabs stand in columns on the window's edges (the left page's strip and, with two note pages, the right page's: one
-  // shared list), and the list of all tabs opens beside the left strip.
-  // renderTabs tells it what changed (a strip does not depend on which page has the focus: each marks its own page's note); with tabs that
-  // fit it draws nothing. Built on first use
-  // (null when the page has no tab_overflow.js or no #tabs-scroll).
-  // Where the list of all tabs hangs: beside the left strip as it is when it is open. The strip widens over the text under the pointer, and
-  // the list opened from the palette or a key (the pointer far away) must not be placed at the width of the collapsed strip, nor sit in
-  // the middle of the text once the pointer leaves the strip it was opened from.
+  // Tab strip overflow (tab_overflow.js): built on first use; anchors All tabs beside the expanded left strip.
   function stripListAnchor() {
     const root = byId('tab-index-left');
     return {
@@ -5345,17 +5337,7 @@
     }
   }
 
-  // ---- The four displays (v2, js/view_layout.js): one page, two editors, the editor with the preview beside it, the preview alone. ----
-  // The state is the three variables above; this puts its name on <body data-view="page|pair|side|preview"> and the stylesheet reads that one
-  // attribute (css/style.css). It is called by the four functions that change the state, after they have changed it. Cheap to repeat: it writes
-  // only when the display changed.
-  //
-  // A sheet of paper (side, preview) lies on a desk, and the wheel should work over the desk too. That takes a wheel listener, and a wheel
-  // listener has a price that nothing else in the page pays while it scrolls: with one on the page, every wheel event is also handed to the main
-  // thread, which has to find its target in the tree first (about 6 ms in the preview of an 80,000-line note: 755 ms over a 4 s scroll, measured).
-  // So the wheel listener is on only while the pointer is over the desk (a pointerover that lands on the desk puts it on, one that lands on
-  // anything else takes it off, and so does the pointer leaving the window); over the sheet and the editor the wheel is nobody's but the browser's,
-  // and the pointer listener itself exists only in the two displays that have a desk. On the other displays nothing listens to anything.
+  // Four view modes (js/view_layout.js): syncs <body data-view="page|pair|side|preview"> and attaches desk wheel listener only while hovered.
   let currentView = 'page';
   let deskWatch = false; // the pointer is watched (a display with a desk is on screen)
   let deskWheelOn = false; // the wheel listener is on (the pointer is over the desk)
@@ -6293,15 +6275,7 @@
     }, livePreviewDelay(livePreviewCostMs));
   }
 
-  // --- Links in an HTML note's preview -------------------------------------------------------------------
-  // The preview frame runs the note's own scripts next to a small helper that reports a click on a link
-  // (renderHtmlPreviewTo). The note can send the same message without any click, so a message is only
-  // believed when it comes from one of our preview frames, names an http(s) address, and follows a real
-  // click inside the frame. Such a click gives this window transient user activation (navigator.userActivation),
-  // which a script cannot create. Our own keys and clicks give it too (opening the preview with Ctrl+P is one),
-  // and then a click in the frame cannot be told from a script that starts running right away: a message
-  // that arrives within HTML_LINK_ACTIVATION_MS of our own input is refused and the user is asked to click again.
-  // Nothing here runs until an HTML note is previewed.
+  // HTML preview link clicks: allow only http(s) messages from our preview frames with transient user activation outside HTML_LINK_ACTIVATION_MS.
   const HTML_LINK_ACTIVATION_MS = 6000; // browsers keep an activation for 5 s (Chromium, Firefox); a little more
   let lastOwnInputAt = -Infinity;       // performance.now() of the last key / pointer event this window received itself
   let ownInputTracked = false;
@@ -7296,17 +7270,7 @@
   bindPreviewLinkInterceptor(previewPane);
   bindPreviewLinkInterceptor(secondaryPreviewPane);
 
-  // The printer button of the preview. On Windows it opens the print panel (print_panel.js: the pages as they will be printed beside
-  // their settings, then "Save as PDF" or "Print..."; WebView2 makes the PDF). On a Mac it opens the system's own print dialog
-  // (NSPrintOperation, backend.printSystem; "PDF > Save as PDF" is in that dialog), because WKWebView has no window.print() and no
-  // PDF engine of ours. print_preview.js and print_panel.js are loaded on the first press and prepare the diagrams and the images;
-  // css/print.css is the paper look (it applies only while printing). Without the backend that makes the PDF (a page that is not the
-  // app) the press opens the system's print dialog alone.
-  // Two buttons: the one at the top right of the full preview, and the one in the header of the pane that shows the preview beside the
-  // editor (the side preview, which can be another note than the one in the editor). While something is printed from the side pane,
-  // <body data-print-pane="secondary"> tells css/print.css to print that pane and not the full preview.
-  // Expand truncated Markdown or CSV/TSV previews in place for printing/PDF export,
-  // returning an idempotent cleanup callback that restores the capped view and scroll position.
+  // The printer button of the preview. Opens Windows print panel or macOS print dialog; expands truncated previews with cleanup.
   function expandPreviewForPrint(pane, tab) {
     if (!pane || pane.classList.contains('html-mode')) return () => {};
     if (pane.classList.contains('table-mode')) {
@@ -7818,17 +7782,7 @@
       return;
     }
     ghostHasDom = true;
-    // #ghost-overlay only ever draws prefix (invisible) + suggestion (colored): it never
-    // redraws whatever real text already follows the caret. #editor sits ON TOP of it
-    // (z-index 2 vs 1) and is fully opaque, so real text sitting on the SAME LINE as the
-    // caret paints straight over the suggestion and hides it completely — a plain
-    // <textarea> can't dim part of its own content to make room. Only guard against that:
-    // text on LATER lines (the common case — writing mid-document with more paragraphs
-    // below) never overlaps a suggestion drawn right after the caret on its own line, so
-    // checking the whole rest of the document here (as an earlier version of this guard
-    // did) was overbroad and hid suggestions almost everywhere. Sliced from the actual
-    // caret, not from prefix.length: a caller's prefix is normally the text up to the
-    // caret, but what matters here is where the caret really is right now.
+    // Guard only against opaque text on the same line after the actual caret overlapping #ghost-overlay.
     const caretNow = editorEl.selectionStart;
     const valueNow = editorEl.value;
     const nextNewline = valueNow.indexOf('\n', caretNow);
@@ -17985,18 +17939,7 @@ OUTPUT FORMAT:
     // SlotAgent captures every Ctrl+Enter variant in the editor to run a slot, so none of these could ever fire.
     'Ctrl+Enter', 'Ctrl+Shift+Enter', 'Ctrl+Alt+Enter', 'Ctrl+Shift+Alt+Enter',
     'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+A', 'Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+Y'];
-  // macOS: the native app/Edit menu's key equivalents consume these before the
-  // WKWebView's keydown handler ever runs, so binding a user shortcut to one of
-  // them would be just as silently useless as the Windows list above. Ctrl+Tab
-  // is kept too — this app hardcodes it for tab cycling on every platform, and
-  // it must stay physical Ctrl on macOS (Cmd+Tab is the system app switcher).
-  // Cmd+, is reserved for the same reason as Windows' Ctrl+, (the app itself
-  // hardcodes a Cmd/Ctrl+, fallback to open Settings, independent of isMac —
-  // see the "Open Settings shortcut" check in the global keydown handler).
-  // F11 is NOT reserved here: macOS' own Mission Control already intercepts it
-  // before it ever reaches the WKWebView, and the app's mac default for
-  // toggleFullscreen is 'Ctrl+Cmd+F', not F11, so nothing in this app is actually
-  // depending on F11 arriving as a keydown on macOS.
+  // macOS reserved combos (native menu equivalents, hardcoded Ctrl+Tab, and Cmd+,; F11 is handled by macOS Mission Control).
   const RESERVED_SYSTEM_SHORTCUTS_MAC = [
     'Ctrl+Tab', 'Cmd+,', 'Cmd+Q', 'Cmd+H', 'Cmd+Option+H', 'Cmd+M',
     'Cmd+Z', 'Cmd+Shift+Z', 'Cmd+X', 'Cmd+C', 'Cmd+V', 'Cmd+A', 'Cmd+Tab', 'Cmd+Space',
@@ -18042,24 +17985,7 @@ OUTPUT FORMAT:
     return actionKey;
   }
 
-  // One-time migration + ongoing safety net for macOS shortcut configs, run
-  // after every config load (local, backend-synced, or imported):
-  //  - Older builds defaulted Zen Mode to Cmd+Shift+Z, which the native Edit
-  //    menu's Redo now consumes before the WKWebView ever sees the keydown
-  //    (Zen was permanently unreachable). Move stale configs onto the new
-  //    default (Ctrl+Cmd+Z).
-  //  - A Windows-authored config can fold to a mac-reserved combo once Ctrl is
-  //    remapped to Cmd (see matchShortcut's mac branch) — e.g. replace:
-  //    'Ctrl+H' becomes Cmd+H (Hide App), silently breaking that action since
-  //    the native menu consumes the keystroke first. Fall back to that
-  //    action's own mac default instead, but only when the configured combo
-  //    differs from that default already: some defaults (like minimize's
-  //    Cmd+M) are deliberately in the reserved list and must be left alone.
-  // `showToast` is false for the earliest, synchronous local-storage load (so
-  // the user isn't shown a toast before the UI has even painted); the
-  // authoritative backend config load passes true.
-  // Set when a migration below changed a binding; syncBackendConfig saves the config once so the
-  // change (and its notice) does not repeat on every start.
+  // macOS shortcut migration & safety net: move stale Zen Cmd+Shift+Z -> Ctrl+Cmd+Z and fall back mac-reserved Windows bindings to mac defaults.
   let shortcutMigrationDirty = false;
 
   // "Insert line below/above" used to default to Ctrl/Cmd+Enter and Ctrl/Cmd+Shift+Enter. SlotAgent
