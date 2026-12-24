@@ -36,3 +36,39 @@ pub mod webview_csp;
 
 /// Version reported by the CLI, the GUI banner and the `info` RPC.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Strips an ASCII prefix from `s` case-insensitively, returning the remaining suffix.
+pub fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_ascii_prefix_ignore_case;
+
+    #[test]
+    fn strip_ascii_prefix_ignore_case_handles_case_mismatch_and_utf8() {
+        assert_eq!(
+            strip_ascii_prefix_ignore_case("HTTPS://example.com/path", "https://"),
+            Some("example.com/path")
+        );
+        assert_eq!(
+            strip_ascii_prefix_ignore_case("VOICE-20260401-123456.wav", "voice-"),
+            Some("20260401-123456.wav")
+        );
+        assert_eq!(
+            strip_ascii_prefix_ignore_case("Prefix日本語", "prefix"),
+            Some("日本語")
+        );
+        assert_eq!(strip_ascii_prefix_ignore_case("abc", ""), Some("abc"));
+        assert_eq!(strip_ascii_prefix_ignore_case("http://x", "https://"), None);
+        assert_eq!(strip_ascii_prefix_ignore_case("hi", "hello"), None);
+        assert_eq!(strip_ascii_prefix_ignore_case("", "a"), None);
+    }
+}
