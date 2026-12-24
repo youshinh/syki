@@ -86,12 +86,12 @@ assert.match(
   '.hint-toggle must size to var(--target-min) x var(--target-min)'
 );
 assert.match(
-  cleanStyle,
+  cleanModals,
   /#settings-modal\s+input\[type="checkbox"\]\s*\{[^}]*height:\s*var\(--target-min\)/s,
   '#settings-modal input[type="checkbox"] must expand hit height to var(--target-min)'
 );
 assert.match(
-  cleanStyle,
+  cleanModals,
   /#settings-modal\s+\.settings-adv-toggle\s+input\[type="checkbox"\]\s*\{[^}]*height:\s*var\(--target-min\)/s,
   'compact advanced toggle checkbox must also maintain var(--target-min) height'
 );
@@ -441,8 +441,8 @@ assert.ok(
   '.pii-dict-item-remove must not clamp width or height to 18px'
 );
 assert.match(
-  cleanModals,
-  /\.pii-dict-item-remove\s*\{[^}]*width:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  cleanStyle,
+  /\.pii-dict-item-remove(?:,\s*\.tab-item\s+\.tab-close)?\s*\{[^}]*width:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
   '.pii-dict-item-remove must set width, height, min-width, and min-height to var(--target-min)'
 );
 assert.match(

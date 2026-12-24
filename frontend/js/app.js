@@ -19,38 +19,6 @@
     agentNoticeDelayMs: 4000
   }, (typeof window !== 'undefined' && window.__SYKI_BOOT_POLICY && typeof window.__SYKI_BOOT_POLICY === 'object') ? window.__SYKI_BOOT_POLICY : {}));
 
-  const urlParams = (typeof window !== 'undefined' && window.location) ? new URLSearchParams(window.location.search) : null;
-  const isSecondaryWindow = !!(urlParams && urlParams.has('win'));
-  const initialWindowSplitAgent = !!(urlParams && urlParams.get('split') === 'agent');
-  const initialWindowFile = (urlParams && urlParams.get('file')) || '';
-
-  let secondaryClosePromptOpen = false;
-  if (typeof window !== 'undefined') {
-    window.__sykiRequestCloseWindow = async function () {
-      if (secondaryClosePromptOpen) return;
-      const dirtyTabs = tabs.filter((tab) => tab && tab.isDirty);
-      if (dirtyTabs.length > 0 && typeof showConfirmModal === 'function') {
-        secondaryClosePromptOpen = true;
-        try {
-          const ok = await showConfirmModal({
-            title: t('confirmTitle', 'Confirm'),
-            message: t('unsavedCloseWindowConfirm', 'There are unsaved changes in this window. Close without saving?'),
-            okLabel: t('closeWindowAction', 'Close'),
-            safeDefault: true
-          });
-          if (!ok) return;
-        } finally {
-          secondaryClosePromptOpen = false;
-        }
-      }
-      if (typeof window.backend_forceQuit === 'function') {
-        window.backend_forceQuit();
-      } else if (window.backend && typeof window.backend.forceQuit === 'function') {
-        window.backend.forceQuit();
-      }
-    };
-  }
-
   // State
   let tabs = [];
   let closedTabs = [];
@@ -3521,7 +3489,7 @@
     clearGhostText();
     if (activeTabId) {
       const prevTab = getTab(activeTabId);
-      if (prevTab && editorEl) {
+      if (prevTab && editorEl && !prevTab.needsDiskHydration && !prevTab.needsBackendHydration) {
         prevTab.content = editorEl.value;
         prevTab._contentDirty = false;
         prevTab._contentDirtyEditor = null;
@@ -4113,11 +4081,6 @@
         verifyRestoredTabsAgainstDisk();
       }, 500);
     }
-  };
-
-  window.__onNewTabRequested = function () {
-    createTab();
-    refocusActiveEditor();
   };
 
   // Get the tab corresponding to the currently active pane
@@ -5778,7 +5741,7 @@
     if (seq !== secondaryPaneSeq || !secondaryPane) return 0;
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
-      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
+      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor' && !prevSecTab.needsDiskHydration && !prevSecTab.needsBackendHydration) {
         prevSecTab.content = editorSecondary.value;
         prevSecTab.cursorPos = editorSecondary.selectionStart;
       }
@@ -9567,38 +9530,9 @@
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
   // and the item says which model answers. Every toggle is the function the rest of the app already uses.
   function reopenAskBarForDownload(kind) {
-    const isDiagram = kind === 'diagram' || (!liteDownloading && diagramDownloading);
-    if (!isAskBarOpen()) {
-      openInlinePromptBar();
-    }
-    if (isDiagram) {
-      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = true;
-      syncInlinePromptDiagramState();
-      const pct = (typeof diagramDownloadPct === 'number' && Number.isFinite(diagramDownloadPct)) ? diagramDownloadPct : 0;
-      const statusText = (inlinePromptDiagramStatus && inlinePromptDiagramStatus.textContent)
-        ? undefined
-        : t('sykiDiagramInstallPreparing');
-      setInlineDiagramInstallUi({ active: true, pct, statusText });
-      if (btnInlineDiagramCancel && !btnInlineDiagramCancel.classList.contains('hidden')) {
-        btnInlineDiagramCancel.focus();
-      }
-      return;
-    }
-    if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
-    syncInlinePromptDiagramState();
-    setInlinePromptSetupState(false);
-    setInlinePromptChoiceState(true);
-    if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
-    const pct = (typeof liteDownloadPct === 'number' && Number.isFinite(liteDownloadPct)) ? liteDownloadPct : 0;
-    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-    const model = (preset && preset.defaultModel) || 'syki-lite-v7';
-    const statusText = (inlinePromptLiteStatus && inlinePromptLiteStatus.textContent)
-      ? undefined
-      : t('aiChoiceLitePreparing', { model });
-    setInlineLiteInstallUi({ active: true, pct, statusText });
-    if (btnAiChoiceLiteCancel && !btnAiChoiceLiteCancel.classList.contains('hidden')) {
-      btnAiChoiceLiteCancel.focus();
-    }
+    const m = _setMod();
+    if (m) return m.reopenAskBarForDownload(kind);
+    return ensureDeferredBootScripts().then(() => { const s = _setMod(); if (s) s.reopenAskBarForDownload(kind); });
   }
 
   let statusAiInitialized = false;
@@ -10535,9 +10469,10 @@
     // parity with the primary editor. Ghost text / IME suggestion acceptance is deliberately
     // NOT wired here: that overlay (#ghost-overlay) only ever renders over the primary pane.
     editorSecondary.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e) || isComposing) return;
       if (handleUndoRedoKeydown(editorSecondary, e)) return;
       if (handleEditorSmartKeydown(editorSecondary, e)) return;
-      const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
+      const isTabKey = e.key === 'Tab' || e.code === 'Tab';
       if (isTabKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         applyTabIndent(editorSecondary, e);
       }
@@ -10882,11 +10817,12 @@
   // Editor specific keydown (Smart Enter/Auto-pair, Tab key & Shift+Tab handling to keep focus inside editor)
   editorEl.addEventListener('keydown', (e) => {
     hideCursorAura(false);
+    if (isImeComposingKey(e) || isComposing) return;
 
     if (handleUndoRedoKeydown(editorEl, e)) return;
     if (handleEditorSmartKeydown(editorEl, e)) return;
 
-    const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
+    const isTabKey = e.key === 'Tab' || e.code === 'Tab';
     if (isTabKey) {
       // Ctrl+Tab is the note-switch shortcut (and Quick Actions' "move highlight"): it
       // must not indent the note it is leaving.
@@ -11356,6 +11292,7 @@
       window: window,
       label: t('immersiveExitTitle'),
       isImmersive: () => document.body.classList.contains('zen-mode') || document.body.classList.contains('is-fullscreen'),
+      isSuppressed: () => window.ImmersiveExit.isOverlaySuppressed(document, window),
       onExit: () => {
         if (document.body.classList.contains('is-fullscreen')) toggleFullscreen();
         if (document.body.classList.contains('zen-mode')) toggleZenMode();
@@ -14224,6 +14161,10 @@ OUTPUT FORMAT:
         movedUp: t('layoutMovedUp'),
         movedDown: t('layoutMovedDown'),
         locked: t('layoutAlwaysShown')
+      },
+      onChange: () => {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.notifyUserEdit === 'function') ctrl.notifyUserEdit();
       }
     };
     layoutApi.renderEditor('toolbar', layoutToolbarHostEl, layoutApi.ensureLayout(config, 'toolbar'), opts);
@@ -18969,6 +18910,8 @@ OUTPUT FORMAT:
   // Session Management (Unsaved documents & Tabs Persistence)
   let sessionSaveTimer = null;
   const SESSION_FORMAT_VERSION = 2;
+  const LOCAL_SESSION_CONTENT_MAX_BYTES = 256 * 1024;
+  let localSessionTextEncoder = null;
   // Per-tab content revision tracker: O(1) reference comparison on persistedContent(t)
   // bumps contentRev only when the tab's persisted content actually changes.
   const tabContentTracker = new WeakMap();
@@ -18977,9 +18920,20 @@ OUTPUT FORMAT:
   // Deduplicates concurrent disk rehydration reads for clean file-backed tabs.
   const diskHydrationInFlight = new Map();
 
+  function estimateUtf8BytesForLocalCap(str) {
+    if (typeof str !== 'string' || str.length === 0) return 0;
+    if (str.length > LOCAL_SESSION_CONTENT_MAX_BYTES) return str.length;
+    if (str.length * 3 <= LOCAL_SESSION_CONTENT_MAX_BYTES) return str.length;
+    if (typeof TextEncoder === 'function') {
+      if (!localSessionTextEncoder) localSessionTextEncoder = new TextEncoder();
+      return localSessionTextEncoder.encode(str).byteLength;
+    }
+    return str.length * 2;
+  }
+
   function syncActiveEditorsIntoTabs() {
     const primaryTab = getTab(activeTabId);
-    if (primaryTab && editorEl && !primaryTab.needsDiskHydration) {
+    if (primaryTab && editorEl && !primaryTab.needsDiskHydration && !primaryTab.needsBackendHydration) {
       primaryTab.content = editorEl.value;
       primaryTab._contentDirty = false;
       primaryTab._contentDirtyEditor = null;
@@ -18987,7 +18941,7 @@ OUTPUT FORMAT:
     }
     if (isSplitMode && secondaryTabId && secondaryViewMode === 'editor' && editorSecondary) {
       const secTab = getTab(secondaryTabId);
-      if (secTab && !secTab.needsDiskHydration) {
+      if (secTab && !secTab.needsDiskHydration && !secTab.needsBackendHydration) {
         secTab.content = editorSecondary.value;
         secTab._contentDirty = false;
         secTab._contentDirtyEditor = null;
@@ -19061,14 +19015,15 @@ OUTPUT FORMAT:
   }
 
   // Compact localStorage snapshot: manifest metadata + content ONLY for the active pane
-  // (and secondary pane when split) so first paint stays synchronous without writing
-  // multi-MB background tabs to localStorage.
+  // (and secondary pane when split) when under LOCAL_SESSION_CONTENT_MAX_BYTES so first paint
+  // stays synchronous for typical notes without writing multi-MB notes to localStorage.
   function buildLocalSessionJson() {
     syncActiveEditorsIntoTabs();
     const manifest = buildCompactSessionManifest((tab) => {
-      if (tab.id === activeTabId) return !tab.needsDiskHydration;
-      if (isSplitMode && secondaryTabId && tab.id === secondaryTabId) return !tab.needsDiskHydration;
-      return false;
+      const isActivePaneTab = tab.id === activeTabId || (isSplitMode && secondaryTabId && tab.id === secondaryTabId);
+      if (!isActivePaneTab || tab.needsDiskHydration || tab.needsBackendHydration) return false;
+      const text = persistedContent(tab);
+      return typeof text === 'string' && estimateUtf8BytesForLocalCap(text) <= LOCAL_SESSION_CONTENT_MAX_BYTES;
     });
     return JSON.stringify(manifest);
   }
@@ -19076,7 +19031,7 @@ OUTPUT FORMAT:
   // Incremental delta payload for saveSessionDelta / saveSessionDeltaSync:
   // sends the compact manifest, persistedContent(t) ONLY for dirty/untitled tabs whose
   // contentRev changed since the last acknowledged save, and removeBuffers for closed
-  // or newly clean tabs.
+  // or newly clean tabs. Returns a structured object so WebView2 IPC serializes once.
   function buildSessionDeltaPayload() {
     syncActiveEditorsIntoTabs();
     const buffers = Object.create(null);
@@ -19088,6 +19043,7 @@ OUTPUT FORMAT:
       const tab = tabs[i];
       if (!shouldPersistTabBuffer(tab)) continue;
       liveBufferIds.add(tab.id);
+      if (tab.needsBackendHydration) continue;
       const { content, contentRev } = syncTabContentRev(tab);
       if (acknowledgedBufferRevs.get(tab.id) !== contentRev) {
         buffers[tab.id] = typeof content === 'string' ? content : '';
@@ -19105,12 +19061,12 @@ OUTPUT FORMAT:
 
     const manifest = buildCompactSessionManifest(() => false);
     return {
-      deltaJson: JSON.stringify({
+      delta: {
         manifest: manifest,
         buffers: buffers,
         bufferRevs: bufferRevs,
         removeBuffers: removeBuffers
-      }),
+      },
       sentBufferRevs: sentBufferRevs,
       removeBuffers: removeBuffers
     };
@@ -19155,6 +19111,7 @@ OUTPUT FORMAT:
   }
 
   function writeLocalSessionCache() {
+    if (config.general.restoreSession === false) return '';
     const localJson = buildLocalSessionJson();
     try {
       localStorage.setItem('syki_session_v1', localJson);
@@ -19193,9 +19150,10 @@ OUTPUT FORMAT:
   let sessionSaveInFlight = null;
   let sessionSavePending = false;
   let sessionSavePendingSync = false;
+  let sessionSavePendingLocalCache = false;
 
   async function performSessionSavePass(useSync, skipLocalCache) {
-    if (isSecondaryWindow || config.general.restoreSession === false) return;
+    if (config.general.restoreSession === false) return;
     cancelPendingSessionSaveTimer();
     if (!skipLocalCache) writeLocalSessionCache();
 
@@ -19203,14 +19161,14 @@ OUTPUT FORMAT:
     const hasAsync = !!(window.backend && typeof window.backend.saveSessionDelta === 'function');
     if (!hasSync && !hasAsync) return;
 
-    const { deltaJson, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
+    const { delta, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
     try {
       if (useSync && hasSync) {
-        await window.backend.saveSessionDeltaSync(deltaJson);
+        await window.backend.saveSessionDeltaSync(delta);
       } else if (hasAsync) {
-        await window.backend.saveSessionDelta(deltaJson);
+        await window.backend.saveSessionDelta(delta);
       } else {
-        await window.backend.saveSessionDeltaSync(deltaJson);
+        await window.backend.saveSessionDeltaSync(delta);
       }
       commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
     } catch (e) {
@@ -19218,30 +19176,35 @@ OUTPUT FORMAT:
     }
   }
 
-  function enqueueSessionSave(useSync) {
-    if (isSecondaryWindow || config.general.restoreSession === false) {
+  function enqueueSessionSave(useSync, options) {
+    if (config.general.restoreSession === false) {
       return Promise.resolve();
     }
     cancelPendingSessionSaveTimer();
-    writeLocalSessionCache();
+    const shouldWriteLocalCache = !!(useSync || (options && options.writeLocalCache));
+    if (shouldWriteLocalCache) {
+      writeLocalSessionCache();
+    }
 
     if (sessionSaveInFlight) {
       sessionSavePending = true;
       if (useSync) sessionSavePendingSync = true;
+      if (shouldWriteLocalCache) sessionSavePendingLocalCache = true;
       return sessionSaveInFlight;
     }
 
     const runLoop = (async () => {
       let nextSync = !!useSync;
-      let firstPass = true;
+      let nextWriteLocalCache = false;
       try {
         while (true) {
           sessionSavePending = false;
           sessionSavePendingSync = false;
-          await performSessionSavePass(nextSync, firstPass);
-          firstPass = false;
+          sessionSavePendingLocalCache = false;
+          await performSessionSavePass(nextSync, !nextWriteLocalCache);
           if (!sessionSavePending) break;
           nextSync = sessionSavePendingSync;
+          nextWriteLocalCache = sessionSavePendingLocalCache;
         }
       } finally {
         sessionSaveInFlight = null;
@@ -19308,8 +19271,10 @@ OUTPUT FORMAT:
       const content = hasContent ? r.content : '';
       const isDirty = r.isDirty === true;
       const needsDiskHydration = !!(path && !isDirty && !hasContent);
+      const needsBackendHydration = !!(r.hasBuffer === true && !hasContent);
+      const preserveCursorPos = needsDiskHydration || needsBackendHydration;
       const cursorPos = Number.isFinite(r.cursorPos)
-        ? (needsDiskHydration ? Math.max(0, Math.floor(r.cursorPos)) : Math.min(Math.max(0, Math.floor(r.cursorPos)), content.length))
+        ? (preserveCursorPos ? Math.max(0, Math.floor(r.cursorPos)) : Math.min(Math.max(0, Math.floor(r.cursorPos)), content.length))
         : content.length;
       const tab = {
         id: id,
@@ -19324,6 +19289,7 @@ OUTPUT FORMAT:
         attachTabContentAccessor(tab, content);
       }
       if (needsDiskHydration) tab.needsDiskHydration = true;
+      if (needsBackendHydration) tab.needsBackendHydration = true;
       if (Number.isInteger(r.contentRev) && r.contentRev >= 0) tab.contentRev = r.contentRev;
       if (typeof r.diskSig === 'string') tab.diskSig = r.diskSig;
       if (typeof r.eol === 'string') tab.eol = r.eol;
@@ -19345,6 +19311,10 @@ OUTPUT FORMAT:
     const restoredTabs = sessionData ? normalizeSessionTabs(sessionData.tabs) : [];
     if (restoredTabs.length > 0) {
       tabs = restoredTabs;
+      // Clear active/secondary IDs before selecting restored tabs so selectTab()/openSplitEditor()
+      // do not overwrite freshly hydrated backend tab content with stale/empty editor DOM values.
+      activeTabId = null;
+      secondaryTabId = null;
       tabCounter = Number.isInteger(sessionData.tabCounter) && sessionData.tabCounter > 0 ? sessionData.tabCounter : tabs.length + 1;
       const asId = (id) => (id == null ? '' : String(id));
       const targetTabId = tabs.some(t => t.id === asId(sessionData.activeTabId))
@@ -19413,7 +19383,6 @@ OUTPUT FORMAT:
   }
 
   function loadLocalSessionSync() {
-    if (isSecondaryWindow) return false;
     try {
       const str = localStorage.getItem('syki_session_v1') || localStorage.getItem('md_notepad_session_v1');
       if (str) {
@@ -19425,14 +19394,18 @@ OUTPUT FORMAT:
     return false;
   }
 
-  // Save session on window close or tab visibility change
+  // Save session on window close, blur, or tab visibility change
   window.addEventListener('beforeunload', () => {
     flushSessionSaveSync();
   });
 
+  window.addEventListener('blur', () => {
+    writeLocalSessionCache();
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      savePersistentSession();
+      enqueueSessionSave(false, { writeLocalCache: true });
     }
   });
 
@@ -20111,8 +20084,8 @@ OUTPUT FORMAT:
       // Check if a file path was passed via CLI argument or double-clicked from Explorer / Finder
       // The file is opened as one more tab AFTER the session, the workspace and the settings are restored (below): a start with a
       // file is still a normal start, it only adds a tab.
-      const startupFilePromise = (!isSecondaryWindow && window.backend && window.backend.getStartupFile) ? Promise.resolve().then(() => window.backend.getStartupFile()) : null;
-      const sessionPromise = (!isSecondaryWindow && config.general.restoreSession !== false && window.backend && window.backend.getSession) ? Promise.resolve().then(() => window.backend.getSession()) : null;
+      const startupFilePromise = (window.backend && window.backend.getStartupFile) ? Promise.resolve().then(() => window.backend.getStartupFile()) : null;
+      const sessionPromise = (config.general.restoreSession !== false && window.backend && window.backend.getSession) ? Promise.resolve().then(() => window.backend.getSession()) : null;
       if (window.backend && window.backend.getConfig) {
         window.backend.__preloadedConfig = Promise.resolve().then(() => window.backend.getConfig());
         window.backend.__preloadedConfig.catch(() => {});
@@ -20135,13 +20108,13 @@ OUTPUT FORMAT:
       let sessionUnreadable = false;
       if (sessionPromise) {
         try {
-          const backendSessionStr = await sessionPromise;
-          if (backendSessionStr) {
+          const backendSessionRaw = await sessionPromise;
+          if (backendSessionRaw) {
             backendSessionFound = true;
-            if (restored && (backendSessionStr === lastRestoredSessionRaw || isEquivalentSession(backendSessionStr, lastRestoredSessionRaw))) {
+            if (restored && (backendSessionRaw === lastRestoredSessionRaw || isEquivalentSession(backendSessionRaw, lastRestoredSessionRaw))) {
               // Local session matches open tabs; skip redundant DOM rebuild, but still sync history & acks.
-              const backendData = JSON.parse(backendSessionStr);
-              if (backendSessionStr !== lastRestoredSessionRaw) {
+              const backendData = typeof backendSessionRaw === 'string' ? JSON.parse(backendSessionRaw) : backendSessionRaw;
+              if (backendSessionRaw !== lastRestoredSessionRaw) {
                 if (backendData && typeof backendData === 'object') {
                   if (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function') {
                     closedTabs = window.TabStrip.normalizeClosedTabs(backendData.closedTabs);
@@ -20150,11 +20123,11 @@ OUTPUT FORMAT:
                     recentFiles = window.TabStrip.normalizeRecentFiles(backendData.recentFiles);
                   }
                 }
-                lastRestoredSessionRaw = backendSessionStr;
+                lastRestoredSessionRaw = backendSessionRaw;
               }
               seedAcknowledgedBuffersFromBackend(backendData);
             } else {
-              const sessionData = JSON.parse(backendSessionStr);
+              const sessionData = typeof backendSessionRaw === 'string' ? JSON.parse(backendSessionRaw) : backendSessionRaw;
               if (sessionData && Array.isArray(sessionData.tabs) && sessionData.tabs.length > 0) {
                 // Preserve already-painted localStorage content for clean file-backed tabs
                 // when backend manifest intentionally omitted their content.
@@ -20171,7 +20144,7 @@ OUTPUT FORMAT:
                 }
                 restoreSessionFromData(sessionData);
                 seedAcknowledgedBuffersFromBackend(sessionData);
-                lastRestoredSessionRaw = backendSessionStr;
+                lastRestoredSessionRaw = backendSessionRaw;
                 if (!(sessionData.isSplitMode && sessionData.activePane === 'secondary')) {
                   focusEditorAtEnd(true);
                 }
@@ -20192,27 +20165,6 @@ OUTPUT FORMAT:
       } else if (startupError) {
         // Go's message names the file; say what was being done as well, so a failed start-up file is not a silent blank note.
         showMessage(t('startupFileFailed', { err: startupError }), 8000, { important: true });
-      }
-      if (isSecondaryWindow) {
-        if (initialWindowFile && window.backend && typeof window.backend.readFileByPath === 'function') {
-          try {
-            const res = await window.backend.readFileByPath(initialWindowFile);
-            if (res && res.path) {
-              const first = tabs.length === 1 ? tabs[0] : null;
-              const FR = window.FirstRun;
-              const emptyFirstNote = !!first && !first.path && !first.isDirty &&
-                (FR ? FR.isUntouchedNewTab(first, first.id === activeTabId ? editorEl.value : undefined) : String(first.content == null ? '' : first.content).trim() === '');
-              createTab(res.title || String(initialWindowFile).split(/[\\/]/).pop(), res.content, res.path, res.encoding || 'UTF-8');
-              if (emptyFirstNote && tabs.length > 1 && getTab(first.id)) removeTab(first.id);
-              editorEl.focus();
-            }
-          } catch (e) {
-            console.warn('Failed to open file in secondary window:', e);
-          }
-        }
-        if (initialWindowSplitAgent && (!isSplitMode || secondaryViewMode !== 'agent')) {
-          toggleAgentPane();
-        }
       }
       // A session that could not be read is replaced by the next save about a second from now, and nothing else says it ever existed:
       // tell the person, and where the old file is kept (the Go side copies it to session.json.bak). Not when the page's own copy
@@ -20240,7 +20192,7 @@ OUTPUT FORMAT:
 
       // Check for app updates asynchronously in background (deferred 2.5s to keep startup 0ms smooth)
       // (general.checkUpdates = false: no timer and no request; About syki::sok > Check now still works)
-      if (!isSecondaryWindow && updateCheckAtStartup()) {
+      if (updateCheckAtStartup()) {
         setTimeout(() => {
           if (updateCheckAtStartup()) checkForAppUpdates();
         }, BOOT_POLICY.updateCheckDelayMs);
@@ -20258,9 +20210,7 @@ OUTPUT FORMAT:
     };
     scheduleBackgroundStartupSync();
 
-    if (!isSecondaryWindow) {
-      setTimeout(checkPendingVoiceCaches, BOOT_POLICY.voiceRecoveryDelayMs);
-    }
+    setTimeout(checkPendingVoiceCaches, BOOT_POLICY.voiceRecoveryDelayMs);
   }
 
   // Asynchronous background update checker (Zero impact on startup)
@@ -20772,17 +20722,6 @@ OUTPUT FORMAT:
     if (reconcileWithDisk(tab, res) === 'refreshed') showMessage(t('diskChangedReloaded', { title: tab.title || '' }), 4000);
   };
 
-  // The Go side wrote `text` to the file of a tab without going through a save (a slot or agent run saves the note first so that the
-  // agent sees it): the file holds exactly that text now, so the next save must compare against it, not against the older text.
-  window.__onDiskTextWritten = function (path, text) {
-    const tab = path ? findTabByPath(path) : null;
-    if (!tab || !window.DiskSync || typeof text !== 'string') return;
-    const hadConflict = !!tab.diskConflict;
-    tab.diskSig = window.DiskSync.sum(text);
-    tab.diskConflict = false;
-    if (hadConflict) renderTabs();
-  };
-
   // The tabs of the last session show the text they held when the app closed. A file that changed in the meantime (a Git pull, a
   // sync client, another editor) would be written over by the next save of a tab that still shows the old text. After the first
   // paint, each file tab is checked against its file: one with nothing unsaved shows the new text, one with unsaved text is
@@ -21069,7 +21008,7 @@ OUTPUT FORMAT:
     convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
     mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
     syncPiiMaskSettingsUi, queryDecisionModel,
-    isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
+    isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;

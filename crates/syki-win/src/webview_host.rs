@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
+use syki_core::shutdown::{CloseDecision, CloseHandshake, CLOSE_HANDSHAKE_TIMEOUT_MS};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Deferral, ICoreWebView2Environment,
@@ -195,70 +196,12 @@ const TIMER_PRE_SUSPEND_TRIM: usize = 7;
 /// Callback invoked when `TIMER_DETACH_COMMIT` tears down WebView2 to evict in-process caches.
 pub type DetachCallback = Arc<dyn Fn() + Send + Sync>;
 
-const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
-const MAX_CLOSE_COMMIT_MS: u32 = 1500;
+const DEFAULT_CLOSE_COMMIT_MS: u32 = CLOSE_HANDSHAKE_TIMEOUT_MS as u32;
+const MAX_CLOSE_COMMIT_MS: u32 = CLOSE_HANDSHAKE_TIMEOUT_MS as u32;
 const DEFAULT_HIDE_COMMIT_MS: u32 = 1500;
 const MAX_HIDE_COMMIT_MS: u32 = 1500;
 const DEFAULT_PRE_SUSPEND_TRIM_MS: u32 = 200;
 const MAX_PRE_SUSPEND_TRIM_MS: u32 = 250;
-
-/// Outcome of requesting a graceful two-phase window close.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CloseDecision {
-    /// First close request with an attached WebView2: post `host:flushSession`
-    /// with `{"close":true}` and arm `TIMER_CLOSE_COMMIT`.
-    StartFlush,
-    /// A close handshake is already in flight; ignore duplicate requests
-    /// without restarting the fallback timer.
-    AlreadyClosing,
-    /// No WebView2 is attached; destroy the window immediately.
-    DestroyNow,
-}
-
-/// Bounded, idempotent state machine for the two-phase close handshake.
-struct CloseHandshake {
-    closing: AtomicBool,
-    completed: AtomicBool,
-    timeout_ms: u32,
-}
-
-impl CloseHandshake {
-    fn new(timeout_ms: u32) -> Self {
-        Self {
-            closing: AtomicBool::new(false),
-            completed: AtomicBool::new(false),
-            timeout_ms: timeout_ms.clamp(100, MAX_CLOSE_COMMIT_MS),
-        }
-    }
-
-    fn begin(&self, has_webview: bool) -> CloseDecision {
-        if self.closing.swap(true, Ordering::AcqRel) {
-            return CloseDecision::AlreadyClosing;
-        }
-        if !has_webview {
-            self.completed.store(true, Ordering::Release);
-            return CloseDecision::DestroyNow;
-        }
-        CloseDecision::StartFlush
-    }
-
-    /// Marks the handshake complete and returns `true` only for the first
-    /// completion (either frontend ack or fallback timer expiration).
-    fn complete(&self) -> bool {
-        if !self.closing.load(Ordering::Acquire) {
-            return false;
-        }
-        !self.completed.swap(true, Ordering::AcqRel)
-    }
-
-    fn is_closing(&self) -> bool {
-        self.closing.load(Ordering::Acquire)
-    }
-
-    fn timeout_ms(&self) -> u32 {
-        self.timeout_ms
-    }
-}
 
 #[cfg(test)]
 fn is_close_ack_message(raw_json: &str) -> bool {
@@ -2404,6 +2347,8 @@ struct CachedReattachState {
     session_meta: FileMetaStamp,
     restore_session: bool,
     boot_membrane: BootMembraneSnapshot,
+    ext_roots: Option<crate::ext_store::ExtRoots>,
+    ext_flags: Option<serde_json::Value>,
 }
 
 impl Default for CachedReattachState {
@@ -2414,6 +2359,8 @@ impl Default for CachedReattachState {
             session_meta: FileMetaStamp::default(),
             restore_session: true,
             boot_membrane: BootMembraneSnapshot::default(),
+            ext_roots: None,
+            ext_flags: None,
         }
     }
 }
@@ -2447,7 +2394,18 @@ impl CachedReattachState {
                 startup_cfg.parsed_val.as_ref(),
             ),
             boot_membrane,
+            ext_roots: None,
+            ext_flags: None,
         }
+    }
+
+    fn set_ext_cache(
+        &mut self,
+        ext_roots: crate::ext_store::ExtRoots,
+        ext_flags: serde_json::Value,
+    ) {
+        self.ext_roots = Some(ext_roots);
+        self.ext_flags = Some(ext_flags);
     }
 
     fn apply_config_raw(&mut self, raw_json: &str, config_meta: FileMetaStamp) {
@@ -2488,6 +2446,8 @@ impl CachedReattachState {
             config_json: Some(self.config_json.clone()),
             session_json: None,
             perf_params: Some(perf_params),
+            ext_flags: self.ext_flags.clone(),
+            defer_session: true,
         }
     }
 }
@@ -2498,19 +2458,27 @@ struct ReattachRefreshOutcome {
     boot_membrane_updated: bool,
 }
 
-/// Checks `config.json` and `session.json` file metadata off the UI thread and refreshes
+/// Checks `config.json`, `session.json`, and extension flags off the UI thread and refreshes
 /// cached reattach state only when an external disk modification occurred while detached.
 fn refresh_reattach_cache_if_stale(
     data_dir: &std::path::Path,
     reattach_cache: &Mutex<CachedReattachState>,
     tray_resident: &AtomicBool,
 ) -> ReattachRefreshOutcome {
-    let (expected_cfg_meta, expected_sess_meta, cached_restore_session) = {
+    let (
+        expected_cfg_meta,
+        expected_sess_meta,
+        cached_restore_session,
+        cached_ext_roots,
+        expected_ext_flags,
+    ) = {
         let cache = reattach_cache.lock().unwrap_or_else(|e| e.into_inner());
         (
             cache.config_meta.clone(),
             cache.session_meta.clone(),
             cache.restore_session,
+            cache.ext_roots.clone(),
+            cache.ext_flags.clone(),
         )
     };
 
@@ -2518,7 +2486,19 @@ fn refresh_reattach_cache_if_stale(
     let cur_sess_meta = FileMetaStamp::from_path(&data_dir.join("session.json"));
     let cfg_changed = cur_cfg_meta != expected_cfg_meta;
     let sess_changed = cur_sess_meta != expected_sess_meta;
-    if !cfg_changed && !sess_changed {
+
+    let ext_roots_missing = cached_ext_roots.is_none();
+    let ext_roots = cached_ext_roots.unwrap_or_else(|| {
+        crate::ext_store::ExtRoots::new(
+            crate::ext_store::portable_dir_from_exe(),
+            data_dir.to_path_buf(),
+            crate::ext_store::safe_mode_from_args(),
+        )
+    });
+    let refreshed_ext_flags = ext_roots.preload_ext_flags();
+    let ext_changed = expected_ext_flags.as_ref() != Some(&refreshed_ext_flags);
+
+    if !cfg_changed && !sess_changed && !ext_changed && !ext_roots_missing {
         return ReattachRefreshOutcome::default();
     }
 
@@ -2542,6 +2522,12 @@ fn refresh_reattach_cache_if_stale(
 
     let mut outcome = ReattachRefreshOutcome::default();
     let mut cache = reattach_cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.ext_roots.is_none() {
+        cache.ext_roots = Some(ext_roots);
+    }
+    if ext_changed && cache.ext_flags == expected_ext_flags {
+        cache.ext_flags = Some(refreshed_ext_flags);
+    }
     if let Some(cfg) = refreshed_cfg {
         if cache.config_meta == expected_cfg_meta {
             cache.config_json = cfg.raw_json;
@@ -3328,6 +3314,8 @@ struct PreloadSeed {
     config_json: Option<Option<String>>,
     session_json: Option<Option<String>>,
     perf_params: Option<Option<serde_json::Value>>,
+    ext_flags: Option<serde_json::Value>,
+    defer_session: bool,
 }
 
 const PREPAINT_PRELOAD_HOOK_PATHS: [&str; 2] = ["/__boot_head.js", "/js/boot_look.js"];
@@ -3358,24 +3346,32 @@ fn build_preload_script_with_seed(
                 Some(raw)
             }),
     };
-    let session_val = match seed.and_then(|s| s.session_json.as_ref()) {
-        Some(Some(cached_raw)) => {
-            syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-                .reassemble_valid_raw(cached_raw.clone())
+    let session_val = if seed.is_some_and(|s| s.defer_session) {
+        None
+    } else {
+        match seed.and_then(|s| s.session_json.as_ref()) {
+            Some(Some(cached_raw)) => {
+                syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+                    .reassemble_valid_value(cached_raw)
+                    .ok()
+                    .flatten()
+            }
+            Some(None) => None,
+            None => syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+                .load_valid_value()
                 .ok()
+                .flatten(),
         }
-        Some(None) => None,
-        None => syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-            .load_valid_raw()
-            .ok()
-            .flatten(),
     };
-    let ext_flags = crate::ext_store::ExtRoots::new(
-        crate::ext_store::portable_dir_from_exe(),
-        data_dir.to_path_buf(),
-        crate::ext_store::safe_mode_from_args(),
-    )
-    .preload_ext_flags();
+    let ext_flags = match seed.and_then(|s| s.ext_flags.as_ref()) {
+        Some(cached) => cached.clone(),
+        None => crate::ext_store::ExtRoots::new(
+            crate::ext_store::portable_dir_from_exe(),
+            data_dir.to_path_buf(),
+            crate::ext_store::safe_mode_from_args(),
+        )
+        .preload_ext_flags(),
+    };
     let perf_params = match seed.and_then(|s| s.perf_params.as_ref()) {
         Some(cached) => cached.clone(),
         None => load_perf_params_value(),
@@ -3843,7 +3839,7 @@ fn run_graceful_close_step(
 ) -> GracefulCloseOutcome {
     match close_handshake.begin(has_webview) {
         CloseDecision::AlreadyClosing => GracefulCloseOutcome::AlreadyClosing,
-        CloseDecision::DestroyNow => {
+        CloseDecision::CompleteNow => {
             hide_suspend.cancel();
             on_kill_timers();
             on_destroy_now();
@@ -5717,7 +5713,7 @@ pub fn run_webview_host_with_handle(
         perf_params: perf_params.clone(),
         idle_detach_ms,
         detach_commit_ms,
-        close_handshake: CloseHandshake::new(close_commit_ms),
+        close_handshake: CloseHandshake::new(u64::from(close_commit_ms)),
         hide_suspend: HideSuspendCoordinator::new(hide_commit_ms),
         pre_suspend_trim: PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS),
         detach_guard: Some(detach_guard_fn),
@@ -5802,14 +5798,29 @@ pub fn run_webview_host_with_handle(
     let browser_args_for_env = browser_args;
     let preload_rx = {
         let preload_dir = unsafe { &*state_ptr }.data_dir.clone();
-        let preload_seed = PreloadSeed {
-            config_json: Some(startup_config_raw),
-            session_json: startup_session_raw,
-            perf_params: Some(perf_params),
-        };
+        let reattach_cache_for_preload = Arc::clone(&reattach_cache);
         let preload_t0 = startup_t0;
         let (ptx, prx) = mpsc::channel();
         std::thread::spawn(move || {
+            let ext_roots = crate::ext_store::ExtRoots::new(
+                crate::ext_store::portable_dir_from_exe(),
+                preload_dir.clone(),
+                crate::ext_store::safe_mode_from_args(),
+            );
+            let ext_flags = ext_roots.preload_ext_flags();
+            {
+                let mut cache = reattach_cache_for_preload
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                cache.set_ext_cache(ext_roots, ext_flags.clone());
+            }
+            let preload_seed = PreloadSeed {
+                config_json: Some(startup_config_raw),
+                session_json: startup_session_raw,
+                perf_params: Some(perf_params),
+                ext_flags: Some(ext_flags),
+                defer_session: false,
+            };
             let script = build_preload_script_with_seed(&preload_dir, Some(&preload_seed));
             write_perf_trace_event(
                 "preload_build_done",
@@ -6254,11 +6265,14 @@ mod tests {
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");
         let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
-        let sess_str = parsed["session"]
-            .as_str()
-            .expect("preloaded session string");
-        let sess: serde_json::Value = serde_json::from_str(sess_str).expect("valid session json");
-        assert_eq!(sess["tabs"][0]["content"], "preloaded buffer text");
+        assert!(
+            parsed["session"].is_object(),
+            "cold-start session preload must be embedded as a JSON object, not a double-encoded string"
+        );
+        assert_eq!(
+            parsed["session"]["tabs"][0]["content"],
+            "preloaded buffer text"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -8563,7 +8577,7 @@ mod tests {
     #[test]
     fn close_handshake_is_idempotent_bounded_and_handles_detached_webview() {
         // Attached WebView2 starts flush once; repeated close requests are idempotent.
-        let hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let hs = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         assert!(!hs.is_closing());
         assert_eq!(hs.timeout_ms(), 1500);
         assert_eq!(hs.begin(true), CloseDecision::StartFlush);
@@ -8582,7 +8596,7 @@ mod tests {
             MAX_CLOSE_COMMIT_MS,
             "close timeout must be clamped to <= 1500 ms"
         );
-        assert_eq!(detached.begin(false), CloseDecision::DestroyNow);
+        assert_eq!(detached.begin(false), CloseDecision::CompleteNow);
         assert!(!detached.complete());
 
         // Ack before close began must be ignored.
@@ -8728,7 +8742,7 @@ mod tests {
     fn graceful_close_wakes_suspended_webview_and_supersedes_pending_hide() {
         // 1) Exit while suspended: wakes canvas, clears low-memory flag, resumes strictly before
         //    posting host:flushSession, and invalidates stale TrySuspend callbacks.
-        let close_hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas = CanvasHostState::new();
         assert!(canvas.suspend());
@@ -8792,7 +8806,7 @@ mod tests {
 
         // 2) Exit during in-flight hide-save: cancels pending hide token so late hide ack
         //    and timeout cannot suspend, and starts close flush without unnecessary Resume.
-        let close_hs2 = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs2 = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord2 = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas2 = CanvasHostState::new();
         let mem_low2 = Cell::new(false);
@@ -8838,7 +8852,7 @@ mod tests {
         );
 
         // 3) Exit when PostWebMessageAsJson fails destroys immediately without stalling.
-        let close_hs3 = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs3 = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord3 = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas3 = CanvasHostState::new();
         assert!(canvas3.suspend());
@@ -9196,6 +9210,7 @@ mod tests {
             perf_params: Some(Some(serde_json::json!({
                 "startup": { "backgroundSyncDelayMs": 75 }
             }))),
+            ..Default::default()
         };
         let script = build_preload_script_with_seed(&dir, Some(&seed));
         let first_line = script.lines().next().unwrap_or("");
@@ -9685,6 +9700,7 @@ mod tests {
         let perf = Some(serde_json::json!({ "startup": { "backgroundSyncDelayMs": 50 } }));
         let seed = cache.build_preload_seed(perf);
         assert_eq!(seed.config_json, Some(Some(cfg_raw.to_string())));
+        assert!(seed.defer_session);
 
         let script = build_preload_script_with_seed(&dir, Some(&seed));
         let first_line = script.lines().next().unwrap_or("");
@@ -9695,6 +9711,83 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
         assert_eq!(parsed["config"].as_str(), Some(cfg_raw));
         assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 50);
+        assert!(
+            parsed["session"].is_null(),
+            "detached reattach preload must defer session loading to async getSession RPC"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detached_reattach_reuses_cached_ext_flags_and_refreshes_async_when_disk_changes() {
+        let dir = std::env::temp_dir().join(format!("syki_reattach_ext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_raw = r#"{"appearance":{"look":"ink","accent":"olive"},"general":{"fontSize":14}}"#;
+        std::fs::write(dir.join("config.json"), cfg_raw).unwrap();
+        std::fs::write(
+            dir.join("session.json"),
+            r#"{"activeTabId":"t1","tabs":[{"id":"t1","title":"Note.md","content":"body"}]}"#,
+        )
+        .unwrap();
+
+        let startup_cfg = read_startup_config_snapshot(&dir);
+        let StartupBootMembrane {
+            snapshot: boot_membrane,
+            session_meta,
+            ..
+        } = read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+        let mut init_cache =
+            CachedReattachState::from_startup(&startup_cfg, boot_membrane, session_meta);
+        let ext_roots = crate::ext_store::ExtRoots::new(None, dir.clone(), false);
+        let init_flags = ext_roots.preload_ext_flags();
+        assert_eq!(init_flags["hasUserCss"], false);
+        assert_eq!(init_flags["hasPlugins"], false);
+        init_cache.set_ext_cache(ext_roots, init_flags);
+
+        // Add user.css and plugins/ on disk while detached.
+        std::fs::write(dir.join("user.css"), b"body { color: teal; }").unwrap();
+        std::fs::create_dir_all(dir.join("plugins")).unwrap();
+
+        // Immediate detached wake reuses cached ext_flags without blocking on disk probes.
+        let seed_before = init_cache.build_preload_seed(None);
+        assert!(seed_before.defer_session);
+        let script_before = build_preload_script_with_seed(&dir, Some(&seed_before));
+        let json_before = script_before
+            .lines()
+            .next()
+            .unwrap_or("")
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed_before: serde_json::Value =
+            serde_json::from_str(json_before).expect("valid json");
+        assert_eq!(parsed_before["ext"]["hasUserCss"], false);
+        assert_eq!(parsed_before["ext"]["hasPlugins"], false);
+        assert!(parsed_before["session"].is_null());
+
+        // Async refresh updates cached ext_flags off the wake path for subsequent wakes.
+        let cache = Arc::new(Mutex::new(init_cache));
+        let tray_resident = Arc::new(AtomicBool::new(true));
+        let outcome = refresh_reattach_cache_if_stale(&dir, &cache, &tray_resident);
+        assert!(outcome.config_changed.is_none());
+        assert!(!outcome.boot_membrane_updated);
+
+        let seed_after = cache.lock().unwrap().build_preload_seed(None);
+        let script_after = build_preload_script_with_seed(&dir, Some(&seed_after));
+        let json_after = script_after
+            .lines()
+            .next()
+            .unwrap_or("")
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed_after: serde_json::Value = serde_json::from_str(json_after).expect("valid json");
+        assert_eq!(parsed_after["ext"]["hasUserCss"], true);
+        assert_eq!(parsed_after["ext"]["hasPlugins"], true);
+        assert!(parsed_after["session"].is_null());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10494,10 +10587,13 @@ mod tests {
         // Delete session.json on disk to prove build_preload_script_with_seed reuses the seed
         // without touching session.json on disk.
         std::fs::remove_file(dir.join("session.json")).unwrap();
+        let expected_session: serde_json::Value =
+            serde_json::from_str(sess_raw).expect("valid session json");
         let seed = PreloadSeed {
             config_json: Some(startup_cfg.raw_json.clone()),
             session_json: membrane.session_json,
             perf_params: Some(None),
+            ..PreloadSeed::default()
         };
         let script = build_preload_script_with_seed(&dir, Some(&seed));
         let first_line = script.lines().next().unwrap_or("");
@@ -10506,7 +10602,7 @@ mod tests {
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");
         let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
-        assert_eq!(parsed["session"].as_str(), Some(sess_raw));
+        assert_eq!(parsed["session"], expected_session);
 
         // Seeded as Some(None) must also avoid reading disk even if a new session.json is written.
         std::fs::write(dir.join("session.json"), sess_raw).unwrap();
@@ -10514,6 +10610,7 @@ mod tests {
             config_json: Some(startup_cfg.raw_json.clone()),
             session_json: Some(None),
             perf_params: Some(None),
+            ..PreloadSeed::default()
         };
         let none_script = build_preload_script_with_seed(&dir, Some(&none_seed));
         let none_line = none_script.lines().next().unwrap_or("");
@@ -10525,11 +10622,12 @@ mod tests {
             serde_json::from_str(none_json_str).expect("valid json");
         assert!(none_parsed["session"].is_null());
 
-        // Omitting session_json (None, e.g. reattach or restore_session == false) falls back to disk.
+        // Omitting session_json (None, e.g. restore_session == false) falls back to disk.
         let fallback_seed = PreloadSeed {
             config_json: Some(startup_cfg.raw_json),
             session_json: None,
             perf_params: Some(None),
+            ..PreloadSeed::default()
         };
         let fallback_script = build_preload_script_with_seed(&dir, Some(&fallback_seed));
         let fallback_line = fallback_script.lines().next().unwrap_or("");
@@ -10539,7 +10637,7 @@ mod tests {
             .expect("valid preload assignment");
         let fallback_parsed: serde_json::Value =
             serde_json::from_str(fallback_json_str).expect("valid json");
-        assert_eq!(fallback_parsed["session"].as_str(), Some(sess_raw));
+        assert_eq!(fallback_parsed["session"], expected_session);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

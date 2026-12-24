@@ -139,6 +139,7 @@ const SAMPLE_TOKENS_CSS = `
         .modal-backdrop { z-index: var(--z-popover); }
         .help-menu { z-index: var(--z-modal); }
         .find-replace-bar { z-index: var(--z-chrome); }
+        .immersive-exit { z-index: var(--z-toast); }
       `,
     );
     const res = checkZIndexTokenContract(tmpRoot);
@@ -147,12 +148,13 @@ const SAMPLE_TOKENS_CSS = `
     assert.match(res.detail, /\.modal-backdrop/);
     assert.match(res.detail, /\.help-menu/);
     assert.match(res.detail, /\.find-replace-bar/);
+    assert.match(res.detail, /\.immersive-exit/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 }
 
-// 7. Real repo checks: skip-link > --z-floating, plugin panel host has positioning & --z-floating, and top-tab overlays anchor to --ov-inset-top.
+// 7. Real repo checks: skip-link > --z-floating, plugin panel host & immersive-exit on --z-floating, and top-tab overlays anchor to --ov-inset-top.
 {
   const tokensCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'css', 'tokens.css'), 'utf8');
   const chromeCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'css', 'chrome.css'), 'utf8');
@@ -160,6 +162,7 @@ const SAMPLE_TOKENS_CSS = `
   const { tokens } = parseZIndexTokens(tokensCss);
 
   assert.ok(tokens.get('--z-popover') < tokens.get('--z-modal'), 'repo --z-popover must be < --z-modal');
+  assert.ok(tokens.get('--z-floating') < tokens.get('--z-modal'), 'repo --z-floating must be < --z-modal');
   assert.match(chromeCss, /\.skip-link:focus-visible\s*\{[^}]*z-index:\s*calc\(var\(--z-floating\)\s*\+\s*50\)/);
   assert.match(chromeCss, /\.preview-print-btn\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*5px\)/);
   assert.match(chromeCss, /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/);
@@ -168,6 +171,7 @@ const SAMPLE_TOKENS_CSS = `
   assert.match(panelsCss, /\.voice-inline-banner\s*\{[^}]*top:\s*var\(--ov-inset-top,\s*var\(--ov-top\)\)/);
   assert.match(panelsCss, /\.voice-recovery-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*46px\)/);
   assert.match(panelsCss, /\.syki-plugin-panel-host\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*var\(--z-floating\)/s);
+  assert.match(panelsCss, /\.immersive-exit\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*var\(--z-floating\)/s);
 }
 
 console.log('z_index_contract_test.mjs: all assertions passed');

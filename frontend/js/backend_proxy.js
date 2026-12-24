@@ -9,7 +9,6 @@
   // DeepSearch, JEV/AutoSelector, SlotAgent, Lessons, OllamaOps, WinRT OCR, NewWindow).
   const KEPT_METHODS = Object.freeze([
     // Lifecycle, config, session & Win32 window/shell integration
-    'uiReady',
     'getAppVersion',
     'getAppInfo',
     'getPlatformCapabilities',
@@ -120,7 +119,6 @@
     'ptyAvailablePresets',
     'ptyClose',
     'ptyDetectGate',
-    'ptyHistory',
     'ptyPickFolder',
     'ptyPrepareWorktree',
     'ptyRecentSessions',
@@ -155,8 +153,6 @@
     'abortMeetingRecording',
 
     // Extension platform: PolicyDecisionEngine, Program Allowlist, QcTheme cache
-    'runProgramAsync',
-    'getPolicyAuditLog',
     'listPlugins',
     'openPluginsFolder',
     'evaluatePluginLoad',
@@ -164,7 +160,13 @@
     'revokePlugin',
     'setPluginDevMode',
     'approveProgram',
-    'saveQcThemeCache'
+    'saveQcThemeCache',
+
+    // Host, CLI, and E2E contract methods (reserved for Rust host/CLI/plugin/E2E callers; not invoked directly by core UI)
+    'uiReady',
+    'ptyHistory',
+    'runProgramAsync',
+    'getPolicyAuditLog'
   ]);
 
   function parseIncomingMessage(raw) {
@@ -185,9 +187,6 @@
       case 'file:changed':
         if (typeof win.__onDiskTextSeen === 'function') win.__onDiskTextSeen(p.path, p);
         break;
-      case 'file:written':
-        if (typeof win.__onDiskTextWritten === 'function') win.__onDiskTextWritten(p.path, p.text);
-        break;
       case 'host:openFile':
         if (typeof win.__onHostOpenFile === 'function') win.__onHostOpenFile(p);
         else if (typeof win.onScrapAppended === 'function') {
@@ -198,8 +197,7 @@
           });
         }
         break;
-      case 'host:flushSession':
-      case 'host:flush': {
+      case 'host:flushSession': {
         const isClose = !!(p && p.close === true);
         const hideToken =
           !isClose && p && p.hide === true && Number.isSafeInteger(p.token) && p.token > 0
@@ -348,12 +346,6 @@
       case 'window:restored':
         if (typeof win.__onWindowRestored === 'function') win.__onWindowRestored();
         break;
-      case 'window:newTab':
-        if (typeof win.__onNewTabRequested === 'function') win.__onNewTabRequested();
-        break;
-      case 'window:requestClose':
-        if (typeof win.__sykiRequestCloseWindow === 'function') win.__sykiRequestCloseWindow();
-        break;
       case 'pty:data':
         if (typeof win.__onPtyData === 'function') win.__onPtyData(p.id, p.b64);
         break;
@@ -438,7 +430,11 @@
           preload.config = null;
           return Promise.resolve(v);
         }
-        if (method === 'getSession' && typeof preload.session === 'string') {
+        if (
+          method === 'getSession' &&
+          (typeof preload.session === 'string' ||
+            (preload.session && typeof preload.session === 'object'))
+        ) {
           const v = preload.session;
           preload.session = null;
           return Promise.resolve(v);

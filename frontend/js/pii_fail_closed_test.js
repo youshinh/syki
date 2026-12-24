@@ -1442,6 +1442,16 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(directRes.alreadyNotified, true, `${confirmMode}: hash mismatch sets alreadyNotified=true`);
       assert.strictEqual(shownMessages.length, 1);
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, `${confirmMode}: piiHashMismatch must pass { important: true }`);
+
+      if (confirmMode === 'auto') {
+        shownMessages.length = 0;
+        hashCallCount = 0;
+        const quietRes = await sandbox.preparePromptWithPiiMaskAsync('Email alice@example.com', cloudCfg, { nonInteractive: true });
+        assert.strictEqual(quietRes.cancelled, true, 'auto nonInteractive: hash mismatch still cancels');
+        assert.strictEqual(quietRes.alreadyNotified, false, 'auto nonInteractive: hash mismatch returns alreadyNotified=false');
+        assert.strictEqual(shownMessages.length, 0, 'auto nonInteractive: hash mismatch suppresses toast');
+      }
 
       // Now test through dispatchProtectedQueryLLM
       shownMessages.length = 0;
@@ -1453,6 +1463,7 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(llmResults[0].meta && llmResults[0].meta.suppressToast, true, `${confirmMode}: dispatchProtectedQueryLLM passes suppressToast=true on hash mismatch`);
       assert.strictEqual(shownMessages.length, 1, `${confirmMode}: only piiHashMismatch toast is emitted`);
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, `${confirmMode}: dispatchProtectedQueryLLM piiHashMismatch toast must be important`);
     }
 
     // 14b. generateImageFromMermaid passes suppressToast=true on piiHashMismatch and never emits piiSendCancelled
@@ -1509,6 +1520,7 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(llmResults[0].meta && llmResults[0].meta.suppressToast, true, 'generateImageFromMermaid passes suppressToast=true on hash mismatch');
       assert.strictEqual(shownMessages.length, 1, 'generateImageFromMermaid emits only piiHashMismatch toast');
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, 'generateImageFromMermaid piiHashMismatch toast must be important');
     }
 
     // 14c. generateAiCliCommand preserves showPiiFailClosedNotice (with AI Models button) and piiHashMismatch without clobbering with cliError
@@ -1593,11 +1605,196 @@ async function runRoutedScenario(opts) {
       const nonGeneratingHash = hashMismatchRes.shownMessages.filter((m) => m.msg !== I18N.en.aiCliGenerating);
       assert.strictEqual(nonGeneratingHash.length, 1, 'AI CLI hash mismatch emits only piiHashMismatch (no cliError)');
       assert.strictEqual(nonGeneratingHash[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(nonGeneratingHash[0].opts && nonGeneratingHash[0].opts.important), true, 'AI CLI piiHashMismatch toast must be important');
 
       const userCancelRes = await runAiCliCase({ mode: 'userCancel' });
       assert.strictEqual(userCancelRes.resetCalls, 1, 'AI CLI user cancel resets CLI UI');
       const nonGeneratingCancel = userCancelRes.shownMessages.filter((m) => m.msg !== I18N.en.aiCliGenerating);
       assert.strictEqual(nonGeneratingCancel.length, 1, 'AI CLI user cancel without prior toast still reports cliError');
+    }
+
+    // 14c2. generateAiCliCommand masks/redacts contextMeta before cloud dispatch and enforces confirmMode="ask" + fail-closed
+    {
+      const runAiCliContextCase = async ({
+        endpointCfg = cloudCfg,
+        promptValue = 'sort lines alphabetically',
+        tabPath = 'C:\\Users\\alice@example.invalid\\notes\\client-acme-090-1234-5678.md',
+        confirmMode = 'ask',
+        acceptModal = true,
+        entitiesEnabled = false,
+        failLayer2 = false,
+        returnedCmd = 'sort'
+      }) => {
+        const shownMessages = [];
+        const dispatchCalls = [];
+        let confirmModalCalls = 0;
+        let lastModalRes = null;
+        let resetCalls = 0;
+        const t = createTranslator(I18N, 'en');
+        const cliInput = {
+          value: promptValue,
+          title: '',
+          disabled: false,
+          scrollLeft: 0,
+          focus: () => {},
+          setSelectionRange: () => {}
+        };
+        const sandbox = {
+          URL,
+          isAiCliGenerating: false,
+          activeAiCliGenReqId: null,
+          cliBadgeVerdict: '',
+          cliFilterInput: cliInput,
+          cliFilterPreview: null,
+          config: { general: { language: 'en' }, text: endpointCfg, cli: {} },
+          t,
+          goErr: (e) => String(e || ''),
+          genReqId: () => 'aicli_ctx_1',
+          getActiveTab: () => ({ path: tabPath }),
+          getActiveEditor: () => null,
+          borrowedApiKey: () => 'sk-test',
+          updateCliFilterBarModeUI: () => {},
+          updateCliFilterPreview: () => {},
+          setCliMode: () => {},
+          positionCliBar: () => {},
+          resetCliFilterUI: () => {
+            resetCalls++;
+            sandbox.isAiCliGenerating = false;
+            sandbox.cliFilterInput.disabled = false;
+          },
+          showMessage: (msg, duration, opts) => { shownMessages.push({ msg, duration, opts }); },
+          openSettings: () => {},
+          computePayloadFnv1a64: (text) => 'fnv:' + String(text || '').length + ':' + String(text || '').slice(0, 24),
+          showPiiConfirmModalAsync: async (res) => {
+            confirmModalCalls++;
+            lastModalRes = res;
+            if (!acceptModal) return { accepted: false };
+            const h = sandbox.computePayloadFnv1a64(res.maskedText);
+            return {
+              accepted: true,
+              maskedText: res.maskedText,
+              mappings: res.mappings,
+              previewHash: h,
+              sendHash: h
+            };
+          },
+          window: {
+            PiiMasker,
+            __aiCliGenCallbacks: new Map(),
+            localStorage: createMemoryStorage({
+              syki_pii_mask_settings_v1: JSON.stringify({
+                enabled: true,
+                confirmMode,
+                groups: { key: true, contact: true, entities: entitiesEnabled, id: true, fin: true, tech: true }
+              })
+            }),
+            backend: {
+              extractPiiSpans: async () => {
+                if (failLayer2) {
+                  const err = new Error('Layer 2 PII model missing');
+                  err.code = 'PII_MODEL_MISSING';
+                  throw err;
+                }
+                return [];
+              },
+              generateCliCommandAsync: (reqId, prompt, cfgJson, contextMetaJson) => {
+                dispatchCalls.push({ reqId, prompt, cfgJson, contextMetaJson });
+                const cb = sandbox.window.__aiCliGenCallbacks.get(reqId);
+                if (cb) {
+                  sandbox.window.__aiCliGenCallbacks.delete(reqId);
+                  cb(returnedCmd, '', { isSafe: true });
+                }
+              }
+            }
+          },
+          console: { warn: () => {}, log: () => {}, error: () => {} }
+        };
+        sandbox.S = sandbox;
+        vm.createContext(sandbox);
+        vm.runInContext([
+          fnFormatStructured,
+          fnBuildCategorySummary,
+          fnFormatCategoryCount,
+          fnFormatCategoryBreakdown,
+          fnIsCloudEndpoint,
+          fnGetActivePii,
+          fnExtractL2,
+          fnShowNotice,
+          fnPrepare,
+          fnGenerateAiCli
+        ].join('\n'), sandbox);
+
+        await sandbox.generateAiCliCommand();
+        return {
+          dispatchCalls,
+          confirmModalCalls,
+          lastModalRes,
+          shownMessages,
+          resetCalls,
+          finalCmd: cliInput.value
+        };
+      };
+
+      // Cloud endpoint + confirmMode="ask" + PII in path (email in dir, phone in basename) + benign prompt
+      const cloudAsk = await runAiCliContextCase({
+        returnedCmd: 'findstr [[TEL_A]]'
+      });
+      assert.strictEqual(cloudAsk.confirmModalCalls, 1, 'showPiiConfirmModalAsync runs for PII in CLI contextMeta');
+      assert.strictEqual(cloudAsk.dispatchCalls.length, 1, 'dispatches once after modal approval');
+      const call = cloudAsk.dispatchCalls[0];
+      assert.strictEqual(call.prompt, 'sort lines alphabetically', 'promptText is cleanly separated from contextMeta');
+      assert.strictEqual(String(call.contextMetaJson || '').includes('alice@example.invalid'), false, 'contextMeta must not leak email from fileDir/filePath');
+      assert.strictEqual(String(call.contextMetaJson || '').includes('090-1234-5678'), false, 'contextMeta must not leak phone from fileName');
+      const parsedCtx = JSON.parse(call.contextMetaJson);
+      assert.strictEqual(parsedCtx.filePath, '', 'cloud contextMeta redacts full filePath');
+      assert.strictEqual(parsedCtx.fileDir, '', 'cloud contextMeta redacts fileDir');
+      assert.ok(parsedCtx.fileName.includes('[[TEL_A]]'), 'cloud contextMeta masks phone in fileName');
+      assert.strictEqual(cloudAsk.finalCmd, 'findstr [[TEL_A]]', 'context-only placeholder is not unmasked back into generated command');
+
+      // Cloud endpoint + confirmMode="ask" + user cancels -> must not dispatch
+      const cloudCancel = await runAiCliContextCase({ acceptModal: false });
+      assert.strictEqual(cloudCancel.confirmModalCalls, 1);
+      assert.strictEqual(cloudCancel.dispatchCalls.length, 0, 'cancelling modal aborts CLI dispatch');
+      assert.strictEqual(cloudCancel.resetCalls, 1);
+
+      // Cloud endpoint + Layer 2 fail-closed -> must not dispatch
+      const cloudFailClosed = await runAiCliContextCase({ entitiesEnabled: true, failLayer2: true, confirmMode: 'auto' });
+      assert.strictEqual(cloudFailClosed.dispatchCalls.length, 0, 'Layer 2 fail-closed aborts CLI dispatch before backend call');
+      assert.strictEqual(cloudFailClosed.resetCalls, 1);
+
+      // Cloud endpoint + PII in BOTH prompt and path -> prompt PII restored, context-only PII not restored
+      const cloudBoth = await runAiCliContextCase({
+        promptValue: 'grep for bob@example.invalid',
+        confirmMode: 'auto',
+        returnedCmd: 'findstr [[MAIL_A]] [[TEL_A]]'
+      });
+      assert.strictEqual(cloudBoth.dispatchCalls.length, 1);
+      assert.strictEqual(cloudBoth.dispatchCalls[0].prompt, 'grep for [[MAIL_A]]');
+      assert.strictEqual(cloudBoth.dispatchCalls[0].contextMetaJson.includes('alice@example.invalid'), false);
+      assert.strictEqual(cloudBoth.dispatchCalls[0].contextMetaJson.includes('090-1234-5678'), false);
+      assert.strictEqual(cloudBoth.finalCmd, 'findstr bob@example.invalid [[TEL_A]]', 'restores prompt PII while keeping context-only placeholders unexpanded');
+
+      // Cloud endpoint + empty activeTab.path + benign prompt -> no confirm modal
+      const cloudEmptyPath = await runAiCliContextCase({ tabPath: '' });
+      assert.strictEqual(cloudEmptyPath.confirmModalCalls, 0, 'empty activeTab.path does not trigger confirm modal');
+      assert.strictEqual(cloudEmptyPath.dispatchCalls.length, 1);
+      assert.deepStrictEqual(JSON.parse(cloudEmptyPath.dispatchCalls[0].contextMetaJson), {
+        filePath: '',
+        fileDir: '',
+        fileName: ''
+      });
+
+      // Local non-cloud endpoint -> keeps unmasked contextMeta without extra prompts
+      const localRes = await runAiCliContextCase({
+        endpointCfg: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' }
+      });
+      assert.strictEqual(localRes.confirmModalCalls, 0, 'local endpoint bypasses PII confirm modal');
+      assert.strictEqual(localRes.dispatchCalls.length, 1);
+      assert.deepStrictEqual(JSON.parse(localRes.dispatchCalls[0].contextMetaJson), {
+        filePath: 'C:\\Users\\alice@example.invalid\\notes\\client-acme-090-1234-5678.md',
+        fileDir: 'C:\\Users\\alice@example.invalid\\notes',
+        fileName: 'client-acme-090-1234-5678.md'
+      });
     }
 
     // 14d. syncGlobalShortcutsOnSave coalesces rollback savePersistentConfig and toast for 1 or 2 failed OS registrations

@@ -6,8 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   checkCssDuplicateSelectors,
+  findCrossFileShadowedCssProperties,
   findDuplicateCssSelectors,
   runStaticChecks,
+  splitCssSelectorList,
 } from '../evals/checks/static_contract.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -216,6 +218,59 @@ const REPO_ROOT = path.resolve(HERE, '..');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+}
+
+// 8. splitCssSelectorList ignores commas inside nested pseudo-class functions, attribute brackets, and quotes.
+{
+  assert.deepEqual(
+    splitCssSelectorList('#editor, :where(.a, :not(.b, .c)), [data-k="x,y"], .d'),
+    ['#editor', ':where(.a, :not(.b, .c))', '[data-k="x,y"]', '.d'],
+  );
+  const nestedSafeCss = `
+    :where(.a, :not(.b, .c)) { color: var(--text-main); }
+    .b { color: var(--text-muted); }
+    .c { color: var(--accent-color); }
+  `;
+  assert.deepEqual(findDuplicateCssSelectors(nestedSafeCss), []);
+}
+
+// 9. Comma-grouped same-file shadowing is flagged when a later rule overwrites all properties of an earlier selector.
+{
+  const shadowedGroupCss = [
+    '.card.tone-light,',
+    '.card.tone-neutral,',
+    '.card.tone-forest {',
+    '  background: var(--bg-light);',
+    '  color: var(--text-light);',
+    '}',
+    '.card.bg-gray,',
+    '.card.tone-neutral {',
+    '  background: var(--bg-gray);',
+    '  color: var(--text-gray);',
+    '}',
+  ].join('\n');
+  const hits = findDuplicateCssSelectors(shadowedGroupCss);
+  assert.equal(hits.length, 1, `expected 1 shadowed selector, got: ${JSON.stringify(hits)}`);
+  assert.deepEqual(hits[0], { selector: '.card.tone-neutral', lines: [1, 7] });
+}
+
+// 10. Comma-grouped cross-file shadowed screen properties are flagged even when selector lists differ.
+{
+  const shadows = findCrossFileShadowedCssProperties([
+    {
+      file: 'frontend/css/preview.css',
+      cssText: '#preview-pane, .secondary-preview-pane { scrollbar-width: thin; scrollbar-color: rgb(var(--ink-rgb) / 0.5) transparent; }\n',
+    },
+    {
+      file: 'frontend/css/chrome.css',
+      cssText: '#editor, #editor-secondary, #preview-pane, .secondary-preview-pane { scrollbar-color: rgb(var(--ink-rgb) / 0.2) transparent; }\n',
+    },
+  ]);
+  assert.equal(shadows.length, 2, `expected 2 cross-file shadows, got: ${JSON.stringify(shadows)}`);
+  assert.equal(shadows[0].selector, '#preview-pane');
+  assert.equal(shadows[0].property, 'scrollbar-color');
+  assert.equal(shadows[1].selector, '.secondary-preview-pane');
+  assert.equal(shadows[1].property, 'scrollbar-color');
 }
 
 console.log('css_duplicate_selectors_test.mjs: all assertions passed');

@@ -2054,7 +2054,138 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
 }
 
-// 22b. Wrapped link find-match alignment (DOM Range across span.lnk & _getLineWrapSlices fallback)
+// 22b. Find-match rendering batches all Range.getClientRects() reads before any findLayerEl/_findPool DOM writes
+{
+  const env = createFakeEnv();
+  const events = [];
+  let appendCalls = 0;
+
+  // Instrument createElement so newly created find rects log style/class mutations and line elements expose firstChild
+  const origCreateElement = env.doc.createElement.bind(env.doc);
+  env.doc.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    Object.defineProperty(el, 'firstChild', {
+      configurable: true,
+      get() {
+        return el._textContent.length > 0 ? { nodeType: 3, nodeValue: el._textContent, _lineEl: el } : null;
+      }
+    });
+    const rawStyle = el.style;
+    el.style = new Proxy(rawStyle, {
+      set(target, prop, value) {
+        if (el._isFindRect) events.push(`write:style.${String(prop)}`);
+        target[prop] = value;
+        return true;
+      }
+    });
+    let cls = '';
+    Object.defineProperty(el, 'className', {
+      configurable: true,
+      get() { return cls; },
+      set(v) {
+        if (String(v).includes('syki-ve-find-rect')) el._isFindRect = true;
+        if (el._isFindRect && cls !== '') events.push('write:className');
+        cls = String(v);
+      }
+    });
+    return el;
+  };
+
+  let curNode = null;
+  let curStart = 0;
+  let curEnd = 0;
+  env.doc.createRange = () => ({
+    setStart(node, off) { curNode = node; curStart = off; },
+    setEnd(node, off) { curNode = node; curEnd = off; },
+    getClientRects() {
+      events.push('read:getClientRects');
+      const lineIdx = curNode && curNode._lineEl ? curNode._lineEl._lineIdx : 0;
+      return [{
+        left: 8 + curStart * 8,
+        top: 16 + lineIdx * 22.4,
+        width: Math.max(2, (curEnd - curStart) * 8),
+        height: 22.4
+      }];
+    }
+  });
+
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  env.flushRaf();
+
+  const origGetBCR = ed.getBoundingClientRect.bind(ed);
+  ed.getBoundingClientRect = () => {
+    events.push('read:getBoundingClientRect');
+    return origGetBCR();
+  };
+  let appendDepth = 0;
+  const origAppend = ve.findLayerEl.appendChild.bind(ve.findLayerEl);
+  ve.findLayerEl.appendChild = (child) => {
+    if (appendDepth === 0) {
+      appendCalls++;
+      events.push(child && child._isFragment ? 'write:appendFragment' : 'write:appendChild');
+    }
+    appendDepth++;
+    try {
+      return origAppend(child);
+    } finally {
+      appendDepth--;
+    }
+  };
+
+  const lines = Array.from({ length: 60 }, (_, i) => `Line ${String(i).padStart(2, '0')}: alpha target beta`);
+  ed.value = lines.join('\n');
+  env.flushRaf();
+
+  const matches = [];
+  for (let i = 0; i < 60; i++) {
+    const start = ve.buffer.lineColToOffset(i, 15);
+    matches.push({ start, end: start + 6 });
+  }
+
+  // Initial render: all reads must precede all writes, and new nodes batch into a single DocumentFragment append
+  events.length = 0;
+  appendCalls = 0;
+  ed.setSearchMatches(matches, 3);
+
+  const firstWriteIdx = events.findIndex((e) => e.startsWith('write:'));
+  const lastReadIdx = events.reduce((acc, e, idx) => (e.startsWith('read:') ? idx : acc), -1);
+  assert.ok(lastReadIdx >= 0, 'Must perform Range.getClientRects() reads');
+  assert.ok(firstWriteIdx > lastReadIdx, `All geometry reads (last=${lastReadIdx}) must finish before first DOM write (first=${firstWriteIdx})`);
+  assert.equal(appendCalls, 1, 'Newly created find rects must be appended in one DocumentFragment batch');
+  assert.equal(events.filter((e) => e === 'write:appendFragment').length, 1, 'findLayerEl append must use DocumentFragment');
+
+  const visibleInitial = ve._findPool.filter((el) => el.style.display !== 'none');
+  assert.ok(visibleInitial.length >= 20, 'Visible matches rendered via getClientRects()');
+  const activeInitial = visibleInitial.filter((el) => el.className.includes('syki-ve-find-rect-active'));
+  assert.equal(activeInitial.length, 1, 'Exactly one active match highlighted');
+  assert.ok(activeInitial[0].className.includes('find-match-rect'), 'Active match retains .find-match-rect');
+
+  // Re-render with identical matches & activeIndex: cached style values skip redundant style writes
+  events.length = 0;
+  appendCalls = 0;
+  ve.renderNow();
+  assert.equal(appendCalls, 0, 'Steady-state re-render must not append new nodes');
+  assert.equal(events.filter((e) => e.startsWith('write:')).length, 0, 'Unchanged geometry must skip redundant style/class writes');
+
+  // Update activeIndex only: all reads still precede writes, and only the 2 toggled rects mutate className
+  events.length = 0;
+  ed.setSearchMatches(matches, 5);
+  const firstWriteIdx2 = events.findIndex((e) => e.startsWith('write:'));
+  const lastReadIdx2 = events.reduce((acc, e, idx) => (e.startsWith('read:') ? idx : acc), -1);
+  assert.ok(firstWriteIdx2 > lastReadIdx2, 'Pool reuse render must also finish all reads before any DOM write');
+  assert.equal(events.filter((e) => e.startsWith('write:style.')).length, 0, 'Changing only activeIndex must not rewrite unchanged style geometry');
+  assert.equal(events.filter((e) => e === 'write:className').length, 2, 'Changing activeIndex updates only old and new active className');
+
+  // Verify bounded pool reuse when scrolling and maxRowsPerMatch (60) cap on a multi-line match
+  const poolSizeBefore = ve._findPool.length;
+  ed.setSearchMatches([{ start: 0, end: ed.value.length }], 0);
+  const visibleHugeMatch = ve._findPool.filter((el) => el.style.display !== 'none');
+  assert.ok(visibleHugeMatch.length <= 60, `Single match must respect maxRowsPerMatch=60 cap (got ${visibleHugeMatch.length})`);
+  assert.ok(ve._findPool.length <= Math.max(poolSizeBefore, 60), 'Find pool stays bounded');
+}
+
+// 22c. Wrapped link find-match alignment (DOM Range across span.lnk & _getLineWrapSlices fallback)
 {
   const FileAnchorReal = require('./file_anchor.js');
   const prevFA = global.FileAnchor;
@@ -2521,7 +2652,127 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve.inputSink.inputEl, null, 'destroy() must release InputSink reference');
 }
 
-// 28. Buffer-aware incremental row layout contract: 0 LineBuffer.getValue() joins across wrapped/newline/tab/CJK/over-150k edits
+// 28. Input proxy wrap="off", zero redundant mirror writes on native typing, and coalesced selection-only mirror sync
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // wrap="off" attribute is set on mounted inputEl
+  assert.equal(inputEl.getAttribute('wrap'), 'off', 'Mounted inputEl must set wrap="off"');
+
+  // Instrument inputEl.value setter and setSelectionRange to count redundant writes
+  let valueWrites = 0;
+  let selWrites = 0;
+  let internalVal = inputEl.value;
+  Object.defineProperty(inputEl, 'value', {
+    configurable: true,
+    enumerable: true,
+    get() { return internalVal; },
+    set(v) {
+      valueWrites++;
+      internalVal = String(v == null ? '' : v);
+    }
+  });
+  const origSetSel = inputEl.setSelectionRange.bind(inputEl);
+  inputEl.setSelectionRange = function (s, e, dir) {
+    selWrites++;
+    return origSetSel(s, e, dir);
+  };
+
+  // Medium document (<= 32KB): native typing inside active mirror window must not rewrite inputEl.value or selection
+  ed.value = 'Hello world\nSecond line';
+  ed.setSelectionRange(5, 5, 'none');
+  env.flushRaf();
+
+  valueWrites = 0;
+  selWrites = 0;
+  // Simulate native browser insertion into inputEl before firing input event
+  internalVal = internalVal.slice(0, 5) + '!' + internalVal.slice(5);
+  origSetSel(6, 6, 'forward');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: '!' }));
+  assert.equal(ed.value, 'Hello! world\nSecond line');
+  assert.equal(ed.selectionStart, 6);
+  assert.equal(valueWrites, 0, 'Native insertText inside mirror window must not redundantly rewrite inputEl.value');
+  assert.equal(selWrites, 0, 'Native insertText with matching collapsed caret must not redundantly call setSelectionRange');
+
+  // Native backspace inside mirror window must not rewrite inputEl.value or selection
+  internalVal = internalVal.slice(0, 5) + internalVal.slice(6);
+  origSetSel(5, 5, 'forward');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  assert.equal(ed.value, 'Hello world\nSecond line');
+  assert.equal(ed.selectionStart, 5);
+  assert.equal(valueWrites, 0, 'Native deleteContentBackward inside mirror window must not redundantly rewrite inputEl.value');
+  assert.equal(selWrites, 0, 'Native deleteContentBackward must not redundantly call setSelectionRange');
+
+  // Large document (> 32KB): native typing inside active mirror window skips redundant rewrites
+  const bigLines = Array.from({ length: 2000 }, (_, i) => `Line ${String(i).padStart(4, '0')}: payload text here`);
+  ed.value = bigLines.join('\n');
+  const midPos = ve.buffer.lineColToOffset(1000, 11);
+  ed.setSelectionRange(midPos, midPos, 'none');
+  env.flushRaf();
+
+  valueWrites = 0;
+  selWrites = 0;
+  const localPos = inputEl.selectionStart;
+  internalVal = internalVal.slice(0, localPos) + 'Z' + internalVal.slice(localPos);
+  origSetSel(localPos + 1, localPos + 1, 'forward');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'Z' }));
+  assert.equal(ve.buffer.getLine(1000), 'Line 1000: Zpayload text here');
+  assert.equal(valueWrites, 0, 'Windowed native typing on >32KB note must not redundantly rewrite inputEl.value');
+  assert.equal(selWrites, 0, 'Windowed native typing on >32KB note must not redundantly call setSelectionRange');
+
+  // Selection-only updates via arrow keys coalesce onto the scheduled render frame
+  ed.value = 'abcdef';
+  ed.setSelectionRange(0, 0, 'none');
+  env.flushRaf();
+  selWrites = 0;
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ed.selectionStart, 3, 'Host selectionStart updates synchronously on ArrowRight');
+  assert.equal(selWrites, 0, 'Repeated ArrowRight selection-only updates coalesce onto rAF instead of syncing synchronously');
+  env.flushRaf();
+  assert.equal(selWrites, 1, 'Scheduled render frame performs exactly one coalesced mirror sync');
+  assert.equal(inputEl.selectionStart, 3);
+
+  // Typing immediately after ArrowLeft (before rAF) flushes pending mirror sync via beforeinput
+  selWrites = 0;
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
+  assert.equal(ed.selectionStart, 2);
+  assert.equal(selWrites, 0);
+  inputEl.dispatchEvent(new FakeEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'X' }));
+  assert.equal(selWrites, 1, 'beforeinput flushes pending mirror sync before browser mutates inputEl');
+  assert.equal(inputEl.selectionStart, 2);
+
+  // Immediate synchronous mirror sync on focus, compositionstart, copy, and setSelectionRange
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ve._mirrorDirty, true);
+  inputEl.dispatchEvent(new FakeEvent('focus', { bubbles: false }));
+  assert.equal(ve._mirrorDirty, false, 'focus must flush mirror sync synchronously');
+  assert.equal(inputEl.selectionStart, 3);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ve._mirrorDirty, true);
+  inputEl.dispatchEvent(new FakeEvent('copy', { bubbles: true, cancelable: true }));
+  assert.equal(ve._mirrorDirty, false, 'copy must flush mirror sync synchronously');
+  assert.equal(inputEl.selectionStart, 4);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ve._mirrorDirty, true);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  assert.equal(ve._mirrorDirty, false, 'compositionstart must flush mirror sync synchronously');
+  assert.equal(inputEl.selectionStart, 5);
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+
+  ed.setSelectionRange(1, 3, 'forward');
+  assert.equal(ve._mirrorDirty, false, 'setSelectionRange must sync synchronously');
+  assert.equal(inputEl.selectionStart, 1);
+  assert.equal(inputEl.selectionEnd, 3);
+}
+
+// 29. Buffer-aware incremental row layout contract: 0 LineBuffer.getValue() joins across wrapped/newline/tab/CJK/over-150k edits
 {
   const LineGutterReal = require('./line_gutter.js');
   const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 240, clientHeight: 224 });
@@ -2642,7 +2893,7 @@ function parseTranslate3d(transformStr) {
   }
 }
 
-// 29. Line-scoped Intl.Segmenter word boundaries (Ctrl+Arrow, Shift+Ctrl+Arrow, Ctrl+Backspace/Delete, double-click, fallback, zero getValue on 1,000-line note)
+// 30. Line-scoped Intl.Segmenter word boundaries (Ctrl+Arrow, Shift+Ctrl+Arrow, Ctrl+Backspace/Delete, double-click, fallback, zero getValue on 1,000-line note)
 {
   const dispatchKey = (inputEl, key, opts) => {
     inputEl.dispatchEvent(new FakeEvent('keydown', Object.assign({ bubbles: true, cancelable: true, key }, opts)));
