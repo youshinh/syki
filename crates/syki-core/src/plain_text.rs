@@ -1039,6 +1039,26 @@ fn parse_delimited_with_boundary<'a>(
     }
 }
 
+fn advance_nested_emphasis(
+    s: &str,
+    i: usize,
+    run_end: usize,
+    delim_ch: u8,
+    depth: usize,
+    dlen: usize,
+    try_nested: bool,
+) -> Option<usize> {
+    if try_nested && depth < MAX_NESTED_EMPHASIS_DEPTH {
+        match parse_emphasis_depth(s, i, delim_ch, depth + 1, dlen) {
+            DelimSearch::Matched(_, nested_end) => Some(nested_end),
+            DelimSearch::HitOuterCloser => Some(run_end),
+            DelimSearch::NoMatchEof => None,
+        }
+    } else {
+        Some(run_end)
+    }
+}
+
 fn parse_delimited_with_boundary_depth<'a>(
     s: &'a str,
     start: usize,
@@ -1093,20 +1113,12 @@ fn parse_delimited_with_boundary_depth<'a>(
                 !next_is_ws && (delim_ch != b'_' || !forbid_underscore_open(prev_char, next_char));
 
             if prev_is_ws || prev_is_open_punct {
-                if can_open && depth < MAX_NESTED_EMPHASIS_DEPTH {
-                    match parse_emphasis_depth(s, i, delim_ch, depth + 1, dlen) {
-                        DelimSearch::Matched(_, nested_end) => {
-                            i = nested_end;
-                            continue;
-                        }
-                        DelimSearch::HitOuterCloser => {
-                            i = run_end;
-                            continue;
-                        }
-                        DelimSearch::NoMatchEof => return DelimSearch::NoMatchEof,
-                    }
-                }
-                i = run_end;
+                let Some(next_i) =
+                    advance_nested_emphasis(s, i, run_end, delim_ch, depth, dlen, can_open)
+                else {
+                    return DelimSearch::NoMatchEof;
+                };
+                i = next_i;
                 continue;
             }
 
@@ -1127,21 +1139,18 @@ fn parse_delimited_with_boundary_depth<'a>(
                 return DelimSearch::Matched(&s[content_start..i], i + dlen);
             }
 
-            if run_len != dlen && can_open && depth < MAX_NESTED_EMPHASIS_DEPTH {
-                match parse_emphasis_depth(s, i, delim_ch, depth + 1, dlen) {
-                    DelimSearch::Matched(_, nested_end) => {
-                        i = nested_end;
-                        continue;
-                    }
-                    DelimSearch::HitOuterCloser => {
-                        i = run_end;
-                        continue;
-                    }
-                    DelimSearch::NoMatchEof => return DelimSearch::NoMatchEof,
-                }
-            }
-
-            i = run_end;
+            let Some(next_i) = advance_nested_emphasis(
+                s,
+                i,
+                run_end,
+                delim_ch,
+                depth,
+                dlen,
+                run_len != dlen && can_open,
+            ) else {
+                return DelimSearch::NoMatchEof;
+            };
+            i = next_i;
             continue;
         }
         if !is_emphasis_delim
