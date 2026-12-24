@@ -584,6 +584,9 @@
     if (editorSecondary && editorSecondary.__sykiVirtualEditor && typeof editorSecondary.__sykiVirtualEditor.invalidateMetrics === 'function') {
       editorSecondary.__sykiVirtualEditor.invalidateMetrics();
     }
+    if (typeof invalidateSecondaryScrollAnchors === 'function') {
+      invalidateSecondaryScrollAnchors();
+    }
     scheduleUpdateLineNumbers();
     scheduleUpdateSecondaryLineNumbers();
   }
@@ -1005,30 +1008,33 @@
   let secondaryViewMode = 'editor'; // 'editor' | 'preview'
   let syncScrollEnabled = true;
 
-  const tabsListEl = document.getElementById('tabs-list');
-  const btnNewTab = document.getElementById('btn-new-tab');
-  const btnOpenTab = document.getElementById('btn-open-tab');
-  const btnPinTabs = document.getElementById('btn-pin-tabs');
-  const tabIndexLeft = document.getElementById('tab-index-left');
-  const btnNewFile = document.getElementById('btn-new-file');
-  const btnOpenFile = document.getElementById('btn-open-file');
-  const btnOpenFolder = document.getElementById('btn-open-folder');
-  const btnSaveFile = document.getElementById('btn-save-file');
-  const btnTogglePreview = document.getElementById('btn-toggle-preview');
-  const btnToggleSplit = document.getElementById('btn-toggle-split');
-  const btnPreviewSide = document.getElementById('btn-preview-side');
-  const btnAgentSide = document.getElementById('btn-agent-side');
-  const btnFind = document.getElementById('btn-find');
-  const btnHeaderLLM = document.getElementById('btn-header-llm');
-  const btnSettings = document.getElementById('btn-settings');
-  const btnZen = document.getElementById('btn-zen');
-  const btnFullscreen = document.getElementById('btn-fullscreen');
-  const workspaceEl = document.getElementById('workspace');
-  const editorPane = document.getElementById('editor-pane');
-  const previewPane = document.getElementById('preview-pane');
+  const byId = (id) => document.getElementById(id);
+  const lazyById = (id) => () => byId(id);
+
+  const tabsListEl = byId('tabs-list');
+  const btnNewTab = byId('btn-new-tab');
+  const btnOpenTab = byId('btn-open-tab');
+  const btnPinTabs = byId('btn-pin-tabs');
+  const tabIndexLeft = byId('tab-index-left');
+  const btnNewFile = byId('btn-new-file');
+  const btnOpenFile = byId('btn-open-file');
+  const btnOpenFolder = byId('btn-open-folder');
+  const btnSaveFile = byId('btn-save-file');
+  const btnTogglePreview = byId('btn-toggle-preview');
+  const btnToggleSplit = byId('btn-toggle-split');
+  const btnPreviewSide = byId('btn-preview-side');
+  const btnAgentSide = byId('btn-agent-side');
+  const btnFind = byId('btn-find');
+  const btnHeaderLLM = byId('btn-header-llm');
+  const btnSettings = byId('btn-settings');
+  const btnZen = byId('btn-zen');
+  const btnFullscreen = byId('btn-fullscreen');
+  const workspaceEl = byId('workspace');
+  const editorPane = byId('editor-pane');
+  const previewPane = byId('preview-pane');
   const editorEl = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
-    ? window.VirtualEditor.mount(document.getElementById('editor'))
-    : document.getElementById('editor');
+    ? window.VirtualEditor.mount(byId('editor'))
+    : byId('editor');
   function resolveEditorHost(node) {
     if (!node) return null;
     if (window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function') {
@@ -1044,9 +1050,9 @@
     const active = document.activeElement;
     return active === ed || resolveEditorHost(active) === ed;
   }
-  const cursorAuraEl = document.getElementById('cursor-aura');
-  const ghostOverlayEl = document.getElementById('ghost-overlay');
-  const lineNumbersEl = document.getElementById('line-numbers');
+  const cursorAuraEl = byId('cursor-aura');
+  const ghostOverlayEl = byId('ghost-overlay');
+  const lineNumbersEl = byId('line-numbers');
 
   // Secondary Pane Elements (lazy — hydrated on first split/preview/agent open)
   let secondaryPane = null;
@@ -1057,7 +1063,7 @@
   let btnSecondaryAgent = null;
   let btnSecondaryPrint = null; // printer button of the side preview (see startPrint)
   let btnSecondaryOverflow = null;
-  const secondaryPaneOverflowMenu = document.getElementById('secondary-pane-overflow-menu');
+  const secondaryPaneOverflowMenu = byId('secondary-pane-overflow-menu');
   let btnSecondaryClose = null;
   let secondaryEditorPane = null;
   let secondaryLineNumbers = null;
@@ -1066,41 +1072,41 @@
   let secondaryAgentPane = null;
   let agentController = null;
   let agentBridge = null;
-  const paneResizer = document.getElementById('pane-resizer');
-  let ctxOpenToSide = document.getElementById('ctx-open-to-side');
-  let ctxPreviewSide = document.getElementById('ctx-preview-side');
-  let ctxSaveAs = document.getElementById('ctx-save-as');
+  const paneResizer = byId('pane-resizer');
+  let ctxOpenToSide = byId('ctx-open-to-side');
+  let ctxPreviewSide = byId('ctx-preview-side');
+  let ctxSaveAs = byId('ctx-save-as');
 
-  const statCursor = document.getElementById('stat-cursor');
-  const statChars = document.getElementById('stat-chars');
-  const statSelection = document.getElementById('stat-selection');
-  const statLlmIndicator = document.getElementById('stat-llm-indicator');
-  const statLlmText = document.getElementById('stat-llm-text');
-  const statMessage = document.getElementById('stat-message');
-  const floatingToast = document.getElementById('floating-toast');
-  const btnHeaderOverflow = document.getElementById('btn-header-overflow');
-  const headerOverflowUpdateBadge = document.getElementById('header-overflow-update-badge');
-  const headerOverflowMenu = document.getElementById('header-overflow-menu');
-  const statOverflowBtn = document.getElementById('stat-overflow-btn');
-  const statusOverflowMenu = document.getElementById('status-overflow-menu');
-  const statHighContrast = document.getElementById('stat-high-contrast');
-  const statZoom = document.getElementById('stat-zoom');
-  const statIme = document.getElementById('stat-ime');
-  const statAutosave = document.getElementById('stat-autosave');
-  const statEncoding = document.getElementById('stat-encoding');
+  const statCursor = byId('stat-cursor');
+  const statChars = byId('stat-chars');
+  const statSelection = byId('stat-selection');
+  const statLlmIndicator = byId('stat-llm-indicator');
+  const statLlmText = byId('stat-llm-text');
+  const statMessage = byId('stat-message');
+  const floatingToast = byId('floating-toast');
+  const btnHeaderOverflow = byId('btn-header-overflow');
+  const headerOverflowUpdateBadge = byId('header-overflow-update-badge');
+  const headerOverflowMenu = byId('header-overflow-menu');
+  const statOverflowBtn = byId('stat-overflow-btn');
+  const statusOverflowMenu = byId('status-overflow-menu');
+  const statHighContrast = byId('stat-high-contrast');
+  const statZoom = byId('stat-zoom');
+  const statIme = byId('stat-ime');
+  const statAutosave = byId('stat-autosave');
+  const statEncoding = byId('stat-encoding');
 
-  let contextMenu = document.getElementById('context-menu');
+  let contextMenu = byId('context-menu');
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
-  const getSettingsModal = () => document.getElementById('settings-modal');
+  const getSettingsModal = lazyById('settings-modal');
 
   // Settings tab elements (5-tab architecture: general, model, media, tools, shortcuts)
-  const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
-  const getTabBtnModel = () => document.getElementById('tab-btn-model');
-  const getTabBtnMedia = () => document.getElementById('tab-btn-media');
-  const getTabBtnTools = () => document.getElementById('tab-btn-tools');
-  const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
-  const btnHelp = document.getElementById('btn-help');
-  const helpUpdateBadge = document.getElementById('help-update-badge');
+  const getTabBtnGeneral = lazyById('tab-btn-general');
+  const getTabBtnModel = lazyById('tab-btn-model');
+  const getTabBtnMedia = lazyById('tab-btn-media');
+  const getTabBtnTools = lazyById('tab-btn-tools');
+  const getTabBtnShortcuts = lazyById('tab-btn-shortcuts');
+  const btnHelp = byId('btn-help');
+  const helpUpdateBadge = byId('help-update-badge');
   let helpMenu = null;
   let helpMenuUpdate = null;
   let helpMenuUpdateText = null;
@@ -1109,18 +1115,18 @@
   let btnHelpMenuShortcuts = null;
   let btnHelpMenuAbout = null;
 
-  const getPaneGeneral = () => document.getElementById('pane-general');
-  const getPaneModel = () => document.getElementById('pane-model');
-  const getPaneMedia = () => document.getElementById('pane-media');
-  const getPaneTools = () => document.getElementById('pane-tools');
-  const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
-  const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
-  const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
+  const getPaneGeneral = lazyById('pane-general');
+  const getPaneModel = lazyById('pane-model');
+  const getPaneMedia = lazyById('pane-media');
+  const getPaneTools = lazyById('pane-tools');
+  const getPaneShortcuts = lazyById('pane-shortcuts');
+  const getShortcutsListBody = lazyById('shortcuts-list-body');
+  const getBtnResetShortcuts = lazyById('btn-reset-shortcuts');
 
-  const btnSearchScraps = document.getElementById('btn-search-scraps');
-  const getScrapsSearchModal = () => document.getElementById('scraps-search-modal');
-  const getScrapsSearchInput = () => document.getElementById('scraps-search-input');
-  const getScrapsSearchResults = () => document.getElementById('scraps-search-results');
+  const btnSearchScraps = byId('btn-search-scraps');
+  const getScrapsSearchModal = lazyById('scraps-search-modal');
+  const getScrapsSearchInput = lazyById('scraps-search-input');
+  const getScrapsSearchResults = lazyById('scraps-search-results');
   let lastPipedCwd = '';
 
   // Find & Replace Elements (lazy — hydrated on first open)
@@ -1173,7 +1179,7 @@
   let inlinePromptConsentText = null;
   let btnInlinePromptConsentAllow = null;
   let btnInlinePromptConsentCancel = null;
-  const getBtnForgetCloudConsent = () => document.getElementById('btn-forget-cloud-consent');
+  const getBtnForgetCloudConsent = lazyById('btn-forget-cloud-consent');
 
   // Command Bar Elements (Ctrl+E; lazy — hydrated on first open)
   let cliFilterBar = null;
@@ -1185,23 +1191,23 @@
   let cliFilterPreview = null;
 
   // Go to Line Elements (lazy — hydrated on first open)
-  const getGotoLineModal = () => document.getElementById('goto-line-modal');
-  const getGotoLineInput = () => document.getElementById('goto-line-input');
-  const getBtnGotoConfirm = () => document.getElementById('btn-goto-confirm');
-  const getBtnGotoCancel = () => document.getElementById('btn-goto-cancel');
+  const getGotoLineModal = lazyById('goto-line-modal');
+  const getGotoLineInput = lazyById('goto-line-input');
+  const getBtnGotoConfirm = lazyById('btn-goto-confirm');
+  const getBtnGotoCancel = lazyById('btn-goto-cancel');
 
   // Quick Pick Elements (lazy — hydrated on first open)
-  const getQuickPickModal = () => document.getElementById('quick-pick-modal');
-  const getQuickPickInput = () => document.getElementById('quick-pick-input');
-  const getQuickPickList = () => document.getElementById('quick-pick-list');
-  const statAmbientContainer = document.getElementById('stat-ambient-container');
+  const getQuickPickModal = lazyById('quick-pick-modal');
+  const getQuickPickInput = lazyById('quick-pick-input');
+  const getQuickPickList = lazyById('quick-pick-list');
+  const statAmbientContainer = byId('stat-ambient-container');
 
-  const btnVoiceInput = document.getElementById('btn-voice-input');
-  const btnQuickCapture = document.getElementById('btn-quick-capture');
-  const getLayoutDetailsEl = () => document.getElementById('cfg-layout-details');
-  const getLayoutToolbarHostEl = () => document.getElementById('cfg-layout-toolbar');
-  const getLayoutContextHostEl = () => document.getElementById('cfg-layout-context');
-  const getBtnLayoutReset = () => document.getElementById('btn-layout-reset');
+  const btnVoiceInput = byId('btn-voice-input');
+  const btnQuickCapture = byId('btn-quick-capture');
+  const getLayoutDetailsEl = lazyById('cfg-layout-details');
+  const getLayoutToolbarHostEl = lazyById('cfg-layout-toolbar');
+  const getLayoutContextHostEl = lazyById('cfg-layout-context');
+  const getBtnLayoutReset = lazyById('btn-layout-reset');
 
   // Custom In-App Confirm Dialog (lazy — hydrated on first open)
   function handleConfirmModalEnterKey(e, els, cleanup, actions) {
@@ -4140,7 +4146,7 @@
   // the list opened from the palette or a key (the pointer far away) must not be placed at the width of the collapsed strip, nor sit in
   // the middle of the text once the pointer leaves the strip it was opened from.
   function stripListAnchor() {
-    const root = document.getElementById('tab-index-left');
+    const root = byId('tab-index-left');
     return {
       getBoundingClientRect() {
         const box = root.getBoundingClientRect();
@@ -4153,11 +4159,11 @@
   function getTabOverflow() {
     if (!tabOverflow) {
       if (!window.TabOverflow) return null;
-      const rightScroll = document.getElementById('tabs-scroll-right');
-      const rightList = document.getElementById('tabs-list-right');
+      const rightScroll = byId('tabs-scroll-right');
+      const rightList = byId('tabs-list-right');
       const isTopBar = () => document.body.classList.contains('tabs-top');
       const strips = [{
-        scrollEl: document.getElementById('tabs-scroll'),
+        scrollEl: byId('tabs-scroll'),
         listEl: tabsListEl,
         getActiveId: () => (isTopBar() ? focusedTabId() : activeTabId),
         axis: () => (isTopBar() ? 'horizontal' : 'vertical')
@@ -4168,9 +4174,9 @@
         listEl: tabsListEl,
         strips,
         panelPlacement: () => (isTopBar() ? 'below' : 'side'),
-        panelAnchor: (placement) => (placement === 'side' ? stripListAnchor() : document.getElementById('tab-index-left')),
-        newBtn: document.getElementById('btn-new-tab'),
-        allBtn: document.getElementById('btn-all-tabs'),
+        panelAnchor: (placement) => (placement === 'side' ? stripListAnchor() : byId('tab-index-left')),
+        newBtn: byId('btn-new-tab'),
+        allBtn: byId('btn-all-tabs'),
         getTabs: () => tabs,
         getActiveId: focusedTabId,
         onSelect: (tabId) => handleTabClick(tabId),
@@ -4193,7 +4199,7 @@
   let headerTitleEl = null;
   let headerTitleText = null;
   function updateHeaderTitle() {
-    if (!headerTitleEl) headerTitleEl = document.getElementById('header-title');
+    if (!headerTitleEl) headerTitleEl = byId('header-title');
     if (!headerTitleEl) return;
     const tab = typeof getTab === 'function' ? getTab(activeTabId) : null;
     const text = tab && tab.title ? String(tab.title) : '';
@@ -4209,7 +4215,7 @@
   function noteHeaderGutterDigits(digits) {
     if (digits === headerGutterDigits) return;
     headerGutterDigits = digits;
-    const header = document.getElementById('header');
+    const header = byId('header');
     if (header && header.style && typeof header.style.setProperty === 'function') header.style.setProperty('--linenum-digits', String(digits > 4 ? digits : 0));
   }
 
@@ -5630,26 +5636,27 @@
 
   function bindSecondaryPaneOnce() {
     if (secondaryPaneBound) return;
-    const sp = document.getElementById('secondary-pane');
+    const g = (id) => document.getElementById(id);
+    const sp = g('secondary-pane');
     if (!sp) return;
     secondaryPaneBound = true;
     secondaryPane = sp;
-    secondaryPaneHeader = document.getElementById('secondary-pane-header');
-    secondaryPaneTitle = document.getElementById('secondary-pane-title');
-    btnSecondarySync = document.getElementById('btn-secondary-sync');
-    btnSecondaryMode = document.getElementById('btn-secondary-mode');
-    btnSecondaryAgent = document.getElementById('btn-secondary-agent');
-    btnSecondaryPrint = document.getElementById('btn-secondary-print');
-    btnSecondaryOverflow = document.getElementById('btn-secondary-overflow');
-    btnSecondaryClose = document.getElementById('btn-secondary-close');
-    secondaryEditorPane = document.getElementById('secondary-editor-pane');
-    secondaryLineNumbers = document.getElementById('secondary-line-numbers');
-    const rawSec = document.getElementById('editor-secondary');
+    secondaryPaneHeader = g('secondary-pane-header');
+    secondaryPaneTitle = g('secondary-pane-title');
+    btnSecondarySync = g('btn-secondary-sync');
+    btnSecondaryMode = g('btn-secondary-mode');
+    btnSecondaryAgent = g('btn-secondary-agent');
+    btnSecondaryPrint = g('btn-secondary-print');
+    btnSecondaryOverflow = g('btn-secondary-overflow');
+    btnSecondaryClose = g('btn-secondary-close');
+    secondaryEditorPane = g('secondary-editor-pane');
+    secondaryLineNumbers = g('secondary-line-numbers');
+    const rawSec = g('editor-secondary');
     editorSecondary = (rawSec && window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
       ? window.VirtualEditor.mount(rawSec)
       : rawSec;
-    secondaryPreviewPane = document.getElementById('secondary-preview-pane');
-    secondaryAgentPane = document.getElementById('secondary-agent-pane');
+    secondaryPreviewPane = g('secondary-preview-pane');
+    secondaryAgentPane = g('secondary-agent-pane');
 
     if (typeof bindSecondaryPreviewListeners === 'function') bindSecondaryPreviewListeners();
     if (typeof bindSecondaryEditorListeners === 'function') bindSecondaryEditorListeners();
@@ -7026,6 +7033,76 @@
     return { ok: true, filePath: trimmed, query: '', fragment: '', error: '', blockedReason: '' };
   }
 
+  function resolvePreviewAnchorSourceLine(pane, targetId) {
+    let cur = typeof findAnchorElementInPane === 'function' ? findAnchorElementInPane(pane, targetId) : null;
+    for (; cur && cur !== pane; cur = cur.parentElement || cur.parentNode) {
+      const n = parseInt(cur.getAttribute?.('data-source-line') ?? '', 10);
+      if (n >= 0) return n;
+    }
+    if (window.DocOutline?.parseHeadings && typeof editorEl !== 'undefined' && editorEl) {
+      let dec = targetId;
+      try { dec = decodeURIComponent(targetId); } catch {}
+      const hit = window.DocOutline.parseHeadings(editorEl.value || '').find(
+        (h) => h && (h.slug === targetId || h.slug === dec) && h.line >= 1
+      );
+      if (hit) return hit.line - 1;
+    }
+    return -1;
+  }
+
+  function syncEditorToPreviewLine(startLine, opts) {
+    if (typeof editorEl === 'undefined' || !editorEl) return false;
+    if (typeof isSplitMode !== 'undefined' && !isSplitMode) return false;
+    if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode !== 'preview') return false;
+    if (typeof activeTabId !== 'undefined' && typeof secondaryTabId !== 'undefined' && activeTabId !== secondaryTabId) return false;
+
+    const lineIdx = Math.max(0, Number(startLine) || 0);
+    if (typeof suppressPreviewScrollSync === 'function') suppressPreviewScrollSync(opts?.suppressMs || 120);
+
+    const ve = editorEl.__sykiVirtualEditor;
+    let targetY = lineIdx === 0 ? 0 : ve?.getLineTopPx?.(lineIdx);
+    if (!Number.isFinite(targetY)) {
+      const s = typeof getComputedStyle === 'function' ? getComputedStyle(editorEl) : null;
+      const padY = s ? (parseFloat(s.paddingTop) || 0) + (parseFloat(s.paddingBottom) || 0) : 0;
+      const rawLH = s ? parseFloat(s.lineHeight) || (parseFloat(s.fontSize) || 14) * 1.6 : 22;
+      const val = editorEl.value || '';
+      const lines = typeof countTextLines === 'function' ? countTextLines(val) : (val ? val.split('\n').length : 1);
+      targetY = lineIdx * (lines > 0 ? Math.max(1, (editorEl.scrollHeight || 0) - padY) / lines : rawLH);
+    }
+
+    const maxScroll = Math.max(0, (editorEl.scrollHeight || 0) - (editorEl.clientHeight || 0));
+    const targetScroll = Math.max(0, Math.min(maxScroll, targetY));
+
+    let charPos = 0;
+    if (lineIdx > 0) {
+      if (ve?.buffer?.getLineStart) {
+        charPos = ve.buffer.getLineStart(lineIdx);
+      } else {
+        const val = typeof editorEl.value === 'string' ? editorEl.value : '';
+        for (let l = 0, nl; l < lineIdx; l++) {
+          nl = val.indexOf('\n', charPos);
+          if (nl < 0) { charPos = val.length; break; }
+          charPos = nl + 1;
+        }
+      }
+    }
+
+    editorEl.setSelectionRange?.(charPos, charPos);
+    if (opts?.updateTabCursor && typeof getActiveTab === 'function') {
+      const tab = getActiveTab();
+      if (tab) tab.cursorPos = charPos;
+    }
+    if (typeof scrollEditorAndSyncGutter === 'function') scrollEditorAndSyncGutter(editorEl, targetScroll);
+    else editorEl.scrollTop = targetScroll;
+    return true;
+  }
+
+  function syncEditorToPreviewAnchor(pane, targetId, opts) {
+    if (pane !== secondaryPreviewPane) return false;
+    const line = resolvePreviewAnchorSourceLine(pane, targetId);
+    return line >= 0 && syncEditorToPreviewLine(line, opts);
+  }
+
   // Intercept all in-preview link clicks to prevent in-webview navigation
   const boundPreviewLinkPanes = new WeakSet();
   let previewLinkNavGen = 0;
@@ -7041,7 +7118,12 @@
         if (trimmedHref.startsWith('#')) {
           const targetId = trimmedHref.slice(1);
           if (targetId) {
-            scrollPreviewToAnchor(pane, targetId, { smooth: true, focusTarget: true });
+            const scrolled = typeof scrollPreviewToAnchor === 'function'
+              ? scrollPreviewToAnchor(pane, targetId, { smooth: true, focusTarget: true })
+              : false;
+            if (scrolled && pane === secondaryPreviewPane) {
+              syncEditorToPreviewAnchor(pane, targetId, { suppressMs: 550 });
+            }
           }
           return;
         }
@@ -7169,6 +7251,9 @@
         const scrolled = typeof scrollPreviewToAnchor === 'function'
           ? scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: true })
           : false;
+        if (scrolled && isSecondaryTarget) {
+          syncEditorToPreviewAnchor(targetPane, fragment, { updateTabCursor: true });
+        }
         if (scrolled && typeof requestAnimationFrame === 'function') {
           requestAnimationFrame(() => {
             if (clickGen !== previewLinkNavGen) return;
@@ -7182,6 +7267,9 @@
             if (typeof scrollPreviewToAnchor === 'function') {
               scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: false });
             }
+            if (isSecondaryTarget) {
+              syncEditorToPreviewAnchor(targetPane, fragment, { updateTabCursor: true });
+            }
           });
         }
         if (!scrolled) {
@@ -7191,6 +7279,9 @@
             } else {
               targetPane.scrollTop = 0;
             }
+          }
+          if (isSecondaryTarget) {
+            syncEditorToPreviewLine(0, { updateTabCursor: true });
           }
           if (typeof showMessage === 'function') {
             const notice = typeof t === 'function'
@@ -7422,6 +7513,9 @@
     const pChildren = secondaryPreviewPane.children;
     const pChildCount = pChildren ? pChildren.length : 0;
     const eLen = editorEl.value ? editorEl.value.length : 0;
+    const ve = editorEl.__sykiVirtualEditor;
+    const veHasLineTop = typeof ve?.getLineTopPx === 'function';
+    const veLayoutRev = ve?.getLayoutRevision?.() ?? null;
 
     const cached = secondaryScrollAnchorCache;
     if (
@@ -7434,7 +7528,8 @@
       cached.pClientH === pClientH &&
       cached.pClientW === pClientW &&
       cached.pChildCount === pChildCount &&
-      cached.eLen === eLen
+      cached.eLen === eLen &&
+      cached.veLayoutRev === veLayoutRev
     ) {
       return cached.anchors;
     }
@@ -7459,20 +7554,31 @@
         measuredPane = true;
       }
       const topInPane = child.getBoundingClientRect().top - paneTop + paneScrollTop - previewPadTop;
-      sectionOffsets.push({ startLine: startLine, previewY: topInPane < 0 ? 0 : topInPane });
+      const entry = { startLine: startLine, previewY: topInPane < 0 ? 0 : topInPane };
+      if (veHasLineTop) {
+        const editorY = ve.getLineTopPx(startLine);
+        if (Number.isFinite(editorY)) {
+          entry.editorY = editorY;
+        }
+      }
+      sectionOffsets.push(entry);
     }
 
     let anchors = null;
     if (sectionOffsets.length > 0) {
-      const eStyle = getComputedStyle(editorEl);
-      const ePadY = (parseFloat(eStyle.paddingTop) || 0) + (parseFloat(eStyle.paddingBottom) || 0);
-      const rawLineHeight = parseFloat(eStyle.lineHeight) || ((parseFloat(eStyle.fontSize) || 14) * 1.6);
-      const totalLines = countTextLines(editorEl.value);
-      const contentHeight = Math.max(1, eScrollH - ePadY);
-      const avgLineHeight = totalLines > 0 ? (contentHeight / totalLines) : rawLineHeight;
+      let fallbackLineHeight = 0;
+      if (!veHasLineTop) {
+        const eStyle = getComputedStyle(editorEl);
+        const ePadY = (parseFloat(eStyle.paddingTop) || 0) + (parseFloat(eStyle.paddingBottom) || 0);
+        const rawLineHeight = parseFloat(eStyle.lineHeight) || ((parseFloat(eStyle.fontSize) || 14) * 1.6);
+        const totalLines = countTextLines(editorEl.value);
+        const contentHeight = Math.max(1, eScrollH - ePadY);
+        const avgLineHeight = totalLines > 0 ? (contentHeight / totalLines) : rawLineHeight;
+        fallbackLineHeight = avgLineHeight > 0 ? avgLineHeight : rawLineHeight;
+      }
       anchors = window.PreviewIncremental.buildScrollAnchors(
         sectionOffsets,
-        avgLineHeight > 0 ? avgLineHeight : rawLineHeight,
+        fallbackLineHeight,
         maxEditorScroll,
         maxPreviewScroll
       );
@@ -7488,6 +7594,7 @@
       pClientW: pClientW,
       pChildCount: pChildCount,
       eLen: eLen,
+      veLayoutRev: ve?.getLayoutRevision?.() ?? null,
       anchors: anchors
     };
     return anchors;
@@ -13386,24 +13493,24 @@ OUTPUT FORMAT:
   let findReplaceBarBound = false;
   function bindFindReplaceBarOnce() {
     if (findReplaceBarBound) return;
-    const bar = document.getElementById('find-replace-bar');
+    const bar = byId('find-replace-bar');
     if (!bar) return;
     findReplaceBarBound = true;
     findReplaceBar = bar;
-    findInput = document.getElementById('find-input');
-    findCount = document.getElementById('find-count');
-    findScopeBadge = document.getElementById('find-scope-badge');
-    btnToggleReplace = document.getElementById('btn-toggle-replace');
-    btnFindCase = document.getElementById('btn-find-case');
-    btnFindWord = document.getElementById('btn-find-word');
-    btnFindRegex = document.getElementById('btn-find-regex');
-    btnFindPrev = document.getElementById('btn-find-prev');
-    btnFindNext = document.getElementById('btn-find-next');
-    btnFindClose = document.getElementById('btn-find-close');
-    replaceRow = document.getElementById('replace-row');
-    replaceInput = document.getElementById('replace-input');
-    btnReplaceOne = document.getElementById('btn-replace-one');
-    btnReplaceAll = document.getElementById('btn-replace-all');
+    findInput = byId('find-input');
+    findCount = byId('find-count');
+    findScopeBadge = byId('find-scope-badge');
+    btnToggleReplace = byId('btn-toggle-replace');
+    btnFindCase = byId('btn-find-case');
+    btnFindWord = byId('btn-find-word');
+    btnFindRegex = byId('btn-find-regex');
+    btnFindPrev = byId('btn-find-prev');
+    btnFindNext = byId('btn-find-next');
+    btnFindClose = byId('btn-find-close');
+    replaceRow = byId('replace-row');
+    replaceInput = byId('replace-input');
+    btnReplaceOne = byId('btn-replace-one');
+    btnReplaceAll = byId('btn-replace-all');
     if (typeof bindFindReplaceListeners === 'function') bindFindReplaceListeners();
   }
 
@@ -15290,8 +15397,8 @@ OUTPUT FORMAT:
   function showTabsSubmenu(opts) {
     clearTimeout(submenuCloseTimer);
     hideFormatSubmenu(true);
-    const item = document.getElementById('ctx-switch-tab');
-    const submenu = document.getElementById('ctx-tabs-submenu');
+    const item = byId('ctx-switch-tab');
+    const submenu = byId('ctx-tabs-submenu');
     if (!item || !submenu) return;
     if (submenu.children.length === 0) return;
 
@@ -15299,8 +15406,8 @@ OUTPUT FORMAT:
   }
 
   function hideTabsSubmenu(immediate) {
-    const submenu = document.getElementById('ctx-tabs-submenu');
-    const item = document.getElementById('ctx-switch-tab');
+    const submenu = byId('ctx-tabs-submenu');
+    const item = byId('ctx-switch-tab');
     if (!submenu) return;
     clearTimeout(submenuCloseTimer);
     if (immediate) {
@@ -15315,8 +15422,8 @@ OUTPUT FORMAT:
   }
 
   function bindDeferredMenuSubmenus() {
-    const switchTabItem = document.getElementById('ctx-switch-tab');
-    const tabsSubmenuEl = document.getElementById('ctx-tabs-submenu');
+    const switchTabItem = byId('ctx-switch-tab');
+    const tabsSubmenuEl = byId('ctx-tabs-submenu');
     if (switchTabItem && tabsSubmenuEl && !switchTabItem.__sykiSubmenuBound) {
       switchTabItem.__sykiSubmenuBound = true;
       switchTabItem.addEventListener('mouseenter', () => showTabsSubmenu({ focus: false }));
@@ -15338,9 +15445,9 @@ OUTPUT FORMAT:
     clearTimeout(formatSubmenuCloseTimer);
     hideTabsSubmenu(true);
     const seq = ++formatSubmenuOpenSeq;
-    const item = document.getElementById('ctx-format');
+    const item = byId('ctx-format');
     if (!item) return;
-    if (!document.getElementById('ctx-format-submenu')) {
+    if (!byId('ctx-format-submenu')) {
       try {
         await ensureModalHydrated('ctx-format-submenu', 'partials/ctx-format-submenu.html', bindDeferredFormatSubmenu);
       } catch (_) {
@@ -15349,7 +15456,7 @@ OUTPUT FORMAT:
       if (seq !== formatSubmenuOpenSeq) return;
       if (!contextMenu || contextMenu.classList.contains('hidden')) return;
     }
-    const submenu = document.getElementById('ctx-format-submenu');
+    const submenu = byId('ctx-format-submenu');
     if (!submenu) return;
 
     positionAndOpenSubmenu(item, submenu, 210, 280, { focus: true }, opts);
@@ -15357,8 +15464,8 @@ OUTPUT FORMAT:
 
   function hideFormatSubmenu(immediate) {
     formatSubmenuOpenSeq++;
-    const submenu = document.getElementById('ctx-format-submenu');
-    const item = document.getElementById('ctx-format');
+    const submenu = byId('ctx-format-submenu');
+    const item = byId('ctx-format');
     if (!submenu) return;
     clearTimeout(formatSubmenuCloseTimer);
     if (immediate) {
@@ -15373,8 +15480,8 @@ OUTPUT FORMAT:
   }
 
   function bindDeferredFormatSubmenu() {
-    const formatMenuItem = document.getElementById('ctx-format');
-    const formatSubmenuEl = document.getElementById('ctx-format-submenu');
+    const formatMenuItem = byId('ctx-format');
+    const formatSubmenuEl = byId('ctx-format-submenu');
     if (formatMenuItem && !formatMenuItem.__sykiFormatTriggerBound) {
       formatMenuItem.__sykiFormatTriggerBound = true;
       formatMenuItem.addEventListener('mouseenter', () => { showFormatSubmenu({ focus: false }); });
@@ -15404,8 +15511,8 @@ OUTPUT FORMAT:
   bindDeferredFormatSubmenu();
 
   function syncTabsSubmenu() {
-    const submenu = document.getElementById('ctx-tabs-submenu');
-    const item = document.getElementById('ctx-switch-tab');
+    const submenu = byId('ctx-tabs-submenu');
+    const item = byId('ctx-switch-tab');
     if (!submenu || !item) return;
 
     if (!Array.isArray(tabs) || tabs.length === 0) {
@@ -15789,8 +15896,8 @@ OUTPUT FORMAT:
   });
 
   window.addEventListener('click', (e) => {
-    const subEl = document.getElementById('ctx-tabs-submenu');
-    const fmtSubEl = document.getElementById('ctx-format-submenu');
+    const subEl = byId('ctx-tabs-submenu');
+    const fmtSubEl = byId('ctx-format-submenu');
     const inCtx = contextMenu && contextMenu.contains(e.target);
     const inTabCtx = tabContextMenu && tabContextMenu.contains(e.target);
     const inAgentTabCtx = agentTabContextMenu && agentTabContextMenu.contains(e.target);
@@ -17796,8 +17903,9 @@ OUTPUT FORMAT:
     const titleWithKey = (label, key) => formatTitleWithShortcut(label, key);
     const titleWithFixedShortcut = (label, combo) => `${stripShortcutFromLabel(label)} (${formatShortcutForDisplay(combo)})`;
 
+    const g = (id) => document.getElementById(id);
     if (btnNewTab) btnNewTab.title = titleWithKey(t('newTabTitle'), 'newTab');
-    const pinEl = document.getElementById('btn-pin-tabs');
+    const pinEl = g('btn-pin-tabs');
     if (pinEl) pinEl.title = t((typeof isTabsPinned !== 'undefined' && isTabsPinned) ? 'unpinTabsTitle' : 'pinTabsTitle');
     if (btnOpenFile) btnOpenFile.title = titleWithKey(t('openFileTitle'), 'openFile');
     if (btnOpenFolder) btnOpenFolder.title = titleWithKey(t('openFolderTitle'), 'openFolder');
@@ -17807,7 +17915,7 @@ OUTPUT FORMAT:
     if (btnHeaderLLM) btnHeaderLLM.title = titleWithKey(t('llmTitle'), 'inlinePrompt');
     if (btnToggleSplit) btnToggleSplit.title = titleWithKey(t('splitViewTitle'), 'toggleSplit');
     if (btnTogglePreview) btnTogglePreview.title = formatTogglePreviewTitle();
-    const quickCaptureBtnEl = document.getElementById('btn-quick-capture');
+    const quickCaptureBtnEl = g('btn-quick-capture');
     if (quickCaptureBtnEl) quickCaptureBtnEl.title = titleWithKey(t('quickCaptureTitle'), 'quickCapture');
     if (btnVoiceInput) btnVoiceInput.title = titleWithKey(t('voiceInputTitle'), 'voiceInput');
     if (btnPreviewSide) btnPreviewSide.title = titleWithKey(t('previewToSideTitle'), 'previewToSide');
@@ -17816,24 +17924,24 @@ OUTPUT FORMAT:
     if (btnFullscreen) btnFullscreen.title = titleWithKey(t('fullscreenTitle'), 'toggleFullscreen');
 
     // Platform-specific modifier formatting for localized placeholders, Find bar tooltips, and Task list button.
-    const editorElForHint = document.getElementById('editor');
+    const editorElForHint = g('editor');
     if (editorElForHint) {
       const inlinePromptSc = formatShortcutForDisplay(getEffectiveShortcut('inlinePrompt') || 'Ctrl+L');
       editorElForHint.placeholder = t('editorPlaceholder').replace('Ctrl+L', inlinePromptSc);
     }
-    const scrapsSearchInputEl = document.getElementById('scraps-search-input');
+    const scrapsSearchInputEl = g('scraps-search-input');
     if (scrapsSearchInputEl && scrapsSearchInputEl.placeholder !== t('scrapsSearchPlaceholderMeaning')) {
       scrapsSearchInputEl.placeholder = formatScrapsSearchPlaceholder();
     }
-    const toggleReplaceBtnEl = document.getElementById('btn-toggle-replace');
+    const toggleReplaceBtnEl = g('btn-toggle-replace');
     if (toggleReplaceBtnEl) toggleReplaceBtnEl.title = titleWithKey(t('tipToggleReplace'), 'replace');
-    const findCaseBtnEl = document.getElementById('btn-find-case');
+    const findCaseBtnEl = g('btn-find-case');
     if (findCaseBtnEl) findCaseBtnEl.title = titleWithFixedShortcut(t('tipMatchCase'), 'Alt+C');
-    const findWordBtnEl = document.getElementById('btn-find-word');
+    const findWordBtnEl = g('btn-find-word');
     if (findWordBtnEl) findWordBtnEl.title = titleWithFixedShortcut(t('tipMatchWord'), 'Alt+W');
-    const findRegexBtnEl = document.getElementById('btn-find-regex');
+    const findRegexBtnEl = g('btn-find-regex');
     if (findRegexBtnEl) findRegexBtnEl.title = titleWithFixedShortcut(t('tipRegex'), 'Alt+R');
-    const statTasksBtnEl = document.getElementById('stat-tasks');
+    const statTasksBtnEl = g('stat-tasks');
     if (statTasksBtnEl) statTasksBtnEl.title = titleWithFixedShortcut(t('taskListTitle'), 'Alt+T');
 
     if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
@@ -20269,7 +20377,8 @@ OUTPUT FORMAT:
   let voiceRecoveryBarA11y = null;
   function ensureVoiceBannerWired() {
     if (voiceBannerWired) return;
-    const banner = document.getElementById('voice-inline-banner');
+    const g = (id) => document.getElementById(id);
+    const banner = g('voice-inline-banner');
     if (!banner) return;
     voiceBannerWired = true;
     voiceBannerA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
@@ -20278,10 +20387,10 @@ OUTPUT FORMAT:
           onClose: () => hideVoiceBanner()
         })
       : null;
-    const btnClose = document.getElementById('btn-voice-banner-close');
-    const btnSettings = document.getElementById('btn-voice-banner-settings');
-    const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
-    const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
+    const btnClose = g('btn-voice-banner-close');
+    const btnSettings = g('btn-voice-banner-settings');
+    const btnInstallLocal = g('btn-voice-banner-install-local');
+    const btnCheckAudio = g('btn-voice-banner-check-audio');
     if (btnClose) btnClose.onclick = () => hideVoiceBanner();
     if (btnSettings) btnSettings.onclick = () => {
       hideVoiceBanner('setup');
@@ -20292,8 +20401,8 @@ OUTPUT FORMAT:
       await openSettings('media');
       setTimeout(() => {
         const candidates = [
-          { btn: document.getElementById('btn-speech-model-install-rt'), panel: document.getElementById('speech-whisper-rt') },
-          { btn: document.getElementById('btn-speech-model-install-bt'), panel: document.getElementById('speech-whisper-bt') }
+          { btn: g('btn-speech-model-install-rt'), panel: g('speech-whisper-rt') },
+          { btn: g('btn-speech-model-install-bt'), panel: g('speech-whisper-bt') }
         ];
         const target = candidates.find(({ btn, panel }) => {
           if (!btn || btn.disabled || btn.classList.contains('hidden')) return false;
@@ -20310,20 +20419,21 @@ OUTPUT FORMAT:
     if (btnCheckAudio) btnCheckAudio.onclick = async () => {
       await openSettings('media');
       setTimeout(() => {
-        const checkBtn = document.getElementById('btn-check-meeting-audio');
+        const checkBtn = g('btn-check-meeting-audio');
         if (checkBtn && !checkBtn.disabled) checkBtn.click();
       }, 120);
     };
   }
 
   function renderVoiceBanner(opts) {
-    const banner = document.getElementById('voice-inline-banner');
-    const textEl = document.getElementById('voice-inline-banner-text');
-    const metaEl = document.getElementById('voice-inline-banner-meta');
-    const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
-    const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
-    const btnSettings = document.getElementById('btn-voice-banner-settings');
-    const btnClose = document.getElementById('btn-voice-banner-close');
+    const g = (id) => document.getElementById(id);
+    const banner = g('voice-inline-banner');
+    const textEl = g('voice-inline-banner-text');
+    const metaEl = g('voice-inline-banner-meta');
+    const btnCheckAudio = g('btn-voice-banner-check-audio');
+    const btnInstallLocal = g('btn-voice-banner-install-local');
+    const btnSettings = g('btn-voice-banner-settings');
+    const btnClose = g('btn-voice-banner-close');
     if (!banner || !textEl) return;
     ensureVoiceBannerWired();
     const o = opts || {};
@@ -20395,16 +20505,17 @@ OUTPUT FORMAT:
       if (!Array.isArray(caches) || caches.length === 0) return;
 
       await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
-      const bar = document.getElementById('voice-recovery-bar');
-      const textEl = document.getElementById('voice-recovery-text');
-      const progressWrap = document.getElementById('voice-recovery-progress-wrap');
-      const progressEl = document.getElementById('voice-recovery-progress');
-      const btnTranscribe = document.getElementById('btn-voice-recovery-transcribe');
-      const btnRetry = document.getElementById('btn-voice-recovery-retry');
-      const btnSettings = document.getElementById('btn-voice-recovery-settings');
-      const btnCancel = document.getElementById('btn-voice-recovery-cancel');
-      const btnDiscard = document.getElementById('btn-voice-recovery-discard');
-      const btnClose = document.getElementById('btn-voice-recovery-close');
+      const g = (id) => document.getElementById(id);
+      const bar = g('voice-recovery-bar');
+      const textEl = g('voice-recovery-text');
+      const progressWrap = g('voice-recovery-progress-wrap');
+      const progressEl = g('voice-recovery-progress');
+      const btnTranscribe = g('btn-voice-recovery-transcribe');
+      const btnRetry = g('btn-voice-recovery-retry');
+      const btnSettings = g('btn-voice-recovery-settings');
+      const btnCancel = g('btn-voice-recovery-cancel');
+      const btnDiscard = g('btn-voice-recovery-discard');
+      const btnClose = g('btn-voice-recovery-close');
       if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
 
       let activeItems = caches.slice();
