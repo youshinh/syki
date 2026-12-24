@@ -19,38 +19,6 @@
     agentNoticeDelayMs: 4000
   }, (typeof window !== 'undefined' && window.__SYKI_BOOT_POLICY && typeof window.__SYKI_BOOT_POLICY === 'object') ? window.__SYKI_BOOT_POLICY : {}));
 
-  const urlParams = (typeof window !== 'undefined' && window.location) ? new URLSearchParams(window.location.search) : null;
-  const isSecondaryWindow = !!(urlParams && urlParams.has('win'));
-  const initialWindowSplitAgent = !!(urlParams && urlParams.get('split') === 'agent');
-  const initialWindowFile = (urlParams && urlParams.get('file')) || '';
-
-  let secondaryClosePromptOpen = false;
-  if (typeof window !== 'undefined') {
-    window.__sykiRequestCloseWindow = async function () {
-      if (secondaryClosePromptOpen) return;
-      const dirtyTabs = tabs.filter((tab) => tab && tab.isDirty);
-      if (dirtyTabs.length > 0 && typeof showConfirmModal === 'function') {
-        secondaryClosePromptOpen = true;
-        try {
-          const ok = await showConfirmModal({
-            title: t('confirmTitle', 'Confirm'),
-            message: t('unsavedCloseWindowConfirm', 'There are unsaved changes in this window. Close without saving?'),
-            okLabel: t('closeWindowAction', 'Close'),
-            safeDefault: true
-          });
-          if (!ok) return;
-        } finally {
-          secondaryClosePromptOpen = false;
-        }
-      }
-      if (typeof window.backend_forceQuit === 'function') {
-        window.backend_forceQuit();
-      } else if (window.backend && typeof window.backend.forceQuit === 'function') {
-        window.backend.forceQuit();
-      }
-    };
-  }
-
   // State
   let tabs = [];
   let closedTabs = [];
@@ -4113,11 +4081,6 @@
         verifyRestoredTabsAgainstDisk();
       }, 500);
     }
-  };
-
-  window.__onNewTabRequested = function () {
-    createTab();
-    refocusActiveEditor();
   };
 
   // Get the tab corresponding to the currently active pane
@@ -19195,7 +19158,7 @@ OUTPUT FORMAT:
   let sessionSavePendingSync = false;
 
   async function performSessionSavePass(useSync, skipLocalCache) {
-    if (isSecondaryWindow || config.general.restoreSession === false) return;
+    if (config.general.restoreSession === false) return;
     cancelPendingSessionSaveTimer();
     if (!skipLocalCache) writeLocalSessionCache();
 
@@ -19219,7 +19182,7 @@ OUTPUT FORMAT:
   }
 
   function enqueueSessionSave(useSync) {
-    if (isSecondaryWindow || config.general.restoreSession === false) {
+    if (config.general.restoreSession === false) {
       return Promise.resolve();
     }
     cancelPendingSessionSaveTimer();
@@ -19413,7 +19376,6 @@ OUTPUT FORMAT:
   }
 
   function loadLocalSessionSync() {
-    if (isSecondaryWindow) return false;
     try {
       const str = localStorage.getItem('syki_session_v1') || localStorage.getItem('md_notepad_session_v1');
       if (str) {
@@ -20111,8 +20073,8 @@ OUTPUT FORMAT:
       // Check if a file path was passed via CLI argument or double-clicked from Explorer / Finder
       // The file is opened as one more tab AFTER the session, the workspace and the settings are restored (below): a start with a
       // file is still a normal start, it only adds a tab.
-      const startupFilePromise = (!isSecondaryWindow && window.backend && window.backend.getStartupFile) ? Promise.resolve().then(() => window.backend.getStartupFile()) : null;
-      const sessionPromise = (!isSecondaryWindow && config.general.restoreSession !== false && window.backend && window.backend.getSession) ? Promise.resolve().then(() => window.backend.getSession()) : null;
+      const startupFilePromise = (window.backend && window.backend.getStartupFile) ? Promise.resolve().then(() => window.backend.getStartupFile()) : null;
+      const sessionPromise = (config.general.restoreSession !== false && window.backend && window.backend.getSession) ? Promise.resolve().then(() => window.backend.getSession()) : null;
       if (window.backend && window.backend.getConfig) {
         window.backend.__preloadedConfig = Promise.resolve().then(() => window.backend.getConfig());
         window.backend.__preloadedConfig.catch(() => {});
@@ -20193,27 +20155,6 @@ OUTPUT FORMAT:
         // Go's message names the file; say what was being done as well, so a failed start-up file is not a silent blank note.
         showMessage(t('startupFileFailed', { err: startupError }), 8000, { important: true });
       }
-      if (isSecondaryWindow) {
-        if (initialWindowFile && window.backend && typeof window.backend.readFileByPath === 'function') {
-          try {
-            const res = await window.backend.readFileByPath(initialWindowFile);
-            if (res && res.path) {
-              const first = tabs.length === 1 ? tabs[0] : null;
-              const FR = window.FirstRun;
-              const emptyFirstNote = !!first && !first.path && !first.isDirty &&
-                (FR ? FR.isUntouchedNewTab(first, first.id === activeTabId ? editorEl.value : undefined) : String(first.content == null ? '' : first.content).trim() === '');
-              createTab(res.title || String(initialWindowFile).split(/[\\/]/).pop(), res.content, res.path, res.encoding || 'UTF-8');
-              if (emptyFirstNote && tabs.length > 1 && getTab(first.id)) removeTab(first.id);
-              editorEl.focus();
-            }
-          } catch (e) {
-            console.warn('Failed to open file in secondary window:', e);
-          }
-        }
-        if (initialWindowSplitAgent && (!isSplitMode || secondaryViewMode !== 'agent')) {
-          toggleAgentPane();
-        }
-      }
       // A session that could not be read is replaced by the next save about a second from now, and nothing else says it ever existed:
       // tell the person, and where the old file is kept (the Go side copies it to session.json.bak). Not when the page's own copy
       // of the session was restored: then nothing is missing.
@@ -20240,7 +20181,7 @@ OUTPUT FORMAT:
 
       // Check for app updates asynchronously in background (deferred 2.5s to keep startup 0ms smooth)
       // (general.checkUpdates = false: no timer and no request; About syki::sok > Check now still works)
-      if (!isSecondaryWindow && updateCheckAtStartup()) {
+      if (updateCheckAtStartup()) {
         setTimeout(() => {
           if (updateCheckAtStartup()) checkForAppUpdates();
         }, BOOT_POLICY.updateCheckDelayMs);
@@ -20258,9 +20199,7 @@ OUTPUT FORMAT:
     };
     scheduleBackgroundStartupSync();
 
-    if (!isSecondaryWindow) {
-      setTimeout(checkPendingVoiceCaches, BOOT_POLICY.voiceRecoveryDelayMs);
-    }
+    setTimeout(checkPendingVoiceCaches, BOOT_POLICY.voiceRecoveryDelayMs);
   }
 
   // Asynchronous background update checker (Zero impact on startup)
@@ -20770,17 +20709,6 @@ OUTPUT FORMAT:
     const tab = path ? findTabByPath(path) : null;
     if (!tab) return;
     if (reconcileWithDisk(tab, res) === 'refreshed') showMessage(t('diskChangedReloaded', { title: tab.title || '' }), 4000);
-  };
-
-  // The Go side wrote `text` to the file of a tab without going through a save (a slot or agent run saves the note first so that the
-  // agent sees it): the file holds exactly that text now, so the next save must compare against it, not against the older text.
-  window.__onDiskTextWritten = function (path, text) {
-    const tab = path ? findTabByPath(path) : null;
-    if (!tab || !window.DiskSync || typeof text !== 'string') return;
-    const hadConflict = !!tab.diskConflict;
-    tab.diskSig = window.DiskSync.sum(text);
-    tab.diskConflict = false;
-    if (hadConflict) renderTabs();
   };
 
   // The tabs of the last session show the text they held when the app closed. A file that changed in the meantime (a Git pull, a
