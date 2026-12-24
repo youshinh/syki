@@ -609,3 +609,55 @@ test('single-file non-text drop rejections in openDroppedMediaBatch and drop han
   assert.strictEqual(h.floatingToast.textContent, 'dropNotTextFile:archive.bin');
   assert.strictEqual(h.statMessage.hasAttribute('data-important'), true);
 });
+
+test('showMessage integrates with ChromeOverlay.bottomLayout to top-anchor above open modals and restore on modal close', () => {
+  const ChromeOverlay = require('./chrome_overlay.js');
+  const h = createToastHarness({ innerWidth: 800 });
+  h.win.innerHeight = 600;
+
+  // Wire real ChromeOverlay.createBottomLayout into the toast harness
+  const statusBar = h.makeEl('div', 'status-bar');
+  statusBar.getBoundingClientRect = () => ({ left: 0, right: 800, top: 576, bottom: 600, width: 800, height: 24 });
+  const header = h.makeEl('div', 'header');
+  header.getBoundingClientRect = () => ({ left: 0, right: 800, top: 0, bottom: 38, width: 800, height: 38 });
+  h.floatingToast.getBoundingClientRect = () => ({ left: 260, right: 540, top: 530, bottom: 564, width: 280, height: 34 });
+
+  const modal = h.makeEl('div', 'settings-modal');
+  modal.classList.add('modal-backdrop');
+  modal.getBoundingClientRect = () => ({ left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 });
+  const card = h.makeEl('div', 'settings-card');
+  card.classList.add('modal-card');
+  card.getBoundingClientRect = () => ({ left: 120, right: 680, top: 36, bottom: 564, width: 560, height: 528 });
+  modal.querySelector = (sel) => (sel === '.modal-card' ? card : null);
+  h.setOpenModal(modal);
+
+  const bl = ChromeOverlay.createBottomLayout({
+    doc: h.doc,
+    win: h.win,
+    footer: statusBar,
+    header,
+    ResizeObserver: null,
+    MutationObserver: null,
+  });
+  h.win.ChromeOverlay.bottomLayout = bl;
+
+  // Showing a routine in-modal notice floats it at the top anchor and reserves clearance
+  h.sandbox.showMessage('Shortcut is reserved by the app', 4000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.floatingToast.getAttribute('data-modal-anchor'), 'top');
+  assert.strictEqual(h.floatingToast.style.bottom, '');
+  assert.strictEqual(modal.getAttribute('data-toast-clearance'), 'top');
+  assert.strictEqual(modal.style.paddingTop, '54px');
+
+  // Closing the modal and recalculating restores bottom-center placement and clears backdrop clearance
+  modal.classList.add('hidden');
+  bl.recalculate();
+  assert.strictEqual(h.floatingToast.getAttribute('data-modal-anchor'), null);
+  assert.strictEqual(modal.getAttribute('data-toast-clearance'), null);
+  assert.strictEqual(modal.style.paddingTop, '');
+
+  // Expiring the toast hides it cleanly
+  h.advanceBy(4000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+});
+
