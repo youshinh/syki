@@ -626,13 +626,11 @@
   function reopenCliFilterAfterError(verdict, cmdStr) {
     cliBadgeVerdict = verdict;
     resetCliFilterUI();
+    const suspended = typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.isSuspended('cmd');
+    if (cliFilterInput) { cliFilterInput.disabled = false; cliFilterInput.value = cmdStr; }
+    if (suspended) return;
     if (cliFilterBar) cliFilterBar.classList.remove('hidden');
-    if (cliFilterInput) {
-      cliFilterInput.disabled = false;
-      cliFilterInput.value = cmdStr;
-      cliFilterInput.focus();
-      cliFilterInput.select();
-    }
+    if (cliFilterInput) { cliFilterInput.focus(); cliFilterInput.select(); }
     const activeEd = getActiveEditor();
     if (activeEd) positionCliBar(activeEd);
     if (typeof syncFloatingToastOffset === 'function') syncFloatingToastOffset();
@@ -9773,9 +9771,7 @@
   }
 
   function notifyFloatingToastClosed() {
-    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-      window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
-    }
+    typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('floating-toast');
   }
 
   function isFocusInsideFloatingToast() {
@@ -9945,11 +9941,8 @@
 
   function syncFloatingToastOffset() {
     if (!floatingToast) return;
-    const layout = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-    if (layout && typeof layout.recalculate === 'function') {
-      layout.recalculate();
-      return;
-    }
+    const layout = typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout;
+    if (layout?.recalculate) { layout.recalculate(); return; }
     floatingToast.style.bottom = '';
   }
 
@@ -11519,12 +11512,9 @@
       console.warn('Failed to compute the target position for a panel bar:', err);
     }
     bar.classList.toggle('panel-dock-bottom', bottom);
-    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-    if (bl && typeof bl.recalculate === 'function') {
-      bl.recalculate();
-    } else if (typeof syncFloatingToastOffset === 'function') {
-      syncFloatingToastOffset();
-    }
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout;
+    if (bl?.recalculate) bl.recalculate();
+    else if (typeof syncFloatingToastOffset === 'function') syncFloatingToastOffset();
   }
 
   // Ctrl+L / Ctrl+K: when focus leaves the bar (a click in the note, Tab away) it closes after a 0.4 s grace and a 0.2 s
@@ -13293,6 +13283,7 @@
 
   let findBarEpoch = 0;
   let suspendedAskBarForFind = false;
+  let floatingBarCoordinator = null;
   let previewFindMatches = [];
   let hasPreviewFindHighlights = false;
 
@@ -13343,15 +13334,10 @@
   }
 
   function clearEditorFindHighlights(targetEditor) {
-    const editors = targetEditor ? [targetEditor] : [editorEl, editorSecondary];
-    for (let i = 0; i < editors.length; i++) {
-      const ed = editors[i];
+    for (const ed of (targetEditor ? [targetEditor] : [editorEl, editorSecondary])) {
       if (!ed) continue;
-      if (typeof ed.setSearchMatches === 'function') {
-        ed.setSearchMatches([], -1);
-      } else if (ed.__sykiVirtualEditor && typeof ed.__sykiVirtualEditor.setSearchMatches === 'function') {
-        ed.__sykiVirtualEditor.setSearchMatches([], -1);
-      }
+      if (typeof ed.setSearchMatches === 'function') ed.setSearchMatches([], -1);
+      else ed.__sykiVirtualEditor?.setSearchMatches?.([], -1);
     }
   }
 
@@ -13359,11 +13345,8 @@
     if (!editor) return;
     if (editorEl && editorEl !== editor) clearEditorFindHighlights(editorEl);
     if (editorSecondary && editorSecondary !== editor) clearEditorFindHighlights(editorSecondary);
-    if (typeof editor.setSearchMatches === 'function') {
-      editor.setSearchMatches(matches, activeIdx);
-    } else if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.setSearchMatches === 'function') {
-      editor.__sykiVirtualEditor.setSearchMatches(matches, activeIdx);
-    }
+    if (typeof editor.setSearchMatches === 'function') editor.setSearchMatches(matches, activeIdx);
+    else editor.__sykiVirtualEditor?.setSearchMatches?.(matches, activeIdx);
   }
 
   function scrollEditorMatchIntoView(editor, match, startCoords) {
@@ -13514,22 +13497,20 @@
       await togglePreview();
       if (epoch !== findBarEpoch) return;
     }
-    if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
-      const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.isTyped === 'function' && askBarFade.isTyped()) ||
-        (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && String(inlinePromptInput.value || '').trim() !== '');
-      if (askHasTypedText) {
-        if (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.cancel === 'function') askBarFade.cancel();
-        inlinePromptBar.classList.add('hidden');
-        if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-          window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
-        }
-        if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
-      } else if (typeof closeInlinePromptBar === 'function') {
-        closeInlinePromptBar();
+    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
+      floatingBarCoordinator.prepareOpenFind();
+    } else {
+      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
+        const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade?.isTyped?.()) ||
+          (typeof inlinePromptInput !== 'undefined' && String(inlinePromptInput?.value || '').trim() !== '');
+        if (askHasTypedText) {
+          typeof askBarFade !== 'undefined' && askBarFade?.cancel?.();
+          inlinePromptBar.classList.add('hidden');
+          typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('inline-prompt-bar');
+          if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
+        } else if (typeof closeInlinePromptBar === 'function') closeInlinePromptBar();
       }
-    }
-    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') {
-      closeCliFilterBar();
+      if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') closeCliFilterBar();
     }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
@@ -13578,8 +13559,8 @@
     if (typeof clearEditorFindHighlights === 'function') {
       clearEditorFindHighlights();
     } else {
-      if (editorEl && typeof editorEl.setSearchMatches === 'function') editorEl.setSearchMatches([], -1);
-      if (editorSecondary && typeof editorSecondary.setSearchMatches === 'function') editorSecondary.setSearchMatches([], -1);
+      editorEl?.setSearchMatches?.([], -1);
+      editorSecondary?.setSearchMatches?.([], -1);
     }
     clearPreviewFindHighlights();
     clearFindCountError();
@@ -13588,26 +13569,24 @@
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
-    if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
+    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
+      if (floatingBarCoordinator.onFindClosed().restored) return;
+    } else if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
       suspendedAskBarForFind = false;
-      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && inlinePromptBar.classList.contains('hidden') &&
+      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar?.classList.contains('hidden') &&
           (typeof currentInlinePromptContext === 'undefined' || currentInlinePromptContext)) {
         inlinePromptBar.classList.remove('hidden');
         if (typeof followAskBarToActiveTab === 'function') followAskBarToActiveTab();
-        if (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && typeof inlinePromptInput.focus === 'function') {
-          inlinePromptInput.focus();
-        }
+        typeof inlinePromptInput !== 'undefined' && inlinePromptInput?.focus?.();
         return;
       }
     }
     if (isPreviewMode) {
-      if (previewPane && typeof previewPane.focus === 'function') previewPane.focus();
+      if (previewPane?.focus) previewPane.focus();
     } else if (isPreviewFindActive()) {
-      const activePreview = typeof getActivePreviewFindPane === 'function' ? getActivePreviewFindPane() : null;
-      if (activePreview && typeof activePreview.focus === 'function') activePreview.focus();
+      (typeof getActivePreviewFindPane === 'function' ? getActivePreviewFindPane() : null)?.focus?.();
     } else {
-      const editor = getActiveEditor();
-      if (editor) editor.focus();
+      getActiveEditor()?.focus?.();
     }
   }
 
@@ -13705,11 +13684,10 @@
       findSearchedText = null;
       currentMatchIndex = -1;
       findCount.textContent = '0/0';
-      if (typeof clearEditorFindHighlights === 'function') {
-        clearEditorFindHighlights();
-      } else {
-        if (editorEl && typeof editorEl.setSearchMatches === 'function') editorEl.setSearchMatches([], -1);
-        if (editorSecondary && typeof editorSecondary.setSearchMatches === 'function') editorSecondary.setSearchMatches([], -1);
+      if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
+      else {
+        editorEl?.setSearchMatches?.([], -1);
+        editorSecondary?.setSearchMatches?.([], -1);
       }
       return;
     }
@@ -13751,9 +13729,7 @@
         findCount.textContent = '0/0';
       } else if (passive) {
         currentMatchIndex = 0;
-        if (typeof engine.setActivePreviewMatch === 'function') {
-          engine.setActivePreviewMatch(previewFindMatches, currentMatchIndex);
-        }
+        engine.setActivePreviewMatch?.(previewFindMatches, currentMatchIndex);
         findCount.textContent = `${currentMatchIndex + 1}/${previewFindMatches.length}`;
       } else {
         goToMatch(0);
@@ -13780,22 +13756,16 @@
     if (findMatches.length === 0) {
       currentMatchIndex = -1;
       findCount.textContent = '0/0';
-      if (typeof clearEditorFindHighlights === 'function') {
-        clearEditorFindHighlights();
-      } else if (editor && typeof editor.setSearchMatches === 'function') {
-        editor.setSearchMatches([], -1);
-      }
+      if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
+      else editor?.setSearchMatches?.([], -1);
     } else {
       const cursorPos = editor ? editor.selectionStart : 0;
       let closestIdx = findMatches.findIndex(m => m.start >= cursorPos);
       if (closestIdx === -1) closestIdx = 0;
       currentMatchIndex = closestIdx;
       findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
-      if (typeof syncEditorFindHighlights === 'function') {
-        syncEditorFindHighlights(editor, findMatches, currentMatchIndex);
-      } else if (editor && typeof editor.setSearchMatches === 'function') {
-        editor.setSearchMatches(findMatches, currentMatchIndex);
-      }
+      if (typeof syncEditorFindHighlights === 'function') syncEditorFindHighlights(editor, findMatches, currentMatchIndex);
+      else editor?.setSearchMatches?.(findMatches, currentMatchIndex);
       if (!passive && typeof scrollEditorMatchIntoView === 'function') {
         scrollEditorMatchIntoView(editor, findMatches[currentMatchIndex]);
       }
@@ -13806,10 +13776,7 @@
     if (isPreviewFindActive()) {
       if (previewFindMatches.length === 0) return;
       currentMatchIndex = (index + previewFindMatches.length) % previewFindMatches.length;
-      const engine = window.FindReplaceEngine;
-      const activeEl = (engine && typeof engine.setActivePreviewMatch === 'function')
-        ? engine.setActivePreviewMatch(previewFindMatches, currentMatchIndex)
-        : previewFindMatches[currentMatchIndex];
+      const activeEl = window.FindReplaceEngine?.setActivePreviewMatch?.(previewFindMatches, currentMatchIndex) ?? previewFindMatches[currentMatchIndex];
       scrollPreviewMatchIntoView(activeEl);
       findCount.textContent = `${currentMatchIndex + 1}/${previewFindMatches.length}`;
       return;
