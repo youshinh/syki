@@ -294,7 +294,15 @@
         }
         for (const p of _wordSeg.segment(line)) {
           const s = p.segment;
-          if (s) out.push([p.index, p.index + s.length, WS_ONLY_RE.test(s)]);
+          if (!s) continue;
+          const ws = WS_ONLY_RE.test(s);
+          const punct = !ws && !p.isWordLike;
+          const prev = out.length ? out[out.length - 1] : null;
+          if (prev && punct && prev[3] && prev[4] === s[0]) {
+            prev[1] = p.index + s.length;
+          } else {
+            out.push([p.index, p.index + s.length, ws, punct, s[0]]);
+          }
         }
         if (out.length) return out;
       } catch (_) { out.length = 0; }
@@ -313,25 +321,45 @@
   function findWordBoundaryLeft(buffer, pos) {
     const p = clamp(_floor(pos), 0, buffer.totalLength);
     if (p <= 0) return 0;
-    const lc = buffer.offsetToLineCol(p);
-    if (lc.col === 0) return p - 1;
-    const ls = buffer.getLineStart(lc.line), segs = segmentLineWords(buffer.getLine(lc.line));
-    let i = segs.length - 1;
-    while (i > 0 && segs[i][0] >= lc.col) i--;
-    while (i >= 0 && segs[i][2]) i--;
-    return i < 0 ? ls : ls + segs[i][0];
+    let lc = buffer.offsetToLineCol(p);
+    let li = lc.line;
+    let col = lc.col;
+    while (li >= 0) {
+      const line = buffer.getLine(li);
+      const ls = buffer.getLineStart(li);
+      const segs = segmentLineWords(line);
+      let i = segs.length - 1;
+      while (i >= 0 && segs[i][0] >= col) i--;
+      while (i >= 0 && segs[i][2]) i--;
+      if (i >= 0) return ls + segs[i][0];
+      if (li === 0) return 0;
+      li--;
+      col = buffer.getLine(li).length;
+    }
+    return 0;
   }
 
   function findWordBoundaryRight(buffer, pos) {
-    const p = clamp(_floor(pos), 0, buffer.totalLength);
-    if (p >= buffer.totalLength) return buffer.totalLength;
-    const lc = buffer.offsetToLineCol(p), line = buffer.getLine(lc.line);
-    if (lc.col >= line.length) return p + 1;
-    const ls = buffer.getLineStart(lc.line), segs = segmentLineWords(line);
-    let i = 0;
-    while (i < segs.length && segs[i][1] <= lc.col) i++;
-    while (i < segs.length && segs[i][2]) i++;
-    return i >= segs.length ? ls + line.length : ls + segs[i][1];
+    const len = buffer.totalLength;
+    const p = clamp(_floor(pos), 0, len);
+    if (p >= len) return len;
+    const lineCount = buffer.getLineCount();
+    let lc = buffer.offsetToLineCol(p);
+    let li = lc.line;
+    let col = lc.col;
+    while (li < lineCount) {
+      const line = buffer.getLine(li);
+      const ls = buffer.getLineStart(li);
+      const segs = segmentLineWords(line);
+      let i = 0;
+      while (i < segs.length && segs[i][1] <= col) i++;
+      while (i < segs.length && segs[i][2]) i++;
+      if (i < segs.length) return ls + segs[i][1];
+      if (li + 1 >= lineCount) return len;
+      li++;
+      col = 0;
+    }
+    return len;
   }
 
   function findWordRangeAt(buffer, pos) {
