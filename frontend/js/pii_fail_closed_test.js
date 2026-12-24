@@ -1881,6 +1881,274 @@ async function runRoutedScenario(opts) {
     console.log('PASS: explicit notification ownership across PII hash mismatch, AI CLI fail-closed, and global shortcut rollback');
   }
 
+  // 15. Pre-load regression tests: evaluate frontend/js/app.js ALONE (without prepending deferred_llm_bars.js)
+  {
+    const rawAppSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+    const fnAppIsCloudEndpoint = extractFunctionSource(rawAppSrc, 'function isCloudEndpoint(');
+    const fnAppIsAutocompleteCloud = extractFunctionSource(rawAppSrc, 'function isAutocompleteCloudEndpoint(');
+    const fnAppGetActivePii = extractFunctionSource(rawAppSrc, 'function getActivePiiMaskConfig(');
+    const fnAppTriggerAutocomplete = extractFunctionSource(rawAppSrc, 'function triggerAutocompleteDebounced(');
+    const fnAppOnAutocompleteResult = extractFunctionSource(rawAppSrc, 'window.__onAutocompleteResult = function (');
+    const fnAppResolveDecision = extractFunctionSource(rawAppSrc, 'function resolveEffectiveDecisionConfig(');
+    const fnAppQueryDecision = extractFunctionSource(rawAppSrc, 'async function queryDecisionModel(');
+    const fnAppLlmMod = extractFunctionSource(rawAppSrc, 'function _llmMod(');
+    const fnAppCallLlmAsync = extractFunctionSource(rawAppSrc, 'function _callLlmAsync(');
+    const fnAppExtractL2Stub = extractFunctionSource(rawAppSrc, 'async function extractLayer2PiiSpansAsync(');
+    const fnAppPrepareStub = extractFunctionSource(rawAppSrc, 'async function preparePromptWithPiiMaskAsync(');
+    const fnAppDescribeFailure = extractFunctionSource(rawAppSrc, 'function describeLlmFailure(');
+
+    // 15a. getActivePiiMaskConfig() before window.PiiMasker loads returns { settings: null, enabledCategories: null }
+    {
+      const sb = { window: {}, Object, String, Boolean };
+      vm.createContext(sb);
+      vm.runInContext(fnAppGetActivePii + '\nthis.getActivePiiMaskConfig = getActivePiiMaskConfig;', sb);
+      const preLoadCfg = sb.getActivePiiMaskConfig();
+      assert.deepStrictEqual(
+        Object.assign({}, preLoadCfg),
+        { settings: null, enabledCategories: null },
+        'pre-load getActivePiiMaskConfig() without window.PiiMasker must return { settings: null, enabledCategories: null }'
+      );
+    }
+
+    // 15b. Pre-load cloud triggerAutocompleteDebounced() loads js/pii_masker.js and masks PII (auto) or pauses (ask) instead of local short-circuit
+    {
+      const runPreLoadAutocomplete = async (maskSettings) => {
+        const autocompleteCalls = [];
+        const loadedScripts = [];
+        const predictStatuses = [];
+        const pendingTimers = [];
+        let deferredLoadCalls = 0;
+        let reqSeq = 0;
+
+        const storage = createMemoryStorage();
+        if (maskSettings) {
+          PiiMasker.saveMaskSettings(storage, maskSettings);
+        }
+
+        const line1 = 'Reach alice@example.com with token sk-test123456789012 ';
+        const editorEl = { value: line1, selectionStart: line1.length, selectionEnd: line1.length };
+        const host = { m: Object.create(null) };
+
+        const sb = {
+          URL,
+          deferredHost: host,
+          config: {
+            general: { language: 'en' },
+            autocomplete: { enabled: true, delayMs: 300, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' }
+          },
+          editorEl,
+          autocompleteTimer: null,
+          isPreviewMode: false,
+          isComposing: false,
+          activeTabId: 'tab-1',
+          activeImeSuggestion: null,
+          currentAutocompleteReqId: null,
+          pendingAutocomplete: null,
+          checkImeSuggestion: () => false,
+          clearGhostText: () => {},
+          renderGhostText: () => {},
+          setPredictStatus: (state, detail) => { predictStatuses.push({ state, detail }); },
+          genReqId: (p) => `${p}${++reqSeq}`,
+          t: (key) => (I18N.en[key] !== undefined ? I18N.en[key] : key),
+          loadScript: async (src) => {
+            loadedScripts.push(src);
+            if (src.startsWith('js/pii_masker.js')) {
+              sb.window.PiiMasker = PiiMasker;
+            }
+          },
+          ensureDeferredBootScripts: async () => {
+            deferredLoadCalls++;
+            host.m.llm = {
+              extractLayer2PiiSpansAsync: async () => ({ spans: [], error: null, ran: false })
+            };
+          },
+          setTimeout: (fn) => {
+            const id = pendingTimers.length + 1;
+            pendingTimers.push({ id, fn, cleared: false });
+            return id;
+          },
+          clearTimeout: (id) => {
+            const entry = pendingTimers.find((item) => item.id === id);
+            if (entry) entry.cleared = true;
+          },
+          console,
+          Promise,
+          JSON,
+          String,
+          Boolean,
+          Array,
+          Math,
+          Error
+        };
+        sb.window = {
+          localStorage: storage,
+          PiiMasker: undefined,
+          backend: {
+            autocompleteAsync: (reqId, prefix, suffix, cfgJson) => {
+              autocompleteCalls.push({ reqId, prefix, suffix, cfgJson });
+              return Promise.resolve();
+            }
+          }
+        };
+
+        vm.createContext(sb);
+        vm.runInContext(
+          [
+            fnAppIsCloudEndpoint,
+            fnAppIsAutocompleteCloud,
+            fnAppGetActivePii,
+            fnAppLlmMod,
+            fnAppCallLlmAsync,
+            fnAppExtractL2Stub,
+            fnAppDescribeFailure,
+            fnAppTriggerAutocomplete,
+            fnAppOnAutocompleteResult
+          ].join('\n\n') +
+          '\nthis.triggerAutocompleteDebounced = triggerAutocompleteDebounced;',
+          sb
+        );
+
+        sb.triggerAutocompleteDebounced();
+        const active = pendingTimers.filter((item) => !item.cleared);
+        pendingTimers.length = 0;
+        for (const item of active) {
+          await item.fn();
+        }
+        await new Promise((r) => setTimeout(r, 10));
+
+        // Verify early autocomplete error uses non-undefined summary before deferred load
+        if (autocompleteCalls.length === 1) {
+          sb.deferredHost.m.llm = undefined;
+          sb.window.__onAutocompleteResult(autocompleteCalls[0].reqId, '', 'network timeout');
+        }
+
+        return { autocompleteCalls, loadedScripts, predictStatuses, deferredLoadCalls };
+      };
+
+      const autoRes = await runPreLoadAutocomplete({
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+      });
+      assert.ok(autoRes.loadedScripts.some((s) => s.startsWith('js/pii_masker.js')), 'pre-load cloud autocomplete must load js/pii_masker.js');
+      assert.strictEqual(autoRes.autocompleteCalls.length, 1, 'pre-load cloud autocomplete dispatches masked request in auto mode');
+      assert.ok(!autoRes.autocompleteCalls[0].prefix.includes('alice@example.com'), 'pre-load cloud autocomplete must mask email');
+      assert.ok(!autoRes.autocompleteCalls[0].prefix.includes('sk-test123456789012'), 'pre-load cloud autocomplete must mask secret');
+      const errStatus = autoRes.predictStatuses.find((s) => s.state === 'error');
+      assert.ok(errStatus && errStatus.detail === 'network timeout', 'pre-load autocomplete error must pass string summary to setPredictStatus');
+
+      const askRes = await runPreLoadAutocomplete({
+        enabled: true,
+        confirmMode: 'ask',
+        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+      });
+      assert.ok(askRes.loadedScripts.some((s) => s.startsWith('js/pii_masker.js')), 'pre-load cloud autocomplete in ask mode must load js/pii_masker.js');
+      assert.strictEqual(askRes.autocompleteCalls.length, 0, 'pre-load cloud autocomplete in ask mode must block unmasked send when PII is detected');
+      assert.ok(askRes.predictStatuses.some((s) => s.state === 'paused'), 'pre-load cloud autocomplete in ask mode must report paused status');
+    }
+
+    // 15c. Pre-load cloud queryDecisionModel() runs preparePromptWithPiiMaskAsync() and blocks on PII failure
+    {
+      const runPreLoadDecision = async ({ piiResult, piiThrows }) => {
+        const decisionCalls = [];
+        const prepareCalls = [];
+        let deferredLoads = 0;
+        let reqSeq = 0;
+        const host = { m: Object.create(null) };
+        const pendingDecisionRequests = new Map();
+
+        const sb = {
+          URL,
+          Map,
+          Promise,
+          JSON,
+          String,
+          Number,
+          Boolean,
+          Array,
+          Object,
+          Error,
+          setTimeout,
+          clearTimeout,
+          console,
+          deferredHost: host,
+          pendingDecisionRequests,
+          config: {
+            action: { enabled: true, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' },
+            text: {}
+          },
+          genReqId: (p) => `${p}${++reqSeq}`,
+          ensureDeferredBootScripts: async () => {
+            deferredLoads++;
+            host.m.llm = {
+              preparePromptWithPiiMaskAsync: async (text, cfg, opts) => {
+                prepareCalls.push({ text, cfg, opts });
+                if (piiThrows) throw new Error('pii engine unavailable');
+                if (piiResult) return piiResult;
+                return { cancelled: false, failClosed: false, prompt: text.replace(/alice@example\.com/g, '[EMAIL_1]') };
+              }
+            };
+          },
+          window: {
+            backend: {
+              queryDecisionAsync: (reqId, actionCfg, defaultCfg, input, choices, fallback, prompt, timeoutMs) => {
+                decisionCalls.push({ reqId, input, prompt });
+                const settle = pendingDecisionRequests.get(reqId);
+                if (settle) {
+                  pendingDecisionRequests.delete(reqId);
+                  settle({ choiceId: 'c1', reason: 'ok', by: 'decision', ok: true });
+                }
+                return Promise.resolve();
+              }
+            }
+          }
+        };
+
+        vm.createContext(sb);
+        vm.runInContext(
+          [
+            fnAppIsCloudEndpoint,
+            fnAppLlmMod,
+            fnAppCallLlmAsync,
+            fnAppPrepareStub,
+            fnAppResolveDecision,
+            fnAppQueryDecision
+          ].join('\n\n') +
+          '\nthis.queryDecisionModel = queryDecisionModel;',
+          sb
+        );
+
+        const res = await sb.queryDecisionModel({
+          input: 'Email alice@example.com',
+          choices: [{ id: 'c1', label: 'Yes' }],
+          fallback: 'c1',
+          prompt: 'Decide for alice@example.com',
+          timeoutMs: 2000
+        });
+        return { res, decisionCalls, prepareCalls, deferredLoads };
+      };
+
+      const masked = await runPreLoadDecision({});
+      assert.strictEqual(masked.deferredLoads, 1, 'pre-load cloud queryDecisionModel must trigger deferred boot to run preparePromptWithPiiMaskAsync');
+      assert.strictEqual(masked.prepareCalls.length, 2, 'pre-load cloud queryDecisionModel must mask both input and prompt');
+      assert.strictEqual(masked.decisionCalls.length, 1);
+      assert.strictEqual(masked.decisionCalls[0].input, 'Email [EMAIL_1]');
+      assert.strictEqual(masked.decisionCalls[0].prompt, 'Decide for [EMAIL_1]');
+
+      const failClosed = await runPreLoadDecision({ piiResult: { cancelled: false, failClosed: true } });
+      assert.strictEqual(failClosed.decisionCalls.length, 0, 'pre-load cloud queryDecisionModel must NOT call queryDecisionAsync when PII fails closed');
+      assert.strictEqual(failClosed.res.reason, 'pii_blocked');
+      assert.strictEqual(failClosed.res.ok, false);
+
+      const thrown = await runPreLoadDecision({ piiThrows: true });
+      assert.strictEqual(thrown.decisionCalls.length, 0, 'pre-load cloud queryDecisionModel must NOT call queryDecisionAsync when PII throws');
+      assert.strictEqual(thrown.res.reason, 'pii_blocked');
+      assert.strictEqual(thrown.res.ok, false);
+    }
+
+    console.log('PASS: pre-load app.js alone enforces cloud autocomplete and queryDecisionModel PII masking before deferred boot');
+  }
+
   console.log('All pii_fail_closed tests passed.');
 })().catch((err) => {
   console.error(err);

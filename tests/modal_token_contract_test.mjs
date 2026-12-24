@@ -202,12 +202,12 @@ body.dark-theme {
     '.btn-primary must use border: 1px solid transparent for intrinsic height parity with .btn-secondary',
   );
   assert.match(
-    styleCss,
+    modalsCss,
     /#about-body\s*\{[^}]*padding:\s*16px\s+var\(--modal-pad-x\)\s+var\(--modal-pad-y\)/s,
     '#about-body must align bottom padding with #settings-modal via --modal-pad-y',
   );
   assert.match(
-    styleCss,
+    modalsCss,
     /#about-modal\s+\.modal-footer\s*\{[^}]*min-height:\s*56px[^}]*height:\s*auto[^}]*padding:\s*10px\s+var\(--modal-pad-x\)/s,
     '#about-modal .modal-footer must use min-height: 56px, height: auto, and token horizontal padding',
   );
@@ -217,7 +217,8 @@ body.dark-theme {
     'modals.css must override panel modal spacing tokens below 640px for both #settings-modal and #about-modal',
   );
   assert.ok(
-    !/#confirm-modal\.confirm-save-failure[^{]*\{[^}]*\border:\s*\d+/s.test(styleCss),
+    !/#confirm-modal\.confirm-save-failure[^{]*\{[^}]*\border:\s*\d+/s.test(modalsCss) &&
+      !/#confirm-modal\.confirm-save-failure[^{]*\{[^}]*\border:\s*\d+/s.test(styleCss),
     '#confirm-modal.confirm-save-failure must not use CSS order rules',
   );
   assert.ok(

@@ -156,14 +156,33 @@ static INSTALL_STATE: InstallState = InstallState::new();
 #[cfg(test)]
 static VERIFIED_HASH_COMPUTATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static VALIDATED_MANIFEST_COMPUTATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[derive(Debug, Clone)]
+struct CachedValidatedManifest {
+    size: u64,
+    modified: std::time::SystemTime,
+    expected_manifest_sha256: String,
+    validated: ValidatedManifest,
+}
 
 fn verified_artifact_cache() -> &'static VerifiedFileCache {
     static CACHE: OnceLock<VerifiedFileCache> = OnceLock::new();
     CACHE.get_or_init(VerifiedFileCache::new)
 }
 
+fn validated_manifest_cache() -> &'static Mutex<HashMap<PathBuf, CachedValidatedManifest>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedValidatedManifest>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn clear_verified_artifact_cache() {
     verified_artifact_cache().clear();
+    if let Ok(mut cache) = validated_manifest_cache().lock() {
+        cache.clear();
+    }
 }
 
 fn resolve_ort_dll_path(data_dir: &Path) -> Option<PathBuf> {
@@ -282,9 +301,16 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     verified_download::sha256_file(path).map_err(|e| map_pii_verify_error(path, e))
 }
 
+#[derive(Debug, Clone)]
 struct ValidatedManifest {
     model_sha256: String,
     tau: f32,
+}
+
+fn evict_validated_manifest(path: &Path) {
+    if let Ok(mut cache) = validated_manifest_cache().lock() {
+        cache.remove(path);
+    }
 }
 
 fn validate_manifest(
@@ -294,25 +320,77 @@ fn validate_manifest(
     let mpath = manifest_path.ok_or_else(|| {
         "Invalid PII manifest: manifest.json missing in trusted directory (Fail-Closed)".to_string()
     })?;
-    let manifest_bytes =
-        fs::read(mpath).map_err(|e| format!("Failed to read manifest {}: {e}", mpath.display()))?;
+    let meta = fs::metadata(mpath).map_err(|e| {
+        evict_validated_manifest(mpath);
+        format!("Failed to read manifest {}: {e}", mpath.display())
+    })?;
+    let cache_key = meta.modified().ok().map(|modified| (meta.len(), modified));
+
+    if let Some((size, modified)) = cache_key {
+        if let Ok(cache) = validated_manifest_cache().lock() {
+            if let Some(entry) = cache.get(mpath) {
+                if entry.size == size
+                    && entry.modified == modified
+                    && entry
+                        .expected_manifest_sha256
+                        .eq_ignore_ascii_case(expected_manifest_sha256)
+                {
+                    return Ok(entry.validated.clone());
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    VALIDATED_MANIFEST_COMPUTATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+    let manifest_bytes = fs::read(mpath).map_err(|e| {
+        evict_validated_manifest(mpath);
+        format!("Failed to read manifest {}: {e}", mpath.display())
+    })?;
     let actual_manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
     if !expected_manifest_sha256.eq_ignore_ascii_case(&actual_manifest_sha) {
+        evict_validated_manifest(mpath);
         return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
     }
 
-    let manifest: PiiManifest = serde_json::from_slice(&manifest_bytes)
-        .map_err(|e| format!("Invalid PII manifest: {e}"))?;
+    let manifest: PiiManifest = serde_json::from_slice(&manifest_bytes).map_err(|e| {
+        evict_validated_manifest(mpath);
+        format!("Invalid PII manifest: {e}")
+    })?;
     let model_sha256 = manifest
         .sha256
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| "Invalid PII manifest: missing sha256 field (Fail-Closed)".to_string())?;
+        .ok_or_else(|| {
+            evict_validated_manifest(mpath);
+            "Invalid PII manifest: missing sha256 field (Fail-Closed)".to_string()
+        })?;
 
     let tau = match manifest.tau {
-        Some(t) => validate_manifest_tau(t)?,
+        Some(t) => match validate_manifest_tau(t) {
+            Ok(v) => v,
+            Err(err) => {
+                evict_validated_manifest(mpath);
+                return Err(err);
+            }
+        },
         None => DEFAULT_TAU,
     };
-    Ok(ValidatedManifest { model_sha256, tau })
+    let validated = ValidatedManifest { model_sha256, tau };
+    if let Some((size, modified)) = cache_key {
+        if let Ok(mut cache) = validated_manifest_cache().lock() {
+            cache.insert(
+                mpath.to_path_buf(),
+                CachedValidatedManifest {
+                    size,
+                    modified,
+                    expected_manifest_sha256: actual_manifest_sha,
+                    validated: validated.clone(),
+                },
+            );
+        }
+    }
+    Ok(validated)
 }
 
 fn verify_artifact_sha256_cached(
@@ -3647,6 +3725,96 @@ mod tests {
         assert!(
             verified_artifact_cache().lock().unwrap().is_empty(),
             "remove_pii_filter must clear verified artifact cache"
+        );
+        assert!(
+            validated_manifest_cache().lock().unwrap().is_empty(),
+            "remove_pii_filter must clear validated manifest cache"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_validate_manifest_cache_hits_invalidates_on_tamper_and_clears() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let _global_lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_verified_artifact_cache();
+
+        let root = make_temp_test_dir("validate-manifest-cache");
+        let pii_dir = root.join("pii");
+        fs::create_dir_all(&pii_dir).unwrap();
+
+        let model_sha = "a".repeat(64);
+        let manifest_json = format!(r#"{{"sha256":"{model_sha}","tau":0.60}}"#);
+        let manifest_sha = format!("{:x}", Sha256::digest(manifest_json.as_bytes()));
+        let manifest_path = pii_dir.join(PII_MANIFEST_FILE);
+        fs::write(&manifest_path, &manifest_json).unwrap();
+
+        // 1. Cold validation reads, hashes, and parses manifest once
+        let before_cold = VALIDATED_MANIFEST_COMPUTATIONS.load(Ordering::SeqCst);
+        let first = validate_manifest(Some(&manifest_path), &manifest_sha).unwrap();
+        assert_eq!(first.model_sha256, model_sha);
+        assert!((first.tau - 0.60).abs() < 1e-6);
+        assert_eq!(
+            VALIDATED_MANIFEST_COMPUTATIONS.load(Ordering::SeqCst) - before_cold,
+            1
+        );
+
+        // 2. Repeated validation with unchanged metadata hits cache (0 re-reads/hashes)
+        let before_warm = VALIDATED_MANIFEST_COMPUTATIONS.load(Ordering::SeqCst);
+        let second = validate_manifest(Some(&manifest_path), &manifest_sha).unwrap();
+        assert_eq!(second.model_sha256, model_sha);
+        assert!((second.tau - 0.60).abs() < 1e-6);
+        assert_eq!(
+            VALIDATED_MANIFEST_COMPUTATIONS.load(Ordering::SeqCst) - before_warm,
+            0
+        );
+
+        // 3. Same-size tamper with updated mtime invalidates cache and fails closed
+        let tampered_json = format!(r#"{{"sha256":"{model_sha}","tau":0.61}}"#);
+        assert_eq!(tampered_json.len(), manifest_json.len());
+        fs::write(&manifest_path, &tampered_json).unwrap();
+        let cur_mtime = fs::metadata(&manifest_path).unwrap().modified().unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest_path)
+            .unwrap()
+            .set_modified(cur_mtime + Duration::from_secs(15))
+            .unwrap();
+        let before_tamper = VALIDATED_MANIFEST_COMPUTATIONS.load(Ordering::SeqCst);
+        let err = validate_manifest(Some(&manifest_path), &manifest_sha).unwrap_err();
+        assert_eq!(err, "PII model SHA-256 mismatch (Fail-Closed)");
+        assert_eq!(error_code(&err), "PII_MODEL_SHA256_MISMATCH");
+        assert_eq!(
+            VALIDATED_MANIFEST_COMPUTATIONS.load(Ordering::SeqCst) - before_tamper,
+            1
+        );
+        assert!(
+            !validated_manifest_cache()
+                .lock()
+                .unwrap()
+                .contains_key(&manifest_path),
+            "tampered manifest must be evicted from validated manifest cache"
+        );
+
+        // 4. Restore valid manifest, warm cache, and confirm clear_verified_artifact_cache clears it
+        fs::write(&manifest_path, &manifest_json).unwrap();
+        validate_manifest(Some(&manifest_path), &manifest_sha).unwrap();
+        assert!(
+            validated_manifest_cache()
+                .lock()
+                .unwrap()
+                .contains_key(&manifest_path),
+            "valid manifest should be cached"
+        );
+        clear_verified_artifact_cache();
+        assert!(
+            validated_manifest_cache().lock().unwrap().is_empty(),
+            "clear_verified_artifact_cache must clear validated manifest cache"
         );
 
         let _ = fs::remove_dir_all(&root);

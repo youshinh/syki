@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { walkFiles, collectFrontendHtmlFiles, stripCssCommentsPreserveLines, walkNonBinaryFiles } from './_lib.mjs';
+import {
+  walkFiles,
+  collectFrontendHtmlFiles,
+  stripCssCommentsPreserveLines,
+  stripJsCommentsPreserveLines,
+  walkNonBinaryFiles,
+} from './_lib.mjs';
 
 const DELETED_PRUNED_JS_FILES = [
   'frontend/js/agent_risk.js', 'frontend/js/agent_risk_test.js',
@@ -234,6 +240,29 @@ export const UNUSED_CSS_TOKEN_ALLOWLIST = new Set([
 
 const CSS_TOKEN_CONSUMER_DIRS = ['frontend', 'crates'];
 
+const NON_RUNTIME_TOKEN_FILE_RE = /(?:(?:_test|\.test)\.(?:[cm]?js|ts|rs)|\.md)$/i;
+
+function stripNonCssTokenWrites(text, filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  let cleaned = text;
+  if (ext === '.html' || ext === '.htm') {
+    cleaned = cleaned.replace(/<!--[\s\S]*?-->/g, ' ');
+  } else if (ext === '.js' || ext === '.mjs' || ext === '.cjs' || ext === '.ts' || ext === '.rs') {
+    cleaned = stripJsCommentsPreserveLines(cleaned);
+    if (ext === '.rs') {
+      const cfgTestIdx = cleaned.search(/#\[\s*cfg\s*\(\s*test\s*\)\s*\]/);
+      if (cfgTestIdx >= 0) cleaned = cleaned.slice(0, cfgTestIdx);
+    }
+  }
+  // Ignore property writes / declarations so write-only tokens are not counted as runtime reads.
+  cleaned = cleaned
+    .replace(/\b(?:setProperty|removeProperty)\s*\(\s*(['"`])--[A-Za-z0-9_-]+\1/g, 'setProperty(')
+    .replace(/\[\s*(['"`])--[A-Za-z0-9_-]+\1\s*\]\s*=(?!=)/g, '[] =')
+    .replace(/(^|[{,\s])(['"`])--[A-Za-z0-9_-]+\2\s*:/gm, '$1:')
+    .replace(/(^|[;{"'\s])--[A-Za-z0-9_-]+\s*:/gm, '$1:');
+  return cleaned;
+}
+
 export function checkUnusedCssTokens(repoRoot) {
   const cssDir = path.join(repoRoot, 'frontend', 'css');
   if (!fs.existsSync(cssDir)) {
@@ -263,13 +292,17 @@ export function checkUnusedCssTokens(repoRoot) {
   const excludePaths = new Set(cssFiles.map((p) => path.resolve(p)));
   const nonCssRefs = new Set();
   const tokenMentionRe = /--[A-Za-z0-9_-]+/g;
+  const walkOpts = {
+    skipDirs: new Set(['tests']),
+    skipFile: (name) => NON_RUNTIME_TOKEN_FILE_RE.test(name),
+  };
 
   for (const dirName of CSS_TOKEN_CONSUMER_DIRS) {
-    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths);
+    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths, walkOpts);
     for (const f of files) {
       const buf = fs.readFileSync(f);
       if (buf.includes(0)) continue;
-      const text = buf.toString('utf8');
+      const text = stripNonCssTokenWrites(buf.toString('utf8'), f);
       let m;
       while ((m = tokenMentionRe.exec(text))) {
         if (declared.has(m[0])) nonCssRefs.add(m[0]);

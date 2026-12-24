@@ -321,7 +321,7 @@ fn handle_generate_cli_command_async(state: &CoreState, req: &RpcRequest) -> Rpc
 }
 
 pub(super) const ROUTES: &[RpcRoute] = &[
-    RpcRoute::new("getPiiModelStatus", RpcLane::Fast, handle_get_pii_model_status),
+    RpcRoute::new("getPiiModelStatus", RpcLane::Search, handle_get_pii_model_status),
     RpcRoute::new("installPiiFilterAsync", RpcLane::Fast, handle_install_pii_filter_async),
     RpcRoute::new("cancelPiiFilterInstall", RpcLane::Fast, handle_cancel_pii_filter_install),
     RpcRoute::new("removePiiFilter", RpcLane::Blocking, handle_remove_pii_filter),
@@ -332,16 +332,16 @@ pub(super) const ROUTES: &[RpcRoute] = &[
     RpcRoute::new("queryDecisionAsync", RpcLane::Fast, handle_query_decision_async),
     RpcRoute::new("cancelLLMRequest", RpcLane::Fast, handle_cancel_llm_request),
     RpcRoute::new("autocompleteAsync", RpcLane::Fast, handle_autocomplete_async),
-    RpcRoute::new("getGhostStatus", RpcLane::Fast, handle_get_ghost_status),
+    RpcRoute::new("getGhostStatus", RpcLane::Search, handle_get_ghost_status),
     RpcRoute::new("installGhostAsync", RpcLane::Fast, handle_install_ghost_async),
     RpcRoute::new("cancelGhostInstall", RpcLane::Fast, handle_cancel_ghost_install),
-    RpcRoute::new("getLiteStatus", RpcLane::Fast, handle_get_lite_status),
+    RpcRoute::new("getLiteStatus", RpcLane::Search, handle_get_lite_status),
     RpcRoute::new("installLiteAsync", RpcLane::Fast, handle_install_lite_async),
     RpcRoute::new("cancelLiteInstall", RpcLane::Fast, handle_cancel_lite_install),
     RpcRoute::new("removeDiagram", RpcLane::Blocking, handle_remove_diagram),
     RpcRoute::new("removeLite", RpcLane::Blocking, handle_remove_lite),
     RpcRoute::new("removeGhost", RpcLane::Blocking, handle_remove_ghost),
-    RpcRoute::new("getDecisionStatus", RpcLane::Fast, handle_get_decision_status),
+    RpcRoute::new("getDecisionStatus", RpcLane::Search, handle_get_decision_status),
     RpcRoute::new("installDecisionAsync", RpcLane::Fast, handle_install_decision_async),
     RpcRoute::new("cancelDecisionInstall", RpcLane::Fast, handle_cancel_decision_install),
     RpcRoute::new("removeDecision", RpcLane::Blocking, handle_remove_decision),

@@ -362,6 +362,8 @@
       this._mirrorDirty = false;
 
       this._metricsValid = false;
+      this._metricsRevision = 0;
+      this._rowsRevision = 0;
       this._lineHeight = DEFAULT_LINE_HEIGHT;
       this._fontSize = DEFAULT_FONT_SIZE;
       this._fontSpec = '400 14px monospace';
@@ -687,6 +689,7 @@
 
     invalidateMetrics() {
       this._metricsValid = false;
+      this._metricsRevision = (this._metricsRevision || 0) + 1;
       this._dirtyRows = true;
       this._lastSpacerHeight = -1;
       this._estDirtyLine = -2;
@@ -1042,6 +1045,7 @@
             lg.onReconcile(this.host, () => {
               if (this._destroyed) return;
               this._dirtyRows = true;
+              this._rowsRevision = (this._rowsRevision || 0) + 1;
               this._gPatch = null;
               this._roDirty = 0;
               this._wrapSliceCache.clear();
@@ -1114,6 +1118,23 @@
       const l = clamp(lineIndex, 0, this.buffer.getLineCount() - 1);
       const row = this._rowOffsets ? this._rowOffsets[l] : l;
       return row * this._lineHeight;
+    }
+
+    getLineTopPx(lineIndex) {
+      if (this._metricsValid && this.host) {
+        const curWidth = this.host.clientWidth || 0;
+        if (curWidth !== this._clientWidth) {
+          this._clientWidth = curWidth;
+          this._dirtyRows = true;
+        }
+      }
+      this._readMetrics();
+      this._syncRowLayout();
+      return this._lineTopPx(lineIndex);
+    }
+
+    getLayoutRevision() {
+      return (this._metricsRevision || 0) + ':' + (this._rowsRevision || 0) + ':' + this.buffer.version + ':' + this._lineHeight + ':' + this._rowsWidth;
     }
 
     _lineRowCount(lineIndex) {
@@ -1819,7 +1840,7 @@
     }
 
     _renderFindMatches(firstLine, lastLine) {
-      let poolIdx = 0;
+      const collected = [];
       const ranges = this._findMatches;
       if (ranges && ranges.length > 0 && lastLine >= firstLine) {
         const lh = this._lineHeight;
@@ -1840,22 +1861,14 @@
           }
         }
 
-        const emitRect = (leftPx, topPx, widthPx, heightPx, isActive) => {
-          let rectEl = this._findPool[poolIdx];
-          if (!rectEl) {
-            rectEl = this.doc.createElement('div');
-            rectEl.className = 'syki-ve-find-rect';
-            this.findLayerEl.appendChild(rectEl);
-            this._findPool.push(rectEl);
-          }
-          const cls = isActive ? 'syki-ve-find-rect syki-ve-find-rect-active find-match-rect' : 'syki-ve-find-rect';
-          if (rectEl.className !== cls) rectEl.className = cls;
-          rectEl.style.display = '';
-          rectEl.style.left = _round(leftPx) + 'px';
-          rectEl.style.top = _round(topPx) + 'px';
-          rectEl.style.width = _round(widthPx) + 'px';
-          rectEl.style.height = _round(heightPx) + 'px';
-          poolIdx++;
+        const pushRect = (leftPx, topPx, widthPx, heightPx, isActive) => {
+          collected.push({
+            left: _round(leftPx),
+            top: _round(topPx),
+            width: _round(widthPx),
+            height: _round(heightPx),
+            isActive: isActive
+          });
         };
 
         const canUseRange = !!(
@@ -1870,6 +1883,7 @@
         let clientLeft = 0;
         let clientTop = 0;
 
+        // Read pass: collect all visible match rectangles before mutating the DOM.
         for (let i = lo; i < ranges.length; i++) {
           const m = ranges[i];
           if (!m) continue;
@@ -1917,7 +1931,7 @@
                         if (r.width <= 0 && r.height <= 0) continue;
                         const leftPx = r.left - hostRect.left - clientLeft + scrollLeft;
                         const topPx = r.top - hostRect.top - clientTop + scrollTop;
-                        emitRect(leftPx, topPx, _max(2, r.width), r.height || lh, isActive);
+                        pushRect(leftPx, topPx, _max(2, r.width), r.height || lh, isActive);
                         emittedRows++;
                         emittedDom++;
                       }
@@ -1938,15 +1952,65 @@
               l < endLC.line,
               contentWidth,
               maxRowsPerMatch - emittedRows,
-              (leftPx, topPx, widthPx, h) => emitRect(leftPx, topPx, widthPx, h, isActive)
+              (leftPx, topPx, widthPx, h) => pushRect(leftPx, topPx, widthPx, h, isActive)
             );
           }
         }
       }
 
+      // Write pass: batch DOM updates and append new pooled nodes via one DocumentFragment.
+      let poolIdx = 0;
+      const useFrag = !!(this.doc && typeof this.doc.createDocumentFragment === 'function');
+      let frag = null;
+      for (let i = 0; i < collected.length; i++) {
+        const item = collected[i];
+        let rectEl = this._findPool[poolIdx];
+        if (!rectEl) {
+          rectEl = this.doc.createElement('div');
+          rectEl.className = 'syki-ve-find-rect';
+          rectEl._hidden = false;
+          if (useFrag) {
+            if (!frag) frag = this.doc.createDocumentFragment();
+            frag.appendChild(rectEl);
+          } else {
+            this.findLayerEl.appendChild(rectEl);
+          }
+          this._findPool.push(rectEl);
+        }
+        const cls = item.isActive ? 'syki-ve-find-rect syki-ve-find-rect-active find-match-rect' : 'syki-ve-find-rect';
+        if (rectEl.className !== cls) rectEl.className = cls;
+        if (rectEl._hidden) {
+          rectEl.style.display = '';
+          rectEl._hidden = false;
+        }
+        if (rectEl._lastLeft !== item.left) {
+          rectEl.style.left = item.left + 'px';
+          rectEl._lastLeft = item.left;
+        }
+        if (rectEl._lastTop !== item.top) {
+          rectEl.style.top = item.top + 'px';
+          rectEl._lastTop = item.top;
+        }
+        if (rectEl._lastWidth !== item.width) {
+          rectEl.style.width = item.width + 'px';
+          rectEl._lastWidth = item.width;
+        }
+        if (rectEl._lastHeight !== item.height) {
+          rectEl.style.height = item.height + 'px';
+          rectEl._lastHeight = item.height;
+        }
+        poolIdx++;
+      }
+      if (frag) {
+        this.findLayerEl.appendChild(frag);
+      }
+
       for (; poolIdx < this._findPool.length; poolIdx++) {
         const rectEl = this._findPool[poolIdx];
-        if (rectEl.style.display !== 'none') rectEl.style.display = 'none';
+        if (!rectEl._hidden) {
+          rectEl.style.display = 'none';
+          rectEl._hidden = true;
+        }
         if (rectEl.className !== 'syki-ve-find-rect') rectEl.className = 'syki-ve-find-rect';
       }
     }
@@ -3248,6 +3312,16 @@
     return { line: line, col: pos - lastNl - 1 };
   }
 
+  function getLineTopPx(el, lineIndex) {
+    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLineTopPx(lineIndex);
+    return NaN;
+  }
+
+  function getLayoutRevision(el) {
+    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLayoutRevision();
+    return null;
+  }
+
   const api = {
     OVERSCAN_LINES: OVERSCAN_LINES,
     MIRROR_FULL_MAX_CHARS: MIRROR_FULL_MAX_CHARS,
@@ -3269,7 +3343,9 @@
     getLineCount: getLineCount,
     getLength: getLength,
     getCharCount: getCharCount,
-    offsetToLineCol: offsetToLineCol
+    offsetToLineCol: offsetToLineCol,
+    getLineTopPx: getLineTopPx,
+    getLayoutRevision: getLayoutRevision
   };
 
   global.VirtualEditor = api;
