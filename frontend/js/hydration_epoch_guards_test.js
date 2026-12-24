@@ -26,14 +26,10 @@ function flushMicrotasks() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function makeClassList(initial = []) {
-  return createMockClassList(initial);
-}
-
 function makeElement(id, initialClasses = []) {
   const el = {
     id,
-    classList: makeClassList(initialClasses),
+    classList: createMockClassList(initialClasses),
     style: {},
     innerHTML: '',
     textContent: '',
@@ -60,6 +56,7 @@ function makeElement(id, initialClasses = []) {
 
 const PANE_FN_SOURCES = extractFunctionSources(APP_SRC, [
   'function updatePaneFocusClasses(',
+  'function activateSecondarySplitPane(',
   'async function openSplitEditor(',
   'async function prepareSecondaryPane(',
   'async function openPreviewToSide(',

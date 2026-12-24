@@ -99,7 +99,8 @@ body:not([data-view="side"]) #btn-secondary-sync {
   background: var(--bg-html-page);
 }
 
-#preview-pane.html-mode iframe {
+#preview-pane.html-mode iframe,
+.secondary-preview-pane.html-mode iframe {
   width: 100%;
   height: 100%;
   border: none;
@@ -239,7 +240,6 @@ body:not([data-view="side"]) #btn-secondary-sync {
   outline-offset: -2px;
 }
 .markdown-body pre.mermaid-card.tone-light,
-.markdown-body pre.mermaid-card.tone-neutral,
 .markdown-body pre.mermaid-card.tone-forest {
   background: var(--bg-mermaid-light);
   border-color: var(--border-mermaid-light);

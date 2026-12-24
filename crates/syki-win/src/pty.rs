@@ -233,17 +233,6 @@ fn forward_pty_output<R: Read>(
     }
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 fn write_auth_handshake<W: Write>(writer: &mut W, token: &str) -> std::io::Result<()> {
     let payload = token.as_bytes();
     let mut hdr = [0u8; 5];
@@ -274,7 +263,7 @@ fn verify_auth_handshake<R: Read>(reader: &mut R, expected_token: &str) -> std::
     }
     let mut received = vec![0u8; len];
     reader.read_exact(&mut received)?;
-    if !constant_time_eq(&received, expected) {
+    if !syki_core::ipc::constant_time_eq(&received, expected) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "auth token mismatch",
