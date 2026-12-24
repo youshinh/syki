@@ -1191,12 +1191,15 @@
     },
     'syki-lite': {
       baseUrl: 'syki-lite://local',
-      defaultModel: 'syki-lite-v7',
-      fastModel: 'syki-lite-v7-mini',
-      thinkingModel: 'syki-lite-v7',
+      defaultModel: 'syki-lite-v8.2',
+      fastModel: 'syki-lite-v8-mini',
+      thinkingModel: 'syki-lite-v8.2',
       models: [
-        { id: 'syki-lite-v7', label: 'syki-lite v7 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
-        { id: 'syki-lite-v7-mini', label: 'syki-lite v7-mini (Qwen3.5-2B edama / Q4_K_M Ultra-Light)' },
+        { id: 'syki-lite-v8.2', label: 'syki-lite v8.2 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
+        { id: 'syki-lite-v8', label: 'syki-lite v8 (Qwen3.5-4B edama / Q4_K_M)' },
+        { id: 'syki-lite-v8-mini', label: 'syki-lite v8-mini (Qwen3.5-2B edama / Q4_K_M Ultra-Light)' },
+        { id: 'syki-lite-v7', label: 'syki-lite v7 (Qwen3.5-4B edama / Knowledge Baseline)' },
+        { id: 'syki-lite-v7-mini', label: 'syki-lite v7-mini (Qwen3.5-2B edama / Fastest 2B)' },
         { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Legacy)' }
       ]
     }
