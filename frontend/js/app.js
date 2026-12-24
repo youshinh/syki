@@ -9530,38 +9530,9 @@
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
   // and the item says which model answers. Every toggle is the function the rest of the app already uses.
   function reopenAskBarForDownload(kind) {
-    const isDiagram = kind === 'diagram' || (!liteDownloading && diagramDownloading);
-    if (!isAskBarOpen()) {
-      openInlinePromptBar();
-    }
-    if (isDiagram) {
-      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = true;
-      syncInlinePromptDiagramState();
-      const pct = (typeof diagramDownloadPct === 'number' && Number.isFinite(diagramDownloadPct)) ? diagramDownloadPct : 0;
-      const statusText = (inlinePromptDiagramStatus && inlinePromptDiagramStatus.textContent)
-        ? undefined
-        : t('sykiDiagramInstallPreparing');
-      setInlineDiagramInstallUi({ active: true, pct, statusText });
-      if (btnInlineDiagramCancel && !btnInlineDiagramCancel.classList.contains('hidden')) {
-        btnInlineDiagramCancel.focus();
-      }
-      return;
-    }
-    if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
-    syncInlinePromptDiagramState();
-    setInlinePromptSetupState(false);
-    setInlinePromptChoiceState(true);
-    if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
-    const pct = (typeof liteDownloadPct === 'number' && Number.isFinite(liteDownloadPct)) ? liteDownloadPct : 0;
-    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-    const model = (preset && preset.defaultModel) || 'syki-lite-v7';
-    const statusText = (inlinePromptLiteStatus && inlinePromptLiteStatus.textContent)
-      ? undefined
-      : t('aiChoiceLitePreparing', { model });
-    setInlineLiteInstallUi({ active: true, pct, statusText });
-    if (btnAiChoiceLiteCancel && !btnAiChoiceLiteCancel.classList.contains('hidden')) {
-      btnAiChoiceLiteCancel.focus();
-    }
+    const m = _setMod();
+    if (m) return m.reopenAskBarForDownload(kind);
+    return ensureDeferredBootScripts().then(() => { const s = _setMod(); if (s) s.reopenAskBarForDownload(kind); });
   }
 
   let statusAiInitialized = false;
@@ -20997,7 +20968,7 @@ OUTPUT FORMAT:
     convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
     mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
     syncPiiMaskSettingsUi, queryDecisionModel,
-    isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
+    isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;

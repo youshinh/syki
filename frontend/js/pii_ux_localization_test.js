@@ -777,6 +777,100 @@ function createPiiSandbox(lang, opts = {}) {
     assert.equal(ctx.isPiiDictionaryDirty(), false, 'removing unsaved entry returns to clean state');
   }
 
+  // piiFilterController unified progress bar & localized runtime/metadata/model stage labels (EN/JA)
+  for (const lang of ['en', 'ja']) {
+    const LocalModelController = require('./local_model_controller.js');
+    const ModelLifecycle = require('./model_lifecycle.js');
+    const settingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
+    const piiStart = settingsSrc.indexOf('  let piiFilterController = null;');
+    const piiEnd = settingsSrc.indexOf('  window.__onPiiInstall = function', piiStart);
+    const onPiiEnd = settingsSrc.indexOf('  };', piiEnd) + 4;
+    assert.ok(piiStart > 0 && piiEnd > piiStart && onPiiEnd > piiEnd, 'locate piiFilterController in deferred_settings_help.js');
+    const piiSlice = settingsSrc.slice(piiStart, onPiiEnd);
+
+    const doc = createMockDocument();
+    const byId = new Map();
+    const addEl = (id, tag, classes = []) => {
+      const n = doc.createElement(tag);
+      n.id = id;
+      for (const c of classes) n.classList.add(c);
+      byId.set(id, n);
+      return n;
+    };
+    doc.getElementById = (id) => byId.get(id) || null;
+    const statusEl = addEl('pii-filter-status', 'span');
+    const installBtn = addEl('btn-pii-filter-install', 'button');
+    const cancelBtn = addEl('btn-pii-filter-cancel', 'button', ['hidden']);
+    const removeBtn = addEl('btn-pii-filter-remove', 'button', ['hidden']);
+    const progEl = addEl('pii-filter-progress', 'progress', ['hidden']);
+    addEl('pii-filter-feedback', 'div', ['model-lifecycle-feedback', 'hidden']);
+
+    const t = makeT(lang);
+    let installed = false;
+    const win = {
+      LocalModelController,
+      ModelLifecycle,
+      backend: {
+        getPiiModelStatus: async () => ({ available: installed, installed, downloading: false, size_bytes: 133613962 }),
+        installPiiFilterAsync: async () => {},
+        cancelPiiFilterInstall: async () => {},
+        removePiiFilter: async () => { installed = false; },
+      },
+    };
+    const piiCtx = {
+      window: win,
+      document: doc,
+      Date,
+      localModelDeps: () => ({
+        getDocument: () => doc,
+        getBackend: () => win.backend,
+        getModelLifecycle: () => win.ModelLifecycle,
+        t,
+        formatError: (err) => ({ message: String(err && err.message ? err.message : err), detail: '' }),
+        invalidateCapabilities: () => {},
+        showMessage: () => {},
+      }),
+    };
+    vm.createContext(piiCtx);
+    vm.runInContext(
+      `${piiSlice}\nthis.__api = { startPiiFilterInstall, refreshPiiFilterLocalUi };`,
+      piiCtx
+    );
+
+    await piiCtx.__api.refreshPiiFilterLocalUi();
+    assert.equal(progEl.classList.contains('hidden'), true, `#pii-filter-progress hidden when idle (${lang})`);
+
+    await piiCtx.__api.startPiiFilterInstall();
+    assert.equal(progEl.classList.contains('hidden'), false, `#pii-filter-progress visible on start (${lang})`);
+    assert.equal(progEl.value, 0);
+
+    await win.__onPiiInstall('', 'runtime', 'progress', 30 * 1024 * 1024, 120 * 1024 * 1024, '');
+    assert.equal(progEl.value, 25);
+    assert.equal(statusEl.textContent, `${t('localStageRuntime')} (25% — 30.0 MB / 120.0 MB)`);
+
+    await win.__onPiiInstall('', 'metadata', 'progress', 50 * 1024 * 1024, 100 * 1024 * 1024, '');
+    assert.equal(progEl.value, 50);
+    assert.equal(statusEl.textContent, `${t('localStageMetadata')} (50% — 50.0 MB / 100.0 MB)`);
+    assert.ok(!statusEl.textContent.includes('metadata:'), `no raw metadata slug (${lang})`);
+    if (lang === 'ja') {
+      assert.ok(!/\b(runtime|metadata|model)\b/i.test(statusEl.textContent), 'no untranslated English metadata slug in JA');
+    }
+
+    await win.__onPiiInstall('', 'model', 'progress', 75 * 1024 * 1024, 100 * 1024 * 1024, '');
+    assert.equal(progEl.value, 75);
+    assert.equal(statusEl.textContent, `${t('localStageModel')} (75% — 75.0 MB / 100.0 MB)`);
+    if (lang === 'ja') {
+      assert.ok(!/\b(runtime|metadata|model)\b/i.test(statusEl.textContent), 'no untranslated English slugs in JA');
+    }
+
+    await win.__onPiiInstall('', 'model', 'canceled', 0, 0, '');
+    assert.equal(progEl.classList.contains('hidden'), true, `#pii-filter-progress hidden on cancel (${lang})`);
+    assert.equal(progEl.value, 0);
+    assert.equal(installBtn.classList.contains('hidden'), false);
+    assert.equal(cancelBtn.classList.contains('hidden'), true);
+    assert.equal(removeBtn.classList.contains('hidden'), true);
+  }
+
   console.log('All pii_ux_localization tests passed.');
 })().catch((err) => {
   console.error(err);
