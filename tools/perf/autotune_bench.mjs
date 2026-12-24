@@ -408,7 +408,18 @@ async function runBrowserBenchOnce(paramsPath, params, timeoutMs) {
     if (prevEnv === undefined) delete process.env.SYKI_PERF_PARAMS_FILE;
     else process.env.SYKI_PERF_PARAMS_FILE = prevEnv;
     if (s) {
-      try { await Promise.race([s.close(), sleep(5000)]); } catch { /* best effort */ }
+      let closeTimer = null;
+      try {
+        await Promise.race([
+          s.close(),
+          new Promise((resolve) => {
+            closeTimer = setTimeout(resolve, 6000);
+            closeTimer.unref?.();
+          }),
+        ]);
+      } catch { /* best effort */ } finally {
+        if (closeTimer) clearTimeout(closeTimer);
+      }
     }
   }
 }
@@ -501,7 +512,10 @@ async function main() {
     fs.mkdirSync(path.dirname(path.resolve(OUT_PATH)), { recursive: true });
     fs.writeFileSync(OUT_PATH, jsonStr + '\n', 'utf8');
   }
-  process.stdout.write(jsonStr + '\n');
+  await new Promise((resolve) => {
+    process.stdout.write(jsonStr + '\n', resolve);
+  });
+  process.exit(0);
 }
 
 main().catch((err) => {
