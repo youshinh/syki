@@ -7,13 +7,8 @@
   'use strict';
 
   function defaultTranslate(key, params) {
-    let s = String(key || '');
-    if (params && typeof params === 'object') {
-      Object.keys(params).forEach((k) => {
-        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-      });
-    }
-    return s;
+    const p = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+    return p && typeof p.defaultTranslate === 'function' ? p.defaultTranslate(key, params) : String(key || '');
   }
 
   let uidSeq = 0;
