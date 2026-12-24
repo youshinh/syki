@@ -3296,6 +3296,316 @@ function parseTranslate3d(transformStr) {
   }
 }
 
+// 30. Line-scoped Intl.Segmenter word boundaries (Ctrl+Arrow, Shift+Ctrl+Arrow, Ctrl+Backspace/Delete, double-click, fallback, zero getValue on 1,000-line note)
+{
+  const dispatchKey = (inputEl, key, opts) => {
+    inputEl.dispatchEvent(new FakeEvent('keydown', Object.assign({ bubbles: true, cancelable: true, key }, opts)));
+  };
+  const doubleClickAt = (ed, ve, offset) => {
+    const coords = ve.getCharPixelCoords(offset);
+    ed.dispatchEvent(new FakeEvent('mousedown', {
+      button: 0,
+      detail: 2,
+      clientX: coords.left + 1,
+      clientY: coords.top + 4,
+      cancelable: true
+    }));
+  };
+
+  // 29a. Mixed Japanese/ASCII, full-width punctuation, underscore identifiers, and emoji with Ctrl+Backspace / Ctrl+Delete
+  {
+    const env = createFakeEnv();
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    const inputEl = ve.inputEl;
+
+    const mixed = 'これはVirtualEditorのテストです。！';
+    ed.value = mixed;
+    ed.focus();
+    ed.setSelectionRange(mixed.length, mixed.length);
+
+    // Ctrl+Backspace steps backward by word/punctuation segment, never erasing the whole sentence at once
+    const expectedAfterBksp = [
+      'これはVirtualEditorのテストです。',
+      'これはVirtualEditorのテストです',
+      'これはVirtualEditorのテスト',
+      'これはVirtualEditorの',
+      'これはVirtualEditor',
+      'これは',
+      'これ',
+      ''
+    ];
+    for (const expected of expectedAfterBksp) {
+      dispatchKey(inputEl, 'Backspace', { ctrlKey: true });
+      assert.equal(ed.value, expected, `Ctrl+Backspace must delete one segment -> "${expected}"`);
+    }
+
+    // Ctrl+Delete steps forward by segment
+    ed.value = mixed;
+    ed.setSelectionRange(0, 0);
+    const expectedAfterDel = [
+      'はVirtualEditorのテストです。！',
+      'VirtualEditorのテストです。！',
+      'のテストです。！',
+      'テストです。！',
+      'です。！',
+      '。！',
+      '！',
+      ''
+    ];
+    for (const expected of expectedAfterDel) {
+      dispatchKey(inputEl, 'Delete', { ctrlKey: true });
+      assert.equal(ed.value, expected, `Ctrl+Delete must delete one segment -> "${expected}"`);
+    }
+
+    // ASCII underscore identifiers stay intact
+    ed.value = 'foo_bar baz_123';
+    ed.setSelectionRange(ed.value.length, ed.value.length);
+    dispatchKey(inputEl, 'Backspace', { ctrlKey: true });
+    assert.equal(ed.value, 'foo_bar ', 'Ctrl+Backspace must delete underscore identifier baz_123 as one word');
+    dispatchKey(inputEl, 'Backspace', { ctrlKey: true });
+    assert.equal(ed.value, '', 'Ctrl+Backspace must skip space and delete foo_bar as one word');
+
+    // Emoji surrogate pairs are never split during Ctrl+Backspace / Ctrl+Delete
+    const emojiLine = 'hello 🎉🚀 world';
+    ed.value = emojiLine;
+    ed.setSelectionRange(emojiLine.length, emojiLine.length);
+    dispatchKey(inputEl, 'Backspace', { ctrlKey: true });
+    assert.equal(ed.value, 'hello 🎉🚀 ', 'Ctrl+Backspace must delete ASCII word after emoji');
+    dispatchKey(inputEl, 'Backspace', { ctrlKey: true });
+    assert.equal(ed.value, 'hello 🎉', 'Ctrl+Backspace must delete whole 🚀 surrogate pair');
+    dispatchKey(inputEl, 'Backspace', { ctrlKey: true });
+    assert.equal(ed.value, 'hello ', 'Ctrl+Backspace must delete whole 🎉 surrogate pair');
+    dispatchKey(inputEl, 'Backspace', { ctrlKey: true });
+    assert.equal(ed.value, '', 'Ctrl+Backspace must delete hello');
+
+    ed.value = emojiLine;
+    ed.setSelectionRange(0, 0);
+    dispatchKey(inputEl, 'Delete', { ctrlKey: true });
+    assert.equal(ed.value, ' 🎉🚀 world', 'Ctrl+Delete must delete hello');
+    dispatchKey(inputEl, 'Delete', { ctrlKey: true });
+    assert.equal(ed.value, '🚀 world', 'Ctrl+Delete must skip space and delete whole 🎉 surrogate pair');
+    dispatchKey(inputEl, 'Delete', { ctrlKey: true });
+    assert.equal(ed.value, ' world', 'Ctrl+Delete must delete whole 🚀 surrogate pair');
+    dispatchKey(inputEl, 'Delete', { ctrlKey: true });
+    assert.equal(ed.value, '', 'Ctrl+Delete must skip space and delete world');
+
+    ve.destroy();
+  }
+
+  // 29b. Ctrl+ArrowLeft / Ctrl+ArrowRight / Shift+Ctrl+Arrow across CJK, ideographic spaces, emoji, non-BMP Han, and cross-line boundaries
+  {
+    const env = createFakeEnv();
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    const inputEl = ve.inputEl;
+
+    // Ideographic spaces (U+3000) and non-BMP Han (𠮷 = U+20BB7)
+    const line = '\u3000日本語\u3000𠮷野家\u3000';
+    ed.value = line;
+    ed.focus();
+    ed.setSelectionRange(0, 0);
+
+    dispatchKey(inputEl, 'ArrowRight', { ctrlKey: true });
+    assert.equal(ed.selectionStart, 4, 'Ctrl+ArrowRight skips leading U+3000 and stops after 日本語');
+    dispatchKey(inputEl, 'ArrowRight', { ctrlKey: true });
+    assert.ok(ed.selectionStart === 7 || ed.selectionStart === 9, 'Ctrl+ArrowRight never splits non-BMP Han surrogate pair 𠮷');
+    assert.notEqual(ed.selectionStart, 6, 'Ctrl+ArrowRight must never land inside 𠮷 surrogate pair');
+    while (ed.selectionStart < line.length) {
+      const prev = ed.selectionStart;
+      dispatchKey(inputEl, 'ArrowRight', { ctrlKey: true });
+      assert.ok(ed.selectionStart > prev, 'Ctrl+ArrowRight must always make forward progress');
+    }
+    assert.equal(ed.selectionStart, line.length, 'Ctrl+ArrowRight reaches trailing U+3000 line end');
+
+    // Shift+Ctrl+ArrowLeft extends selection backward cleanly
+    ed.value = 'これはVirtualEditorのテストです。';
+    ed.setSelectionRange(16, 16);
+    dispatchKey(inputEl, 'ArrowLeft', { ctrlKey: true, shiftKey: true });
+    assert.equal(ed.selectionStart, 3, 'Shift+Ctrl+ArrowLeft must select VirtualEditor start');
+    assert.equal(ed.selectionEnd, 16, 'Shift+Ctrl+ArrowLeft must keep anchor at 16');
+    assert.equal(ed.selectionDirection, 'backward', 'Shift+Ctrl+ArrowLeft must set backward direction');
+
+    // Shift+Ctrl+ArrowRight extends selection forward cleanly
+    ed.setSelectionRange(3, 3);
+    dispatchKey(inputEl, 'ArrowRight', { ctrlKey: true, shiftKey: true });
+    assert.equal(ed.selectionStart, 3, 'Shift+Ctrl+ArrowRight must keep anchor at 3');
+    assert.equal(ed.selectionEnd, 16, 'Shift+Ctrl+ArrowRight must select VirtualEditor end');
+    assert.equal(ed.selectionDirection, 'forward', 'Shift+Ctrl+ArrowRight must set forward direction');
+
+    // Cross-line boundaries: only cross newline from col 0 (left) or line end (right), and handle consecutive newlines
+    const multi = 'alpha\n  beta\n\n\ngamma';
+    ed.value = multi;
+    const betaStart = multi.indexOf('beta'); // line 1, col 2
+    ed.setSelectionRange(betaStart, betaStart);
+    dispatchKey(inputEl, 'ArrowLeft', { ctrlKey: true });
+    assert.equal(ed.selectionStart, multi.indexOf('  beta'), 'Ctrl+ArrowLeft from after leading spaces stops at line start col 0');
+    dispatchKey(inputEl, 'ArrowLeft', { ctrlKey: true });
+    assert.equal(ed.selectionStart, 5, 'Ctrl+ArrowLeft from col 0 steps across newline to end of previous line');
+    dispatchKey(inputEl, 'ArrowLeft', { ctrlKey: true });
+    assert.equal(ed.selectionStart, 0, 'Ctrl+ArrowLeft from end of alpha jumps to start of alpha');
+
+    // Walk forward across consecutive newlines without infinite loops or out-of-range offsets
+    ed.setSelectionRange(5, 5); // end of 'alpha'
+    const fwdStops = [];
+    for (let step = 0; step < 12 && ed.selectionStart < multi.length; step++) {
+      const prev = ed.selectionStart;
+      dispatchKey(inputEl, 'ArrowRight', { ctrlKey: true });
+      assert.ok(ed.selectionStart > prev && ed.selectionStart <= multi.length, 'Ctrl+ArrowRight must advance strictly within bounds');
+      fwdStops.push(ed.selectionStart);
+    }
+    assert.deepEqual(fwdStops, [6, 12, 13, 14, 15, 20], 'Ctrl+ArrowRight steps cleanly across single and consecutive newlines');
+
+    ve.destroy();
+  }
+
+  // 29c. Double-click (detail: 2) word selection stays within clicked line segment
+  {
+    const env = createFakeEnv();
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+
+    const doc = 'これはVirtualEditorのテストです。！\nhello 🎉🚀 world\n\nlastLine';
+    ed.value = doc;
+    ed.focus();
+    env.flushRaf();
+
+    // Double-click inside 'VirtualEditor' -> selects [3, 16]
+    doubleClickAt(ed, ve, 7);
+    assert.equal(ed.selectionStart, 3, 'Double-click on VirtualEditor must start at 3');
+    assert.equal(ed.selectionEnd, 16, 'Double-click on VirtualEditor must end at 16');
+    assert.equal(doc.slice(ed.selectionStart, ed.selectionEnd), 'VirtualEditor');
+
+    // Double-click inside 'テスト' -> selects 'テスト'
+    doubleClickAt(ed, ve, 18);
+    assert.equal(doc.slice(ed.selectionStart, ed.selectionEnd), 'テスト', 'Double-click must select Japanese word テスト');
+
+    // Double-click on full-width punctuation '。' -> selects '。'
+    doubleClickAt(ed, ve, 22);
+    assert.equal(doc.slice(ed.selectionStart, ed.selectionEnd), '。', 'Double-click must select full-width punctuation 。');
+
+    // Double-click on emoji '🎉' -> selects entire surrogate pair
+    const partyIdx = doc.indexOf('🎉');
+    doubleClickAt(ed, ve, partyIdx);
+    assert.equal(doc.slice(ed.selectionStart, ed.selectionEnd), '🎉', 'Double-click must select full emoji surrogate pair');
+
+    // Double-click on empty line (line 2) stays empty on that line
+    const emptyLineStart = ve.buffer.getLineStart(2);
+    doubleClickAt(ed, ve, emptyLineStart);
+    assert.equal(ed.selectionStart, emptyLineStart, 'Double-click on empty line must stay on empty line');
+    assert.equal(ed.selectionEnd, emptyLineStart, 'Double-click on empty line must have empty selection');
+
+    // Double-click past end of line 0 stays on line 0 (does not leak into line 1)
+    const line0End = ve.buffer.getLine(0).length;
+    doubleClickAt(ed, ve, line0End);
+    assert.ok(ed.selectionEnd <= line0End, 'Double-click at line end must stay within clicked line');
+
+    ve.destroy();
+  }
+
+  // 29d. Intl.Segmenter unavailable and throwing fallback preserves script boundaries and surrogate pairs
+  {
+    const origSegmenter = Intl.Segmenter;
+    const runFallbackAssertions = (label) => {
+      const env = createFakeEnv();
+      const ed = VirtualEditor.mount(env.ta);
+      const ve = ed.__sykiVirtualEditor;
+      const inputEl = ve.inputEl;
+
+      // Mixed scripts: Hiragana, ASCII, Katakana, Kanji, Hangul, full-width punct, emoji, non-BMP Han
+      const sample = 'これはVirtual_Editorカタカナ漢字한글。！🎉🚀𠮷野';
+      ed.value = sample;
+      ed.focus();
+      ed.setSelectionRange(0, 0);
+
+      const segments = [];
+      let prev = 0;
+      while (prev < sample.length) {
+        dispatchKey(inputEl, 'ArrowRight', { ctrlKey: true });
+        const next = ed.selectionStart;
+        assert.ok(next > prev, `${label}: fallback Ctrl+ArrowRight must make forward progress`);
+        segments.push(sample.slice(prev, next));
+        prev = next;
+      }
+      assert.deepEqual(
+        segments,
+        ['これは', 'Virtual_Editor', 'カタカナ', '漢字', '한글', '。！', '🎉', '🚀', '𠮷野'],
+        `${label}: fallback must separate script classes and never split surrogate pairs`
+      );
+
+      // Backward traversal under fallback never splits surrogate pairs either
+      const backSegments = [];
+      let cur = sample.length;
+      while (cur > 0) {
+        dispatchKey(inputEl, 'ArrowLeft', { ctrlKey: true });
+        const next = ed.selectionStart;
+        assert.ok(next < cur, `${label}: fallback Ctrl+ArrowLeft must make backward progress`);
+        backSegments.unshift(sample.slice(next, cur));
+        cur = next;
+      }
+      assert.deepEqual(
+        backSegments,
+        ['これは', 'Virtual_Editor', 'カタカナ', '漢字', '한글', '。！', '🎉', '🚀', '𠮷野'],
+        `${label}: fallback Ctrl+ArrowLeft must mirror forward script boundaries`
+      );
+
+      ve.destroy();
+    };
+
+    try {
+      Intl.Segmenter = undefined;
+      runFallbackAssertions('Intl.Segmenter=undefined');
+
+      Intl.Segmenter = function ThrowingSegmenter() {
+        throw new Error('simulated Intl.Segmenter failure');
+      };
+      runFallbackAssertions('Intl.Segmenter throws');
+    } finally {
+      Intl.Segmenter = origSegmenter;
+    }
+  }
+
+  // 29e. Zero buffer.getValue() allocations on a 1,000-line note across all five word-editing operations
+  {
+    const env = createFakeEnv();
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    const inputEl = ve.inputEl;
+
+    const lines = Array.from({ length: 1000 }, (_, i) => `行${i}: これはVirtualEditorのテストです`);
+    ed.value = lines.join('\n');
+    ed.focus();
+    env.flushRaf();
+
+    let getValueCalls = 0;
+    const origGetValue = ve.buffer.getValue.bind(ve.buffer);
+    ve.buffer.getValue = function spyGetValue() {
+      getValueCalls++;
+      return origGetValue();
+    };
+
+    const line500Start = ve.buffer.getLineStart(500);
+    const line500Len = ve.buffer.getLine(500).length;
+    ed.setSelectionRange(line500Start + line500Len, line500Start + line500Len);
+
+    dispatchKey(inputEl, 'ArrowLeft', { ctrlKey: true });
+    dispatchKey(inputEl, 'ArrowRight', { ctrlKey: true });
+    dispatchKey(inputEl, 'ArrowLeft', { ctrlKey: true, shiftKey: true });
+    ed.setSelectionRange(line500Start + line500Len, line500Start + line500Len);
+    dispatchKey(inputEl, 'Backspace', { ctrlKey: true });
+    ed.setSelectionRange(line500Start, line500Start);
+    dispatchKey(inputEl, 'Delete', { ctrlKey: true });
+
+    // Scroll line 500 into view and double-click on it
+    ed.scrollTop = 500 * ve._lineHeight;
+    ve.renderNow();
+    doubleClickAt(ed, ve, line500Start + 4);
+
+    assert.equal(getValueCalls, 0, 'All 5 word-editing operations must not call buffer.getValue() on a 1,000-line note');
+    ve.destroy();
+  }
+}
+
 // 29. Read-only getLineTopPx and getLayoutRevision for wrapped-line scroll anchors
 {
   const env = createFakeEnv();

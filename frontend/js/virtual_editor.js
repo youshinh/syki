@@ -280,41 +280,77 @@
     );
   }
 
+  let _wordSeg = null, _wordSegCtor = null;
+  const WS_ONLY_RE = /^\s+$/;
+  const FB_WORD_RE = /\s+|[0-9A-Za-z_]+|[\u3040-\u309F]+|[\u30A0-\u30FF\u31F0-\u31FF\uFF66-\uFF9F]+|[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF\u3005\u{20000}-\u{3FFFF}]+|[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]+|[\u{10000}-\u{10FFFF}]/gu;
+  function segmentLineWords(line) {
+    if (!line) return [];
+    const out = [];
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === "function") {
+      try {
+        if (!_wordSeg || _wordSegCtor !== Intl.Segmenter) {
+          _wordSeg = new Intl.Segmenter(undefined, { granularity: 'word' });
+          _wordSegCtor = Intl.Segmenter;
+        }
+        for (const p of _wordSeg.segment(line)) {
+          const s = p.segment;
+          if (s) out.push([p.index, p.index + s.length, WS_ONLY_RE.test(s)]);
+        }
+        if (out.length) return out;
+      } catch (_) { out.length = 0; }
+    }
+    let last = 0, m;
+    FB_WORD_RE.lastIndex = 0;
+    while ((m = FB_WORD_RE.exec(line))) {
+      if (m.index > last) out.push([last, m.index, false]);
+      last = m.index + m[0].length;
+      out.push([m.index, last, WS_ONLY_RE.test(m[0])]);
+    }
+    if (last < line.length) out.push([last, line.length, false]);
+    return out;
+  }
+
   function findWordBoundaryLeft(buffer, pos) {
-    let i = clamp(pos, 0, buffer.totalLength);
-    if (i <= 0) return 0;
-    const lines = buffer.lines;
-    let { line: li, col } = buffer.offsetToLineCol(i);
-    let ln = lines[li];
-    while (i > 0) {
-      if (!col) { ln = lines[--li]; col = ln.length; i--; }
-      else if (/\s/.test(ln[col - 1])) { col--; i--; }
-      else break;
-    }
-    if (i > 0) {
-      const w = isWordChar(ln[col - 1]);
-      while (col > 0 && (w ? isWordChar(ln[col - 1]) : (!isWordChar(ln[col - 1]) && !/\s/.test(ln[col - 1])))) { col--; i--; }
-    }
-    return i;
+    const p = clamp(_floor(pos), 0, buffer.totalLength);
+    if (p <= 0) return 0;
+    const lc = buffer.offsetToLineCol(p);
+    if (lc.col === 0) return p - 1;
+    const ls = buffer.getLineStart(lc.line), segs = segmentLineWords(buffer.getLine(lc.line));
+    let i = segs.length - 1;
+    while (i > 0 && segs[i][0] >= lc.col) i--;
+    while (i >= 0 && segs[i][2]) i--;
+    return i < 0 ? ls : ls + segs[i][0];
   }
 
   function findWordBoundaryRight(buffer, pos) {
-    const len = buffer.totalLength;
-    let i = clamp(pos, 0, len);
-    if (i >= len) return len;
-    const lines = buffer.lines;
-    let { line: li, col } = buffer.offsetToLineCol(i);
-    let ln = lines[li];
-    while (i < len) {
-      if (col === ln.length) { ln = lines[++li]; col = 0; i++; }
-      else if (/\s/.test(ln[col])) { col++; i++; }
-      else break;
+    const p = clamp(_floor(pos), 0, buffer.totalLength);
+    if (p >= buffer.totalLength) return buffer.totalLength;
+    const lc = buffer.offsetToLineCol(p), line = buffer.getLine(lc.line);
+    if (lc.col >= line.length) return p + 1;
+    const ls = buffer.getLineStart(lc.line), segs = segmentLineWords(line);
+    let i = 0;
+    while (i < segs.length && segs[i][1] <= lc.col) i++;
+    while (i < segs.length && segs[i][2]) i++;
+    return i >= segs.length ? ls + line.length : ls + segs[i][1];
+  }
+
+  function findWordRangeAt(buffer, pos) {
+    const lc = buffer.offsetToLineCol(clamp(_floor(pos), 0, buffer.totalLength));
+    const line = buffer.getLine(lc.line), ls = buffer.getLineStart(lc.line);
+    if (!line.length) return { start: ls, end: ls };
+    const segs = segmentLineWords(line);
+    if (!segs.length) return { start: ls, end: ls + line.length };
+    let i = segs.length - 1;
+    if (lc.col < line.length) {
+      i = 0;
+      while (i < segs.length - 1 && segs[i][1] <= lc.col) i++;
     }
-    if (i < len) {
-      const w = isWordChar(ln[col]);
-      while (col < ln.length && (w ? isWordChar(ln[col]) : (!isWordChar(ln[col]) && !/\s/.test(ln[col])))) { col++; i++; }
+    let lo = i, hi = i;
+    if (segs[i][2]) {
+      while (lo > 0 && segs[lo - 1][2]) lo--;
+      while (hi + 1 < segs.length && segs[hi + 1][2]) hi++;
     }
-    return i;
+    return { start: ls + segs[lo][0], end: ls + segs[hi][1] };
   }
 
   class ViewportRenderer {
@@ -2531,9 +2567,8 @@
           this._setSel(lineStart, _min(buf.totalLength, lineEnd + 1), 'forward');
           this._dragging = false;
         } else if (detail === 2) {
-          const a = findWordBoundaryLeft(this.buffer, offset);
-          const b = findWordBoundaryRight(this.buffer, offset);
-          this._setSel(a, b, 'forward');
+          const range = findWordRangeAt(this.buffer, offset);
+          this._setSel(range.start, range.end, 'forward');
           this._dragging = false;
         } else if (e.shiftKey) {
           const anchor = this._selDir === 'backward' ? this._selEnd : this._selStart;
