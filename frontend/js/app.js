@@ -994,6 +994,9 @@
       const curTabForAsk = typeof getActiveTab === 'function' ? getActiveTab() : null;
       refreshInlinePromptSuggestions(curTabForAsk ? curTabForAsk.path : '');
     }
+    if (!bootInitializing && typeof refreshCliSnippetsDatalist === 'function') {
+      refreshCliSnippetsDatalist();
+    }
     if (!bootInitializing && typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
@@ -2189,7 +2192,7 @@
         console.warn('Clipboard write failed:', clipErr);
       }
       downloadCanvasAsPng(canvas, 'diagram.png');
-      showMessage('Clipboard access restricted. Downloaded as PNG file instead.', 3000);
+      showMessage(t('mermaidClipboardFallbackDownload'), 3000);
     } catch (err) {
       console.warn('Copy diagram error:', err);
       showMessage(t('mermaidExportError', { err: err.message || String(err) }), 4000, { important: true });
@@ -2328,8 +2331,6 @@
   let cachedSecondaryScrollTop = 0;
   let lastSyncedPrimaryGutterScrollTop = 0;
   let lastSyncedSecondaryGutterScrollTop = 0;
-  let primaryGutterScrollRaf = 0;
-  let secondaryGutterScrollRaf = 0;
   const pendingBeforeInput = new WeakMap();
   const pendingCompositionSnap = new WeakMap();
 
@@ -4906,64 +4907,75 @@
     return changed;
   }
 
+  function createGutterScrollSyncController({ getEditor, getGutter, canSync, onSynced }) {
+    let rafId = 0;
+    function syncNow() {
+      rafId = 0;
+      const editor = getEditor();
+      const gutter = getGutter();
+      if ((canSync && !canSync()) || !gutter || !editor) return;
+      if (editor.__sykiVirtualEditor) {
+        const vp = editor.__sykiVirtualEditor.getViewportState();
+        if (vp) renderVirtualLineGutter(gutter, vp);
+        return;
+      }
+      const target = editor.scrollTop || 0;
+      if (gutter.scrollTop !== target) {
+        gutter.scrollTop = target;
+      }
+      if (onSynced) onSynced(target);
+    }
+    function schedule() {
+      const editor = getEditor();
+      const gutter = getGutter();
+      if (!gutter || !editor) return;
+      if (editor.__sykiVirtualEditor) {
+        editor.__sykiVirtualEditor.scheduleRender();
+        return;
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        if (rafId) return;
+        rafId = requestAnimationFrame(syncNow);
+      } else {
+        syncNow();
+      }
+    }
+    return { syncNow, schedule };
+  }
+
+  const primaryGutterScrollSync = createGutterScrollSyncController({
+    getEditor: () => editorEl,
+    getGutter: () => lineNumbersEl,
+    onSynced: (target) => {
+      cachedPrimaryScrollTop = target;
+      lastSyncedPrimaryGutterScrollTop = target;
+    }
+  });
+
+  const secondaryGutterScrollSync = createGutterScrollSyncController({
+    getEditor: () => editorSecondary,
+    getGutter: () => secondaryLineNumbers,
+    canSync: () => isSplitMode && secondaryViewMode === 'editor',
+    onSynced: (target) => {
+      cachedSecondaryScrollTop = target;
+      lastSyncedSecondaryGutterScrollTop = target;
+    }
+  });
+
   function syncPrimaryGutterScrollNow() {
-    primaryGutterScrollRaf = 0;
-    if (!lineNumbersEl || !editorEl) return;
-    if (editorEl.__sykiVirtualEditor) {
-      const vp = editorEl.__sykiVirtualEditor.getViewportState();
-      if (vp) renderVirtualLineGutter(lineNumbersEl, vp);
-      return;
-    }
-    const target = editorEl.scrollTop || 0;
-    cachedPrimaryScrollTop = target;
-    if (lineNumbersEl.scrollTop !== target) {
-      lineNumbersEl.scrollTop = target;
-    }
-    lastSyncedPrimaryGutterScrollTop = target;
+    primaryGutterScrollSync.syncNow();
   }
 
   function schedulePrimaryGutterScrollSync() {
-    if (!lineNumbersEl || !editorEl) return;
-    if (editorEl.__sykiVirtualEditor) {
-      editorEl.__sykiVirtualEditor.scheduleRender();
-      return;
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      if (primaryGutterScrollRaf) return;
-      primaryGutterScrollRaf = requestAnimationFrame(syncPrimaryGutterScrollNow);
-    } else {
-      syncPrimaryGutterScrollNow();
-    }
+    primaryGutterScrollSync.schedule();
   }
 
   function syncSecondaryGutterScrollNow() {
-    secondaryGutterScrollRaf = 0;
-    if (!isSplitMode || secondaryViewMode !== 'editor' || !secondaryLineNumbers || !editorSecondary) return;
-    if (editorSecondary.__sykiVirtualEditor) {
-      const vp = editorSecondary.__sykiVirtualEditor.getViewportState();
-      if (vp) renderVirtualLineGutter(secondaryLineNumbers, vp);
-      return;
-    }
-    const target = editorSecondary.scrollTop || 0;
-    cachedSecondaryScrollTop = target;
-    if (secondaryLineNumbers.scrollTop !== target) {
-      secondaryLineNumbers.scrollTop = target;
-    }
-    lastSyncedSecondaryGutterScrollTop = target;
+    secondaryGutterScrollSync.syncNow();
   }
 
   function scheduleSecondaryGutterScrollSync() {
-    if (!secondaryLineNumbers || !editorSecondary) return;
-    if (editorSecondary.__sykiVirtualEditor) {
-      editorSecondary.__sykiVirtualEditor.scheduleRender();
-      return;
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      if (secondaryGutterScrollRaf) return;
-      secondaryGutterScrollRaf = requestAnimationFrame(syncSecondaryGutterScrollNow);
-    } else {
-      syncSecondaryGutterScrollNow();
-    }
+    secondaryGutterScrollSync.schedule();
   }
 
   function onPrimaryGutterReconcile(_editor, rows) {
@@ -5700,13 +5712,38 @@
     return secondaryPane;
   }
 
+  function activateSecondarySplitPane(mode, opts) {
+    const o = opts || {};
+    if (o.tabId !== undefined) secondaryTabId = o.tabId;
+    secondaryViewMode = mode;
+    isSplitMode = true;
+    if (o.syncScroll) syncScrollEnabled = true;
+
+    workspaceEl.classList.add('split-mode');
+    secondaryPane.classList.remove('hidden');
+    paneResizer.classList.remove('hidden');
+    if (btnToggleSplit) btnToggleSplit.classList.toggle('active', mode !== 'agent');
+
+    if (mode !== 'editor') {
+      if (typeof secondaryEditorPane !== 'undefined' && secondaryEditorPane && secondaryEditorPane.classList) {
+        secondaryEditorPane.classList.add('hidden');
+      }
+      if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane && secondaryPreviewPane.classList) {
+        secondaryPreviewPane.classList.toggle('hidden', mode !== 'preview');
+      }
+      if (typeof secondaryAgentPane !== 'undefined' && secondaryAgentPane && secondaryAgentPane.classList) {
+        secondaryAgentPane.classList.toggle('hidden', mode !== 'agent');
+      }
+    }
+
+    exitPrimaryPreviewForSplit();
+  }
+
   // Open / Switch Split Editor (Right Pane)
   async function openSplitEditor(tabId, opts) {
-    const seq = ++secondaryPaneSeq;
+    const seq = await prepareSecondaryPane();
+    if (!seq) return;
     const o = opts || {};
-    clearGhostText();
-    await ensureSecondaryPaneHydrated();
-    if (seq !== secondaryPaneSeq || !secondaryPane) return;
     let targetTabId = tabId;
     if (!targetTabId) {
       if (tabs.length > 1) {
@@ -5717,30 +5754,7 @@
       }
     }
 
-    if (isSplitMode && secondaryTabId) {
-      const prevSecTab = getTab(secondaryTabId);
-      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
-        prevSecTab.content = editorSecondary.value;
-        prevSecTab.cursorPos = editorSecondary.selectionStart;
-      }
-    }
-
-    secondaryTabId = targetTabId;
-    secondaryViewMode = 'editor';
-    isSplitMode = true;
-
-    workspaceEl.classList.add('split-mode');
-    secondaryPane.classList.remove('hidden');
-    paneResizer.classList.remove('hidden');
-    if (btnToggleSplit) btnToggleSplit.classList.add('active');
-
-    if (isPreviewMode) {
-      isPreviewMode = false;
-      previewPane.classList.add('hidden');
-      editorPane.classList.remove('hidden');
-      if (btnTogglePreview) btnTogglePreview.classList.remove('active');
-    }
-    applyViewMode();
+    activateSecondarySplitPane('editor', { tabId: targetTabId });
 
     const targetActivePane = (o.activePane === 'primary' || o.activePane === 'secondary')
       ? o.activePane
@@ -5779,21 +5793,7 @@
     if (!seq) return;
     const o = opts || {};
     const targetTabId = tabId || activeTabId;
-    secondaryTabId = targetTabId;
-    secondaryViewMode = 'preview';
-    isSplitMode = true;
-    syncScrollEnabled = true;
-
-    workspaceEl.classList.add('split-mode');
-    secondaryPane.classList.remove('hidden');
-    paneResizer.classList.remove('hidden');
-    if (btnToggleSplit) btnToggleSplit.classList.add('active');
-
-    if (secondaryEditorPane) secondaryEditorPane.classList.add('hidden');
-    if (secondaryAgentPane) secondaryAgentPane.classList.add('hidden');
-    if (secondaryPreviewPane) secondaryPreviewPane.classList.remove('hidden');
-
-    exitPrimaryPreviewForSplit();
+    activateSecondarySplitPane('preview', { tabId: targetTabId, syncScroll: true });
 
     await ensureRendererLibraries();
     if (seq !== secondaryPaneSeq) return;
@@ -5911,24 +5911,7 @@
     const seq = await prepareSecondaryPane();
     if (!seq) return;
     const o = opts || {};
-    secondaryViewMode = 'agent';
-    isSplitMode = true;
-
-    workspaceEl.classList.add('split-mode');
-    secondaryPane.classList.remove('hidden');
-    paneResizer.classList.remove('hidden');
-    if (btnToggleSplit) btnToggleSplit.classList.remove('active');
-    if (secondaryEditorPane) secondaryEditorPane.classList.add('hidden');
-    if (secondaryPreviewPane) secondaryPreviewPane.classList.add('hidden');
-    if (secondaryAgentPane) secondaryAgentPane.classList.remove('hidden');
-
-    if (isPreviewMode) {
-      isPreviewMode = false;
-      previewPane.classList.add('hidden');
-      editorPane.classList.remove('hidden');
-      if (btnTogglePreview) btnTogglePreview.classList.remove('active');
-    }
-    applyViewMode();
+    activateSecondarySplitPane('agent');
 
     activePane = o.preserveFocus ? 'primary' : 'secondary';
     updateSecondaryPane();
@@ -6769,7 +6752,7 @@
               ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
               : Promise.resolve(false),
             copyCanvasToClipboard: writeCanvasPngToClipboard,
-            showToast: (msg) => showMessage(msg, 2500)
+            showToast: (msg, ms, opts) => showMessage(msg, ms || 2500, opts)
           };
           for (let i = 0; i < imageDrawRoots.length; i++) {
             if (imageDrawRoots[i].isConnected) {
@@ -8511,6 +8494,7 @@
   function setInlineLiteInstallUi(o) { const m = _llmMod(); if (m) m.setInlineLiteInstallUi(o); }
   function commitSykiLiteConfig() { const m = _llmMod(); if (m) m.commitSykiLiteConfig(); }
   function updateCliFilterBarModeUI() { const m = _llmMod(); if (m) m.updateCliFilterBarModeUI(); }
+  function refreshCliSnippetsDatalist() { const m = _llmMod(); if (m) m.refreshCliSnippetsDatalist(); }
   function makeCliBarFade() { const m = _llmMod(); if (m) m.makeCliBarFade(); }
   function positionCliBar(ed) { const m = _llmMod(); if (m) m.positionCliBar(ed); }
   function openCommandBar(mode) { const m = _llmMod(); return m ? m.openCommandBar(mode) : _callLlmAsync('openCommandBar', [mode]); }
@@ -10252,16 +10236,16 @@
     clearTimeout(autocompleteTimer);
   });
 
-  editorEl.addEventListener('compositionend', (e) => {
+  function commitImeComposition(editor, tabId, scrollTop, e, offerRetype) {
     isComposing = false;
-    const compSnap = pendingCompositionSnap.get(editorEl);
-    pendingCompositionSnap.delete(editorEl);
-    const committedText = editorEl.value;
-    const committedSel = { start: editorEl.selectionStart, end: editorEl.selectionEnd };
-    const compScrollTop = compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop;
-    if (tabUndoHistory && activeTabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
-      tabUndoHistory.record(activeTabId, committedText, {
+    const compSnap = pendingCompositionSnap.get(editor);
+    pendingCompositionSnap.delete(editor);
+    const committedText = editor.value;
+    const committedSel = { start: editor.selectionStart, end: editor.selectionEnd };
+    const compScrollTop = compSnap ? compSnap.scrollTop : scrollTop;
+    if (tabUndoHistory && tabId) {
+      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(tabId);
+      tabUndoHistory.record(tabId, committedText, {
         prevText: typeof prevText === 'string' ? prevText : '',
         selBefore: compSnap ? compSnap.sel : undefined,
         selAfter: committedSel,
@@ -10272,28 +10256,32 @@
     let guardHandled = false;
     suppressAutoHistoryDepth++;
     try {
-      guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
-      offerEnglishRetype(e && e.data);
+      guardHandled = !!handleZenkakuGuardOnCompositionEnd(editor, e && e.data);
+      if (typeof offerRetype === 'function') offerRetype(e && e.data);
       if (!guardHandled) {
-        onEditorInput(editorEl, getTab(activeTabId), false);
+        onEditorInput(editor, getTab(tabId), false);
       }
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (guardHandled && tabUndoHistory && activeTabId && editorEl.value !== committedText) {
-      tabUndoHistory.record(activeTabId, editorEl.value, {
+    if (guardHandled && tabUndoHistory && tabId && editor.value !== committedText) {
+      tabUndoHistory.record(tabId, editor.value, {
         prevText: committedText,
         selBefore: committedSel,
-        selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
-        scrollTop: cachedPrimaryScrollTop,
+        selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+        scrollTop: scrollTop,
         atomic: true,
       });
     }
     if (agentBridge) {
       agentBridge.flushPendingLoopNoteSyncs();
-      agentBridge.scheduleLiveLoopInstructionSync(getTab(activeTabId));
+      agentBridge.scheduleLiveLoopInstructionSync(getTab(tabId));
     }
     triggerCursorAuraDebounced();
+  }
+
+  editorEl.addEventListener('compositionend', (e) => {
+    commitImeComposition(editorEl, activeTabId, cachedPrimaryScrollTop, e, offerEnglishRetype);
   });
 
   editorEl.addEventListener('compositionreset', () => {
@@ -10471,46 +10459,7 @@
       hideCursorAura(true);
     });
     editorSecondary.addEventListener('compositionend', (e) => {
-      isComposing = false;
-      const compSnap = pendingCompositionSnap.get(editorSecondary);
-      pendingCompositionSnap.delete(editorSecondary);
-      const committedText = editorSecondary.value;
-      const committedSel = { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd };
-      const compScrollTop = compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop;
-      if (tabUndoHistory && secondaryTabId) {
-        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
-        tabUndoHistory.record(secondaryTabId, committedText, {
-          prevText: typeof prevText === 'string' ? prevText : '',
-          selBefore: compSnap ? compSnap.sel : undefined,
-          selAfter: committedSel,
-          scrollTop: compScrollTop,
-          atomic: true,
-        });
-      }
-      let guardHandled = false;
-      suppressAutoHistoryDepth++;
-      try {
-        guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
-        if (!guardHandled) {
-          onEditorInput(editorSecondary, getTab(secondaryTabId), false);
-        }
-      } finally {
-        suppressAutoHistoryDepth--;
-      }
-      if (guardHandled && tabUndoHistory && secondaryTabId && editorSecondary.value !== committedText) {
-        tabUndoHistory.record(secondaryTabId, editorSecondary.value, {
-          prevText: committedText,
-          selBefore: committedSel,
-          selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
-          scrollTop: cachedSecondaryScrollTop,
-          atomic: true,
-        });
-      }
-      if (agentBridge) {
-        agentBridge.flushPendingLoopNoteSyncs();
-        agentBridge.scheduleLiveLoopInstructionSync(getTab(secondaryTabId));
-      }
-      triggerCursorAuraDebounced();
+      commitImeComposition(editorSecondary, secondaryTabId, cachedSecondaryScrollTop, e, null);
     });
     editorSecondary.addEventListener('compositionreset', () => {
       clearCompositionState(editorSecondary);
@@ -12080,10 +12029,10 @@ OUTPUT FORMAT:
       } else if (copiedToClipboard) {
         showMessage(t("mermaidCopiedImage") || "Diagram copied to clipboard as image!", 3500);
       } else if (insertedInNote) {
-        showMessage("Diagram saved to assets and inserted in note.", 3500);
+        showMessage(t('mermaidImageSavedInNote'), 3500);
       } else {
         downloadCanvasAsPng(canvas, `diagram_${Date.now()}.png`);
-        showMessage("Downloaded diagram as PNG file.", 3500);
+        showMessage(t('mermaidImageDownloaded'), 3500);
       }
     } catch (err) {
       removeMermaidLeftovers(renderId);
@@ -14258,11 +14207,13 @@ OUTPUT FORMAT:
   }
 
   // The settings rows are built only when the section is opened (and redrawn after a language change).
-  function renderLayoutEditors() {
+  let layoutEditorsRenderToken = 0;
+  async function renderLayoutEditors() {
     const layoutApi = window.ChromeLayout;
     const layoutToolbarHostEl = getLayoutToolbarHostEl();
     const layoutContextHostEl = getLayoutContextHostEl();
     if (!layoutApi || !layoutToolbarHostEl || !layoutContextHostEl) return;
+    const renderToken = ++layoutEditorsRenderToken;
     const opts = {
       labels: {
         up: t('layoutMoveUp'),
@@ -14275,6 +14226,21 @@ OUTPUT FORMAT:
       }
     };
     layoutApi.renderEditor('toolbar', layoutToolbarHostEl, layoutApi.ensureLayout(config, 'toolbar'), opts);
+    if (!document.getElementById('context-menu')) {
+      try {
+        await ensureContextMenuHydrated();
+      } catch (err) {
+        if (typeof console !== 'undefined' && console && typeof console.error === 'function') {
+          console.error('Failed to hydrate context menu for layout editor:', err);
+        }
+        return;
+      }
+      if (renderToken !== layoutEditorsRenderToken) return;
+      const currentContextHostEl = getLayoutContextHostEl();
+      if (!currentContextHostEl || currentContextHostEl !== layoutContextHostEl) return;
+      if (typeof currentContextHostEl.isConnected === 'boolean' && !currentContextHostEl.isConnected) return;
+      if (!document.getElementById('context-menu')) return;
+    }
     layoutApi.renderEditor('context', layoutContextHostEl, layoutApi.ensureLayout(config, 'context'), opts);
   }
 
@@ -14291,7 +14257,8 @@ OUTPUT FORMAT:
     if (t0 && t0.matches && t0.matches('details.settings-section') && layoutDetailsEl && t0.contains(layoutDetailsEl) && t0.open) {
       const searchEl = document.getElementById('cfg-settings-search');
       const toolbarHost = getLayoutToolbarHostEl();
-      if (searchEl && searchEl.value.trim() && toolbarHost && toolbarHost.children.length > 0) return;
+      const contextHost = getLayoutContextHostEl();
+      if (searchEl && searchEl.value.trim() && toolbarHost && toolbarHost.children.length > 0 && contextHost && contextHost.children.length > 0) return;
       renderLayoutEditors();
     }
   }, true);
@@ -16716,47 +16683,83 @@ OUTPUT FORMAT:
     return div;
   }
 
-  function createHeaderOverflowToolItem(srcBtn) {
+  function appendOverflowShortcutSpan(item, shortcut) {
+    if (!shortcut) return;
+    const scSpan = document.createElement('span');
+    scSpan.className = 'overflow-menu-shortcut';
+    scSpan.setAttribute('aria-hidden', 'true');
+    scSpan.textContent = shortcut;
+    item.appendChild(scSpan);
+  }
+
+  function createOverflowToolItem(srcBtn, opts) {
+    const o = opts || {};
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'menu-item overflow-menu-item';
-    const isToggle = srcBtn.hasAttribute('aria-pressed');
     const isPressed = srcBtn.getAttribute('aria-pressed') === 'true';
+    const isToggle = srcBtn.hasAttribute('aria-pressed') || (typeof o.isToggle === 'function' && o.isToggle(srcBtn));
+    const isActive = srcBtn.classList.contains('active') || isPressed;
     item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
     item.setAttribute('data-source-id', srcBtn.id);
-    if (srcBtn.classList.contains('active') || isPressed) {
-      item.classList.add('active');
-    }
+    if (isActive) item.classList.add('active');
     if (isToggle) {
-      item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
+      const checked = o.checkedFromActive ? isActive : isPressed;
+      item.setAttribute('aria-checked', checked ? 'true' : 'false');
     }
+    if (o.syncDisabled && srcBtn.disabled) item.disabled = true;
+
     const rawTitle = appendOverflowToolIconAndLabel(item, srcBtn);
-
-    const shortcut = (window.ChromeLayout && typeof window.ChromeLayout.extractShortcut === 'function')
-      ? window.ChromeLayout.extractShortcut(rawTitle)
-      : '';
-    if (shortcut) {
-      const scSpan = document.createElement('span');
-      scSpan.className = 'overflow-menu-shortcut';
-      scSpan.setAttribute('aria-hidden', 'true');
-      scSpan.textContent = shortcut;
-      item.appendChild(scSpan);
+    if (o.includeShortcut) {
+      const shortcut = (window.ChromeLayout && typeof window.ChromeLayout.extractShortcut === 'function')
+        ? window.ChromeLayout.extractShortcut(rawTitle)
+        : '';
+      appendOverflowShortcutSpan(item, shortcut);
     }
-
-    if (srcBtn.id === 'btn-help' && helpUpdateBadge && !helpUpdateBadge.classList.contains('hidden')) {
-      const dot = document.createElement('span');
-      dot.className = 'overflow-update-badge';
-      dot.setAttribute('aria-hidden', 'true');
-      if (helpUpdateBadge.title) dot.title = helpUpdateBadge.title;
-      item.appendChild(dot);
+    if (typeof o.decorate === 'function') {
+      o.decorate(item, srcBtn);
     }
 
     item.onclick = (e) => {
       e.stopPropagation();
-      closeHeaderOverflowMenu(false);
-      srcBtn.click();
+      if (typeof o.closeMenu === 'function') o.closeMenu(false);
+      if (o.guardDisabled) {
+        if (!srcBtn.disabled && typeof srcBtn.click === 'function') srcBtn.click();
+      } else {
+        srcBtn.click();
+      }
     };
     return item;
+  }
+
+  function openOverflowPopoverMenu(menuEl, openerEl, items) {
+    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
+      window.MenuA11y.openMenu(menuEl, {
+        doc: document,
+        opener: openerEl,
+        focus: true
+      });
+    } else {
+      menuEl.classList.remove('hidden');
+      openerEl.setAttribute('aria-expanded', 'true');
+      items[0].focus();
+    }
+  }
+
+  function createHeaderOverflowToolItem(srcBtn) {
+    return createOverflowToolItem(srcBtn, {
+      includeShortcut: true,
+      closeMenu: closeHeaderOverflowMenu,
+      decorate: (item, btn) => {
+        if (btn.id === 'btn-help' && helpUpdateBadge && !helpUpdateBadge.classList.contains('hidden')) {
+          const dot = document.createElement('span');
+          dot.className = 'overflow-update-badge';
+          dot.setAttribute('aria-hidden', 'true');
+          if (helpUpdateBadge.title) dot.title = helpUpdateBadge.title;
+          item.appendChild(dot);
+        }
+      }
+    });
   }
 
   function createHeaderOverflowUtilityItem({ actionId, iconSvg, label, shortcut, onClick }) {
@@ -16772,13 +16775,7 @@ OUTPUT FORMAT:
     labelSpan.className = 'menu-label overflow-menu-label';
     labelSpan.textContent = label;
     item.appendChild(labelSpan);
-    if (shortcut) {
-      const scSpan = document.createElement('span');
-      scSpan.className = 'overflow-menu-shortcut';
-      scSpan.setAttribute('aria-hidden', 'true');
-      scSpan.textContent = shortcut;
-      item.appendChild(scSpan);
-    }
+    appendOverflowShortcutSpan(item, shortcut);
     item.onclick = (e) => {
       e.stopPropagation();
       closeHeaderOverflowMenu(false);
@@ -16794,7 +16791,7 @@ OUTPUT FORMAT:
     if (section) {
       section.open = true;
     }
-    renderLayoutEditors();
+    await renderLayoutEditors();
     const target = section || layoutDetailsEl;
     if (target && typeof target.scrollIntoView === 'function') {
       const scrollNow = () => {
@@ -16939,17 +16936,7 @@ OUTPUT FORMAT:
     const items = populateHeaderOverflowMenu();
     if (!items.length) return;
     positionHeaderOverflowMenu();
-    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
-      window.MenuA11y.openMenu(headerOverflowMenu, {
-        doc: document,
-        opener: btnHeaderOverflow,
-        focus: true
-      });
-    } else {
-      headerOverflowMenu.classList.remove('hidden');
-      btnHeaderOverflow.setAttribute('aria-expanded', 'true');
-      items[0].focus();
-    }
+    openOverflowPopoverMenu(headerOverflowMenu, btnHeaderOverflow, items);
   }
 
   if (btnHeaderOverflow) {
@@ -17016,27 +17003,13 @@ OUTPUT FORMAT:
   }
 
   function createSecondaryOverflowToolItem(srcBtn) {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'menu-item overflow-menu-item';
-    const isToggle = srcBtn.hasAttribute('aria-pressed')
-      || srcBtn.id === 'btn-secondary-sync'
-      || srcBtn.id === 'btn-secondary-agent';
-    const isActive = srcBtn.classList.contains('active') || srcBtn.getAttribute('aria-pressed') === 'true';
-    item.setAttribute('role', isToggle ? 'menuitemcheckbox' : 'menuitem');
-    item.setAttribute('data-source-id', srcBtn.id);
-    if (isActive) item.classList.add('active');
-    if (isToggle) item.setAttribute('aria-checked', isActive ? 'true' : 'false');
-    if (srcBtn.disabled) item.disabled = true;
-
-    appendOverflowToolIconAndLabel(item, srcBtn);
-
-    item.onclick = (e) => {
-      e.stopPropagation();
-      closeSecondaryOverflowMenu(false);
-      if (!srcBtn.disabled && typeof srcBtn.click === 'function') srcBtn.click();
-    };
-    return item;
+    return createOverflowToolItem(srcBtn, {
+      isToggle: (btn) => btn.id === 'btn-secondary-sync' || btn.id === 'btn-secondary-agent',
+      checkedFromActive: true,
+      syncDisabled: true,
+      guardDisabled: true,
+      closeMenu: closeSecondaryOverflowMenu
+    });
   }
 
   function populateSecondaryOverflowMenu() {
@@ -17097,17 +17070,7 @@ OUTPUT FORMAT:
     const items = populateSecondaryOverflowMenu();
     if (!items.length) return;
     positionSecondaryOverflowMenu();
-    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
-      window.MenuA11y.openMenu(secondaryPaneOverflowMenu, {
-        doc: document,
-        opener: btnSecondaryOverflow,
-        focus: true
-      });
-    } else {
-      secondaryPaneOverflowMenu.classList.remove('hidden');
-      btnSecondaryOverflow.setAttribute('aria-expanded', 'true');
-      items[0].focus();
-    }
+    openOverflowPopoverMenu(secondaryPaneOverflowMenu, btnSecondaryOverflow, items);
   }
 
   function bindSecondaryOverflowAndResize() {

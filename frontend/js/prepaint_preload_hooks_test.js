@@ -5,21 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
+const { createSandbox } = require('../../tests/helpers/vm_harness.js');
 
 const earlyKeySrc = fs.readFileSync(path.join(__dirname, 'early_key_hook.js'), 'utf8');
 const bootLookSrc = fs.readFileSync(path.join(__dirname, 'boot_look.js'), 'utf8');
 const extCssSrc = fs.readFileSync(path.join(__dirname, 'ext_css.js'), 'utf8');
 const extCssInitSrc = fs.readFileSync(path.join(__dirname, 'ext_css_init.js'), 'utf8');
-
-function makeClassList(initial = []) {
-  const set = new Set(initial);
-  return {
-    add: (...cls) => cls.forEach((c) => set.add(c)),
-    remove: (...cls) => cls.forEach((c) => set.delete(c)),
-    contains: (c) => set.has(c),
-    toArray: () => [...set],
-  };
-}
 
 // 1. early_key_hook.js captures printable keys, Ctrl+N, Ctrl+Shift+R, and is idempotent
 {
@@ -34,8 +26,7 @@ function makeClassList(initial = []) {
       listeners.set(ev, list.filter((f) => f !== fn));
     },
   };
-  const ctx = vm.createContext({ window: win });
-  vm.runInContext(earlyKeySrc, ctx);
+  const ctx = createSandbox({ window: win }, earlyKeySrc);
   // Second run must be a no-op (idempotent)
   vm.runInContext(earlyKeySrc, ctx);
   assert.equal((listeners.get('keydown') || []).length, 1, 'early_key_hook must install only one keydown listener');
@@ -69,21 +60,20 @@ function makeClassList(initial = []) {
     observe() {}
     disconnect() { disconnected = true; }
   }
-  const docEl = { classList: makeClassList() };
-  const bodyEl = { classList: makeClassList(['dark-theme', 'theme-olive']) };
+  const docEl = { classList: createMockClassList() };
+  const bodyEl = { classList: createMockClassList(['dark-theme', 'theme-olive']) };
   const doc = {
     documentElement: null,
     body: null,
     addEventListener() {},
   };
   const win = {};
-  const ctx = vm.createContext({
+  createSandbox({
     window: win,
     document: doc,
     localStorage: { getItem: (k) => (k === 'syki_look' ? 'paper|vermilion|hc' : null) },
     MutationObserver: FakeMutationObserver,
-  });
-  vm.runInContext(bootLookSrc, ctx);
+  }, bootLookSrc);
   assert.equal(win.__sykiBootLookApplied, undefined, 'must wait until document.body exists');
   assert.ok(typeof observerCb === 'function', 'must register MutationObserver when body is null');
 
@@ -121,12 +111,11 @@ function makeClassList(initial = []) {
     addEventListener() {},
   };
   const win = { __sykiPreload: { ext: { hasUserCss: true, safeMode: false } } };
-  const ctx = vm.createContext({
+  createSandbox({
     window: win,
     document: doc,
     MutationObserver: FakeMutationObserver,
-  });
-  vm.runInContext(`${extCssSrc}\n${extCssInitSrc}`, ctx);
+  }, `${extCssSrc}\n${extCssInitSrc}`);
   assert.equal(appended.length, 0, 'must not append before document.head exists');
   assert.ok(typeof observerCb === 'function', 'must register MutationObserver when head is null');
 
