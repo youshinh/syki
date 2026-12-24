@@ -35,6 +35,10 @@ pub const SPEECH_SHA256_MISMATCH: &str = "SPEECH_SHA256_MISMATCH";
 pub const SPEECH_REMOVE_FAILED: &str = "SPEECH_REMOVE_FAILED";
 pub const SPEECH_PART_UNSUPPORTED: &str = "SPEECH_PART_UNSUPPORTED";
 pub const SPEECH_IO_FAILED: &str = "SPEECH_IO_FAILED";
+pub const SPEECH_TRANSCODER_MISSING: &str = "SPEECH_TRANSCODER_MISSING";
+pub const SPEECH_BUSY: &str = "SPEECH_BUSY";
+pub const SPEECH_CONFIG_INVALID: &str = "SPEECH_CONFIG_INVALID";
+pub const SPEECH_CACHE_NOT_FOUND: &str = "SPEECH_CACHE_NOT_FOUND";
 
 const REDACTED: &str = "[REDACTED]";
 
@@ -310,14 +314,39 @@ pub fn classify_speech_error(err: &str) -> &'static str {
     }
     if err.contains("Gemini接続エラー")
         || err.contains("Gemini応答読込エラー")
+        || lower.contains("gemini connection error")
+        || lower.contains("gemini response read error")
         || lower.contains("curl timed out")
         || lower.contains("curl wait failed")
         || lower.contains("curl spawn failed")
     {
         return SPEECH_CLOUD_TRANSPORT;
     }
-    if err.contains("Gemini APIエラー") || err.contains("Gemini応答解析エラー") {
+    if err.contains("Gemini APIエラー")
+        || err.contains("Gemini応答解析エラー")
+        || lower.contains("gemini api error")
+        || lower.contains("gemini response parse error")
+    {
         return SPEECH_CLOUD_API_ERROR;
+    }
+    if lower.contains("audio transcoder missing")
+        || lower.contains("transcoder missing")
+        || lower.contains("brew install ffmpeg")
+        || err.contains("ffmpeg が必要です")
+    {
+        return SPEECH_TRANSCODER_MISSING;
+    }
+    if lower.contains("invalid speech config") || lower.contains("speech_config_invalid") {
+        return SPEECH_CONFIG_INVALID;
+    }
+    if lower.contains("voice cache file not found")
+        || err.contains("キャッシュファイルが見つかりません")
+        || lower.contains("speech_cache_not_found")
+    {
+        return SPEECH_CACHE_NOT_FOUND;
+    }
+    if lower.contains("already in progress") || lower.contains("speech_busy") {
+        return SPEECH_BUSY;
     }
     if err.contains("展開に失敗しました") {
         SPEECH_EXTRACT_FAILED
@@ -335,6 +364,8 @@ pub fn classify_speech_error(err: &str) -> &'static str {
     } else if err.contains("ダウンロード失敗")
         || err.contains("受信エラー")
         || lower.starts_with("download failed")
+        || lower.starts_with("download wait failed")
+        || lower.contains("download url must use https")
         || lower.starts_with("read failed:")
         || lower.contains("winhttp read timed out")
         || lower.contains("http response read timed out")
@@ -343,7 +374,9 @@ pub fn classify_speech_error(err: &str) -> &'static str {
         SPEECH_DOWNLOAD_FAILED
     } else if lower.contains("zip") {
         SPEECH_EXTRACT_FAILED
-    } else if err.contains("この項目はインストールできません") {
+    } else if err.contains("この項目はインストールできません")
+        || lower.contains("speech component is not supported")
+    {
         SPEECH_PART_UNSUPPORTED
     } else if lower.contains("remove") || lower.contains("permission denied") {
         SPEECH_REMOVE_FAILED
@@ -647,6 +680,50 @@ mod tests {
         assert_eq!(
             classify_speech_error("local speech spawn failed: not found"),
             SPEECH_PROCESS_SPAWN_FAILED
+        );
+        assert_eq!(
+            classify_speech_error(
+                "audio transcoder missing (ffmpeg required for non-WAV input): unsupported format"
+            ),
+            SPEECH_TRANSCODER_MISSING
+        );
+        assert_eq!(
+            classify_speech_error(
+                "local speech failed (WebM/M4A→WAV変換に ffmpeg が必要です。`brew install ffmpeg` を実行してください): exit 1"
+            ),
+            SPEECH_TRANSCODER_MISSING
+        );
+        assert_eq!(
+            classify_speech_error("speech model installation already in progress"),
+            SPEECH_BUSY
+        );
+        assert_eq!(
+            classify_speech_error("invalid speech config: baseUrl host is invalid"),
+            SPEECH_CONFIG_INVALID
+        );
+        assert_eq!(
+            classify_speech_error("voice cache file not found"),
+            SPEECH_CACHE_NOT_FOUND
+        );
+        assert_eq!(
+            classify_speech_error("キャッシュファイルが見つかりません"),
+            SPEECH_CACHE_NOT_FOUND
+        );
+        assert_eq!(
+            classify_speech_error("Gemini API key is not set"),
+            SPEECH_CLOUD_AUTH
+        );
+        assert_eq!(
+            classify_speech_error("Gemini connection error: connection reset"),
+            SPEECH_CLOUD_TRANSPORT
+        );
+        assert_eq!(
+            classify_speech_error("Gemini API error (500): internal error"),
+            SPEECH_CLOUD_API_ERROR
+        );
+        assert_eq!(
+            classify_speech_error("Gemini response parse error: invalid json"),
+            SPEECH_CLOUD_API_ERROR
         );
         assert_eq!(classify_cloud_http_status(401), SPEECH_CLOUD_AUTH);
         assert_eq!(classify_cloud_http_status(403), SPEECH_CLOUD_AUTH);

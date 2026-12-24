@@ -3840,6 +3840,16 @@ console.log('a11y_test: all assertions passed');
 
       const progressSpecs = [
         {
+          id: 'lite-local-progress',
+          i18nKey: 'aiChoiceLiteProgressLabel',
+          describedBy: 'lite-local-status',
+        },
+        {
+          id: 'pii-filter-progress',
+          i18nKey: 'piiFilterProgressLabel',
+          describedBy: 'pii-filter-status',
+        },
+        {
           id: 'ghost-local-progress',
           i18nKey: 'ghostLocalProgressLabel',
           describedBy: 'ghost-local-status',
@@ -3848,6 +3858,11 @@ console.log('a11y_test: all assertions passed');
           id: 'decision-local-progress',
           i18nKey: 'decisionLocalProgressLabel',
           describedBy: 'decision-local-status',
+        },
+        {
+          id: 'diagram-local-progress',
+          i18nKey: 'sykiDiagramInstallProgressLabel',
+          describedBy: 'diagram-local-status',
         },
         {
           id: 'speech-model-progress-rt',
@@ -5219,8 +5234,8 @@ console.log('a11y_test: all assertions passed');
         /(?:^|\n)\.modal-header\s*>\s*\.modal-close\s*\{[^}]*margin-right:\s*calc\(-1\s*\*\s*var\(--modal-close-inset\)\)\s*;/,
         '.modal-header > .modal-close must apply negative --modal-close-inset to margin-right (Safari 15.6 compat)'
       );
-      const aboutHeaderMatch = styleCss.match(/(?:^|\n)#about-modal\s+\.modal-header\s*\{([^}]*)\}/);
-      assert.ok(aboutHeaderMatch, '#about-modal .modal-header rule must exist in style.css');
+      const aboutHeaderMatch = modalsCss.match(/(?:^|\n)#about-modal\s+\.modal-header\s*\{([^}]*)\}/);
+      assert.ok(aboutHeaderMatch, '#about-modal .modal-header rule must exist in modals.css');
       assert.ok(
         !/--modal-close-inset/.test(aboutHeaderMatch[1]) && !/\bpadding\s*:/.test(aboutHeaderMatch[1]),
         '#about-modal .modal-header must omit redundant padding and --modal-close-inset deduction'

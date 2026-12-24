@@ -1,7 +1,7 @@
 use super::state::*;
 use super::*;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -40,6 +40,73 @@ fn temp_env(label: &str) -> (PathBuf, CoreState) {
     };
     let state = CoreState::new(env, None);
     (root, state)
+}
+
+fn attach_event_collector(state: &CoreState) -> Arc<Mutex<Vec<RpcEvent>>> {
+    let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_tx = Arc::clone(&events);
+    state.set_event_sender(Arc::new(move |ev| {
+        events_tx.lock().unwrap().push(ev);
+    }));
+    events
+}
+
+fn configure_semantic_scrap_dir(
+    root: &Path,
+    state: &CoreState,
+    file_name: &str,
+    content: &str,
+) -> PathBuf {
+    let scrap_dir = root.join("scraps");
+    std::fs::create_dir_all(&scrap_dir).unwrap();
+    std::fs::write(scrap_dir.join(file_name), content).unwrap();
+    state.dispatch(&req(
+        "saveConfig",
+        json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+    ));
+    scrap_dir
+}
+
+fn assert_disk_sig_cache_hit(state: &CoreState, path_str: &str, expected_sig: &str, msg: &str) {
+    let check = state.dispatch(&req("checkFilesDiskSig", json!([[path_str]])));
+    assert!(check.ok);
+    assert_eq!(check.result.unwrap()[0]["sig"], json!(expected_sig));
+    assert_eq!(
+        state
+            .workspace
+            .disk_sig_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "{msg}"
+    );
+}
+
+fn assert_all_caches_evicted(
+    state: &CoreState,
+    scrap_dir: &Path,
+    idx_dir: &Path,
+    expect_watcher_alive: bool,
+    watcher_msg: &str,
+) {
+    assert!(!syki_core::search::is_dir_cached_in_search_cache(scrap_dir));
+    assert_eq!(
+        syki_core::semindex::semantic_freshness_scan_count(scrap_dir, idx_dir),
+        0
+    );
+    assert!(state
+        .search_semantic
+        .semantic_index
+        .lock()
+        .unwrap()
+        .is_none());
+    assert_eq!(state.workspace.disk_sig_cache.lock().unwrap().len(), 0);
+    assert!(state.print_preview_store().get_pdf().is_none());
+    assert_eq!(crate::assets::asset_cache_len(), 0);
+    assert_eq!(
+        state.workspace.watcher.lock().unwrap().is_some(),
+        expect_watcher_alive,
+        "{watcher_msg}"
+    );
 }
 
 fn req(method: &str, params: Value) -> RpcRequest {
@@ -2616,6 +2683,26 @@ fn classify_rpc_lane_routes_blocking_and_fast_methods() {
         );
     }
 
+    let disk_probe_search_methods = [
+        "ptyAvailablePresets",
+        "ptyDetectGate",
+        "ptySuggestDirs",
+        "getPiiModelStatus",
+        "getGhostStatus",
+        "getLiteStatus",
+        "getDecisionStatus",
+        "getSpeechStatus",
+        "validateWhisperModelFile",
+        "listVoiceCaches",
+    ];
+    for method in disk_probe_search_methods {
+        assert_eq!(
+            classify_rpc_lane(method),
+            RpcLane::Search,
+            "expected disk/PATH probe method {method} to classify as RpcLane::Search"
+        );
+    }
+
     let disk_write_io_methods = [
         "saveConfig",
         "saveNerveState",
@@ -2781,6 +2868,29 @@ fn fast_rpc_allowlist_is_distinct_and_excludes_all_blocking_methods() {
             classify_rpc_lane(method),
             RpcLane::Search,
             "expected search-lane method {method} to classify as RpcLane::Search"
+        );
+    }
+
+    let disk_probe_search_methods = [
+        "ptyAvailablePresets",
+        "ptyDetectGate",
+        "ptySuggestDirs",
+        "getPiiModelStatus",
+        "getGhostStatus",
+        "getLiteStatus",
+        "getDecisionStatus",
+        "getSpeechStatus",
+        "validateWhisperModelFile",
+        "listVoiceCaches",
+    ];
+    for method in disk_probe_search_methods {
+        assert!(
+            search_seen.contains(method),
+            "disk/PATH probe method {method} must appear in Search lane routes"
+        );
+        assert!(
+            !seen.contains(method),
+            "disk/PATH probe method {method} must not appear in Fast lane routes"
         );
     }
 
@@ -3708,16 +3818,11 @@ fn save_file_checked_reuses_and_refreshes_disk_sig_cache() {
     );
 
     // 2. Follow-up checkFilesDiskSig hits the cache populated by saveFileChecked.
-    let check1 = state.dispatch(&req("checkFilesDiskSig", json!([[&path_str]])));
-    assert!(check1.ok);
-    assert_eq!(check1.result.unwrap()[0]["sig"], json!(&sig1));
-    assert_eq!(
-        state
-            .workspace
-            .disk_sig_reads
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "checkFilesDiskSig after saveFileChecked must hit disk_sig_cache"
+    assert_disk_sig_cache_hit(
+        &state,
+        &path_str,
+        &sig1,
+        "checkFilesDiskSig after saveFileChecked must hit disk_sig_cache",
     );
 
     // 3. Repeated checked saves (both sync and async) incur 0 disk_sig_reads.
@@ -3860,16 +3965,11 @@ fn save_file_checked_handles_shift_jis_lossless_and_lossy_writes() {
     let sig1 = res1.result.unwrap()["sig"].as_str().unwrap().to_string();
     assert_eq!(sig1, cyrb53_utf16_sig(sjis_ok));
 
-    let check1 = state.dispatch(&req("checkFilesDiskSig", json!([[&path_str]])));
-    assert!(check1.ok);
-    assert_eq!(check1.result.unwrap()[0]["sig"], json!(&sig1));
-    assert_eq!(
-        state
-            .workspace
-            .disk_sig_reads
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "lossless Shift_JIS write must populate disk_sig_cache"
+    assert_disk_sig_cache_hit(
+        &state,
+        &path_str,
+        &sig1,
+        "lossless Shift_JIS write must populate disk_sig_cache",
     );
 
     let sjis_ok2 = "日本語のメモ更新\r\n3行目";
@@ -4359,25 +4459,12 @@ fn trim_memory_and_detach_callback_evict_all_caches_and_reload_cleanly() {
     //    while keeping ActiveFileWatcher running for the open editor.
     let trim = state.dispatch(&req("trimMemory", json!([])));
     assert!(trim.ok);
-    assert!(!syki_core::search::is_dir_cached_in_search_cache(
-        &scrap_dir
-    ));
-    assert_eq!(
-        syki_core::semindex::semantic_freshness_scan_count(&scrap_dir, &idx_dir),
-        0
-    );
-    assert!(state
-        .search_semantic
-        .semantic_index
-        .lock()
-        .unwrap()
-        .is_none());
-    assert_eq!(state.workspace.disk_sig_cache.lock().unwrap().len(), 0);
-    assert!(state.print_preview_store().get_pdf().is_none());
-    assert_eq!(crate::assets::asset_cache_len(), 0);
-    assert!(
-        state.workspace.watcher.lock().unwrap().is_some(),
-        "attached trimMemory must keep ActiveFileWatcher alive"
+    assert_all_caches_evicted(
+        &state,
+        &scrap_dir,
+        &idx_dir,
+        true,
+        "attached trimMemory must keep ActiveFileWatcher alive",
     );
 
     // 2. Re-populate all caches, search workers, and watcher, then verify
@@ -4402,26 +4489,13 @@ fn trim_memory_and_detach_callback_evict_all_caches_and_reload_cleanly() {
 
     state.evict_on_detach();
 
-    assert!(!syki_core::search::is_dir_cached_in_search_cache(
-        &scrap_dir
-    ));
     assert!(!syki_core::search::has_active_search_worker_pool());
-    assert_eq!(
-        syki_core::semindex::semantic_freshness_scan_count(&scrap_dir, &idx_dir),
-        0
-    );
-    assert!(state
-        .search_semantic
-        .semantic_index
-        .lock()
-        .unwrap()
-        .is_none());
-    assert_eq!(state.workspace.disk_sig_cache.lock().unwrap().len(), 0);
-    assert!(state.print_preview_store().get_pdf().is_none());
-    assert_eq!(crate::assets::asset_cache_len(), 0);
-    assert!(
-        state.workspace.watcher.lock().unwrap().is_none(),
-        "evict_on_detach must drop ActiveFileWatcher"
+    assert_all_caches_evicted(
+        &state,
+        &scrap_dir,
+        &idx_dir,
+        false,
+        "evict_on_detach must drop ActiveFileWatcher",
     );
 
     // 3. Reattach / post-eviction queries and watchActiveFile transparently reload.
@@ -4677,23 +4751,14 @@ fn read_note_handlers_warm_disk_sig_cache() {
 #[test]
 fn semantic_search_reports_pending_and_emits_idle_progress_and_complete() {
     let (root, state) = temp_env("sem-idle-events");
-    let scrap_dir = root.join("scraps");
-    std::fs::create_dir_all(&scrap_dir).unwrap();
-    std::fs::write(
-        scrap_dir.join("2026-12-10.md"),
+    let scrap_dir = configure_semantic_scrap_dir(
+        &root,
+        &state,
+        "2026-12-10.md",
         "## [09:00]\nDistributed consensus and semantic indexing\n",
-    )
-    .unwrap();
-    state.dispatch(&req(
-        "saveConfig",
-        json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
-    ));
-
-    let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let events_tx = Arc::clone(&events);
-    state.set_event_sender(Arc::new(move |ev| {
-        events_tx.lock().unwrap().push(ev);
-    }));
+    );
+    let _ = &scrap_dir;
+    let events = attach_event_collector(&state);
 
     let cold = state.dispatch(&req(
         "searchScrapsSemantic",
@@ -4830,23 +4895,13 @@ fn semantic_cancel_registry_isolates_tokens_and_unregisters_on_drop_and_panic() 
 #[test]
 fn search_scraps_semantic_does_not_uncancel_active_background_refresh() {
     let (root, state) = temp_env("sem-bg-no-uncancel");
-    let scrap_dir = root.join("scraps");
-    std::fs::create_dir_all(&scrap_dir).unwrap();
-    std::fs::write(
-        scrap_dir.join("2026-12-14.md"),
+    let _scrap_dir = configure_semantic_scrap_dir(
+        &root,
+        &state,
+        "2026-12-14.md",
         "## [10:00]\nPer-job semantic cancellation token isolation\n",
-    )
-    .unwrap();
-    state.dispatch(&req(
-        "saveConfig",
-        json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
-    ));
-
-    let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let events_tx = Arc::clone(&events);
-    state.set_event_sender(Arc::new(move |ev| {
-        events_tx.lock().unwrap().push(ev);
-    }));
+    );
+    let events = attach_event_collector(&state);
 
     // Simulate an active background refresh job that gets cancelled.
     let active_bg_guard = state.search_semantic.semantic_cancel.register();
@@ -4885,23 +4940,13 @@ fn search_scraps_semantic_does_not_uncancel_active_background_refresh() {
 #[test]
 fn search_scraps_semantic_after_cancel_schedules_fresh_refresh_while_update_unwinds() {
     let (root, state) = temp_env("sem-post-cancel-refresh");
-    let scrap_dir = root.join("scraps");
-    std::fs::create_dir_all(&scrap_dir).unwrap();
-    std::fs::write(
-        scrap_dir.join("2026-12-15.md"),
+    let _scrap_dir = configure_semantic_scrap_dir(
+        &root,
+        &state,
+        "2026-12-15.md",
         "## [11:00]\nPost-cancel refresh scheduling with fresh tokens\n",
-    )
-    .unwrap();
-    state.dispatch(&req(
-        "saveConfig",
-        json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
-    ));
-
-    let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let events_tx = Arc::clone(&events);
-    state.set_event_sender(Arc::new(move |ev| {
-        events_tx.lock().unwrap().push(ev);
-    }));
+    );
+    let events = attach_event_collector(&state);
 
     // Simulate an explicit semanticUpdate that was cancelled and is still unwinding.
     let unwinding_update = state.search_semantic.semantic_cancel.register();
@@ -5242,11 +5287,7 @@ fn concurrent_desktop_save_and_cli_set_preserve_both_and_sync_host_state() {
         },
         None,
     ));
-    let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let events_tx = Arc::clone(&events);
-    state.set_event_sender(Arc::new(move |ev| {
-        events_tx.lock().unwrap().push(ev);
-    }));
+    let events = attach_event_collector(&state);
 
     let s1 = Arc::clone(&state);
     let s2 = Arc::clone(&state);

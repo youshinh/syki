@@ -1,16 +1,19 @@
 //! macOS local STT (`speech.cpp` Metal / `Haas-ja` GGUF) + Gemini cloud fallback + Voice Cache.
 //!
 //! Kept self-contained inside `syki-mac` with zero extra crate dependencies:
-//! uses macOS system utilities (`/usr/bin/curl`, `/usr/bin/shasum`) and optional
-//! `ffmpeg` (e.g. `/opt/homebrew/bin/ffmpeg`) for WebM/OGG/M4A -> 16kHz WAV conversion.
+//! uses macOS system utilities (`/usr/bin/curl`, `/usr/bin/shasum`, `/usr/bin/afconvert`)
+//! and optional `ffmpeg` (e.g. `/opt/homebrew/bin/ffmpeg`) for WebM/OGG -> 16kHz WAV fallback.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const AFCONVERT_BIN: &str = "/usr/bin/afconvert";
+const MAX_AFCONVERT_DIR_ATTEMPTS: usize = 32;
+static AFCONVERT_WORK_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::{json, Value};
 use syki_core::api_host::{is_loopback_api_host, normalize_api_host};
@@ -45,7 +48,10 @@ use syki_core::speech::voice_cache::{
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
     save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
 };
-use syki_core::voice_error::redact_url_secrets;
+use syki_core::voice_error::{
+    redact_url_secrets, SPEECH_BUSY, SPEECH_DOWNLOAD_FAILED, SPEECH_IO_FAILED,
+    SPEECH_PART_UNSUPPORTED, SPEECH_SHA256_MISMATCH,
+};
 
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
@@ -90,8 +96,8 @@ fn catalog_runtime_speech() -> CatalogPart {
         id: "speech-runtime-macos-arm64",
         kind: "runtime",
         role: "runtime",
-        title: "speech.cpp 実行ファイル (macOS arm64 Metal)",
-        note: "Apple Silicon Metal 対応の軽量ローカル音声認識エンジン（Haas-ja v1.5 対応）",
+        title: "speech.cpp runtime (macOS arm64 Metal)",
+        note: "Lightweight local speech recognition engine for Apple Silicon Metal (Haas-ja v1.5)",
         // Installed via the upstream speech.cpp macOS installer or placed in PATH / speech dir.
         url: String::new(),
         sha256: String::new(),
@@ -145,6 +151,15 @@ fn find_speech_binary(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn find_afconvert_binary() -> Option<PathBuf> {
+    let pb = PathBuf::from(AFCONVERT_BIN);
+    if pb.is_file() {
+        Some(pb)
+    } else {
+        None
+    }
+}
+
 fn find_ffmpeg_binary() -> Option<PathBuf> {
     for p in [
         "/opt/homebrew/bin/ffmpeg",
@@ -175,7 +190,7 @@ fn selected_model_id(cfg: &Value) -> String {
 fn validate_sha256_hex(raw: &str) -> Result<String, String> {
     shared_validate_sha256_hex(raw)
         .map(str::to_ascii_lowercase)
-        .map_err(|_| "SHA-256 ダイジェスト (64文字の16進数) が不正です".to_string())
+        .map_err(|_| "invalid SHA-256 digest (expected 64 hex characters)".to_string())
 }
 
 fn resolve_model_part(cfg: &Value) -> Option<CatalogPart> {
@@ -222,14 +237,12 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
     } else if !model_installed {
         (
             "model_missing",
-            "ローカル音声認識モデル (Haas-ja) が未ダウンロードです。下のボタンからダウンロードしてください。"
-                .to_string(),
+            "Local speech model (Haas-ja) is not installed.".to_string(),
         )
     } else {
         (
             "runtime_missing",
-            "speech.cpp 実行ファイル (`speech`) が未インストールです。macOS 用インストーラを実行するか、PATH / speech フォルダに `speech` を配置してください。"
-                .to_string(),
+            "speech.cpp runtime (speech) is not installed.".to_string(),
         )
     };
 
@@ -292,9 +305,9 @@ fn compute_sha256_via_shasum(path: &Path) -> Result<String, String> {
         .args(["-a", "256"])
         .arg(path)
         .output()
-        .map_err(|e| format!("shasum 実行失敗: {e}"))?;
+        .map_err(|e| format!("shasum spawn failed: {e}"))?;
     if !out.status.success() {
-        return Err("SHA-256 計算に失敗しました".to_string());
+        return Err("SHA-256 calculation failed".to_string());
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let hex = text.split_whitespace().next().unwrap_or("");
@@ -320,8 +333,8 @@ pub fn install_speech_part_async(
                 "state": "error",
                 "done": 0,
                 "total": 0,
-                "message": "音声モデルのインストールが既に進行中です",
-                "code": "SPEECH_BUSY",
+                "message": "speech model installation already in progress",
+                "code": SPEECH_BUSY,
             }),
         );
         return;
@@ -356,8 +369,8 @@ pub fn install_speech_part_async(
                 "error",
                 0,
                 0,
-                "この項目はインストールできません",
-                "SPEECH_PART_UNSUPPORTED",
+                "speech component is not supported",
+                SPEECH_PART_UNSUPPORTED,
             );
             return;
         };
@@ -366,8 +379,8 @@ pub fn install_speech_part_async(
                 "error",
                 0,
                 0,
-                "speech.cpp 実行ファイル (`speech`) はターミナルで公式インストーラを実行するか、PATH / speech フォルダに配置してください。",
-                "SPEECH_PART_UNSUPPORTED",
+                "speech.cpp runtime (speech) must be installed manually or placed in PATH / speech directory",
+                SPEECH_PART_UNSUPPORTED,
             );
             return;
         }
@@ -376,21 +389,21 @@ pub fn install_speech_part_async(
                 "error",
                 0,
                 0,
-                "ダウンロード URL は https:// のみ対応しています",
-                "SPEECH_DOWNLOAD_FAILED",
+                "download URL must use https://",
+                SPEECH_DOWNLOAD_FAILED,
             );
             return;
         }
         let dir = speech_dir(&data_dir);
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            send("error", 0, 0, &e.to_string(), "SPEECH_IO_FAILED");
+            send("error", 0, 0, &e.to_string(), SPEECH_IO_FAILED);
             return;
         }
 
         let expected_sha = match validate_sha256_hex(&part.sha256) {
             Ok(h) => h,
             Err(e) => {
-                send("error", 0, part.size, &e, "SPEECH_SHA256_MISMATCH");
+                send("error", 0, part.size, &e, SPEECH_SHA256_MISMATCH);
                 return;
             }
         };
@@ -416,8 +429,8 @@ pub fn install_speech_part_async(
                     "error",
                     0,
                     part.size,
-                    &format!("curl 起動失敗: {e}"),
-                    "SPEECH_DOWNLOAD_FAILED",
+                    &format!("curl spawn failed: {e}"),
+                    SPEECH_DOWNLOAD_FAILED,
                 );
                 return;
             }
@@ -445,8 +458,8 @@ pub fn install_speech_part_async(
                         "error",
                         0,
                         part.size,
-                        &format!("ダウンロード監視エラー: {e}"),
-                        "SPEECH_DOWNLOAD_FAILED",
+                        &format!("download wait failed: {e}"),
+                        SPEECH_DOWNLOAD_FAILED,
                     );
                     return;
                 }
@@ -463,8 +476,8 @@ pub fn install_speech_part_async(
                 "error",
                 0,
                 part.size,
-                &format!("ダウンロード失敗: {}", redact_url_secrets(err_txt.trim())),
-                "SPEECH_DOWNLOAD_FAILED",
+                &format!("download failed: {}", redact_url_secrets(err_txt.trim())),
+                SPEECH_DOWNLOAD_FAILED,
             );
             return;
         }
@@ -478,7 +491,7 @@ pub fn install_speech_part_async(
                     actual_size,
                     actual_size,
                     &e,
-                    "SPEECH_SHA256_MISMATCH",
+                    SPEECH_SHA256_MISMATCH,
                 );
                 return;
             }
@@ -489,11 +502,11 @@ pub fn install_speech_part_async(
                 actual_size,
                 actual_size,
                 &format!(
-                    "SHA-256 検証に失敗しました (expected={}, actual={})",
+                    "SHA-256 verification failed (expected={}, actual={})",
                     &expected_sha[..12],
                     &actual_sha[..12]
                 ),
-                "SPEECH_SHA256_MISMATCH",
+                SPEECH_SHA256_MISMATCH,
             );
             return;
         }
@@ -505,7 +518,7 @@ pub fn install_speech_part_async(
                 actual_size,
                 actual_size,
                 &e.to_string(),
-                "SPEECH_IO_FAILED",
+                SPEECH_IO_FAILED,
             );
             return;
         }
@@ -676,12 +689,180 @@ fn run_command_with_timeout(
     run_command_with_timeout_and_stdin(cmd, None, timeout, label)
 }
 
+fn is_riff_wav_file(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|mut f| {
+            use std::io::Read;
+            let mut hdr = [0u8; 12];
+            f.read_exact(&mut hdr).ok()?;
+            Some(&hdr[0..4] == b"RIFF" && &hdr[8..12] == b"WAVE")
+        })
+        .unwrap_or(false)
+}
+
+fn is_apple_native_audio_container(path: &Path) -> bool {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "mp4" | "m4a" | "aac" | "mp3" | "aiff" | "aif" | "caf"
+        ) {
+            return true;
+        }
+    }
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|mut f| {
+            use std::io::Read;
+            let mut hdr = [0u8; 12];
+            let n = f.read(&mut hdr).ok()?;
+            if n >= 8 && &hdr[4..8] == b"ftyp" {
+                return Some(true);
+            }
+            if n >= 12
+                && &hdr[0..4] == b"FORM"
+                && (&hdr[8..12] == b"AIFF" || &hdr[8..12] == b"AIFC")
+            {
+                return Some(true);
+            }
+            if n >= 4 && &hdr[0..4] == b"caff" {
+                return Some(true);
+            }
+            Some(false)
+        })
+        .unwrap_or(false)
+}
+
+fn create_isolated_afconvert_work_dir() -> Result<PathBuf, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..MAX_AFCONVERT_DIR_ATTEMPTS {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = AFCONVERT_WORK_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("syki-afconvert-{pid}-{nanos}-{seq}"));
+
+        let create_res = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(&dir)
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir(&dir)
+            }
+        };
+
+        match create_res {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(err) =
+                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return Err(err.to_string());
+                    }
+                    match std::fs::symlink_metadata(&dir) {
+                        Ok(meta)
+                            if !meta.file_type().is_symlink()
+                                && meta.is_dir()
+                                && (meta.permissions().mode() & 0o077) == 0 => {}
+                        _ => {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            return Err(
+                                "failed to verify private afconvert temp directory".to_string()
+                            );
+                        }
+                    }
+                }
+                return Ok(dir);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("failed to create isolated afconvert temporary directory".to_string())
+}
+
+fn transcode_to_wav_via_afconvert(
+    audio_path: &Path,
+    afconvert_path: &Path,
+    timeout: Duration,
+) -> Option<(PathBuf, TempFileGuard)> {
+    let work_dir = create_isolated_afconvert_work_dir().ok()?;
+    let tmp_wav = work_dir.join("input16k.wav");
+    let tmp_guard = TempFileGuard::with_cleanup_dir(tmp_wav.clone(), work_dir);
+    let mut cmd = Command::new(afconvert_path);
+    cmd.args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
+        .arg(audio_path)
+        .arg(&tmp_wav);
+    let ok = run_command_with_timeout(&mut cmd, timeout, "afconvert")
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    let output_valid = ok
+        && std::fs::symlink_metadata(&tmp_wav)
+            .map(|m| !m.file_type().is_symlink() && m.is_file())
+            .unwrap_or(false)
+        && is_riff_wav_file(&tmp_wav);
+    if output_valid {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::set_permissions(&tmp_wav, std::fs::Permissions::from_mode(0o600)).is_err() {
+                drop(tmp_guard);
+                return None;
+            }
+        }
+        Some((tmp_wav, tmp_guard))
+    } else {
+        drop(tmp_guard);
+        None
+    }
+}
+
+fn ensure_wav_input_if_needed_with_bins(
+    audio_path: &Path,
+    afconvert_bin: Option<&Path>,
+    ffmpeg_bin: Option<&Path>,
+    timeout: Duration,
+) -> (PathBuf, Option<TempFileGuard>, bool) {
+    if is_riff_wav_file(audio_path) {
+        return (audio_path.to_path_buf(), None, true);
+    }
+    if let Some(afconvert_path) = afconvert_bin {
+        if ffmpeg_bin.is_none() || is_apple_native_audio_container(audio_path) {
+            if let Some((tmp_wav, tmp_guard)) =
+                transcode_to_wav_via_afconvert(audio_path, afconvert_path, timeout)
+            {
+                return (tmp_wav, Some(tmp_guard), true);
+            }
+        }
+    }
+    if ffmpeg_bin.is_some() {
+        return shared_ensure_wav_input_if_needed(audio_path, ffmpeg_bin, timeout);
+    }
+    (audio_path.to_path_buf(), None, false)
+}
+
 fn ensure_wav_input_if_needed(
     audio_path: &Path,
     timeout: Duration,
 ) -> (PathBuf, Option<TempFileGuard>, bool) {
+    let afconvert = find_afconvert_binary();
     let ffmpeg = find_ffmpeg_binary();
-    shared_ensure_wav_input_if_needed(audio_path, ffmpeg.as_deref(), timeout)
+    ensure_wav_input_if_needed_with_bins(
+        audio_path,
+        afconvert.as_deref(),
+        ffmpeg.as_deref(),
+        timeout,
+    )
 }
 
 pub fn transcribe_local_with_config(
@@ -741,7 +922,7 @@ pub fn transcribe_local_with_config(
         let stderr = String::from_utf8_lossy(&out.stderr);
         if !wav_ready {
             return Err(format!(
-                "local speech failed (WebM/M4A→WAV変換に ffmpeg が必要です。`brew install ffmpeg` を実行してください): {}",
+                "audio transcoder missing (ffmpeg required for non-WAV input): {}",
                 stderr.trim()
             ));
         }
@@ -783,7 +964,9 @@ struct ValidatedCloudBase {
 
 fn validate_cloud_base_url(raw: &str) -> Result<ValidatedCloudBase, String> {
     if raw.chars().any(char::is_control) {
-        return Err("baseUrl に制御文字を含めることはできません".to_string());
+        return Err(
+            "invalid speech config: baseUrl must not contain control characters".to_string(),
+        );
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -793,15 +976,20 @@ fn validate_cloud_base_url(raw: &str) -> Result<ValidatedCloudBase, String> {
         });
     }
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("baseUrl に空白または制御文字を含めることはできません".to_string());
+        return Err(
+            "invalid speech config: baseUrl must not contain whitespace or control characters"
+                .to_string(),
+        );
     }
     if trimmed.contains(['?', '#']) {
-        return Err("baseUrl にクエリやフラグメントを含めることはできません".to_string());
+        return Err(
+            "invalid speech config: baseUrl must not contain query or fragment".to_string(),
+        );
     }
     let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
     let Some(scheme_idx) = trimmed.find("://").filter(|&i| i < first_delim) else {
         return Err(
-            "baseUrl は https:// またはループバック http:// で指定してください".to_string(),
+            "invalid speech config: baseUrl must use https:// or loopback http://".to_string(),
         );
     };
     let scheme = trimmed[..scheme_idx].to_ascii_lowercase();
@@ -809,17 +997,20 @@ fn validate_cloud_base_url(raw: &str) -> Result<ValidatedCloudBase, String> {
     let authority_end = after_scheme.find('/').unwrap_or(after_scheme.len());
     let authority = &after_scheme[..authority_end];
     if authority.contains('@') || authority.contains('\\') {
-        return Err("baseUrl にユーザー情報や不正な文字を含めることはできません".to_string());
+        return Err(
+            "invalid speech config: baseUrl must not contain userinfo or invalid characters"
+                .to_string(),
+        );
     }
     let Some(normalized_host) = normalize_api_host(trimmed) else {
-        return Err("baseUrl のホスト形式が不正です".to_string());
+        return Err("invalid speech config: baseUrl host is invalid".to_string());
     };
     let is_http_loopback = match scheme.as_str() {
         "https" => false,
         "http" => {
             if !is_loopback_api_host(&normalized_host) {
                 return Err(
-                    "http:// はループバック (127.0.0.1 / localhost / [::1]) のみ許可されています"
+                    "invalid speech config: http:// is only allowed for loopback hosts (127.0.0.1 / localhost / [::1])"
                         .to_string(),
                 );
             }
@@ -827,7 +1018,8 @@ fn validate_cloud_base_url(raw: &str) -> Result<ValidatedCloudBase, String> {
         }
         _ => {
             return Err(
-                "baseUrl は https:// またはループバック http:// のみ対応しています".to_string(),
+                "invalid speech config: baseUrl only supports https:// or loopback http://"
+                    .to_string(),
             );
         }
     };
@@ -852,7 +1044,7 @@ fn validate_cloud_model(raw_model: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
-        return Err("無効なモデル名が指定されました".to_string());
+        return Err("invalid speech config: invalid model name".to_string());
     }
     Ok(stripped.to_string())
 }
@@ -889,7 +1081,9 @@ fn format_curl_config_header(name: &str, value: &str) -> Result<String, String> 
         || name.chars().any(|c| c.is_control() || c == ':')
         || value.chars().any(char::is_control)
     {
-        return Err("HTTP ヘッダーに不正な制御文字が含まれています".to_string());
+        return Err(
+            "invalid speech config: HTTP header contains invalid control characters".to_string(),
+        );
     }
     let escape = |s: &str| {
         let mut out = String::with_capacity(s.len());
@@ -1066,7 +1260,7 @@ fn transcribe_cloud_via_curl(
         api_key = read_fallback_gemini_key(data_dir, base);
     }
     if api_key.is_empty() && is_google_gemini_host(base) {
-        return Err("Gemini APIキーが設定されていません".to_string());
+        return Err("Gemini API key is not set".to_string());
     }
 
     let api_style = cfg
@@ -1105,19 +1299,19 @@ fn transcribe_cloud_via_curl(
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
-            "Gemini接続エラー: {}",
+            "Gemini connection error: {}",
             syki_core::voice_error::redact_secrets(&redact_curl_error(stderr.trim(), &api_key))
         ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let val: Value =
-        serde_json::from_str(&text).map_err(|e| format!("Gemini応答解析エラー: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| format!("Gemini response parse error: {e}"))?;
     if let Some(err_msg) = val.pointer("/error/message").and_then(Value::as_str) {
         let redacted = syki_core::voice_error::redact_secrets(err_msg);
         if let Some(code) = val.pointer("/error/code").and_then(Value::as_u64) {
-            return Err(format!("Gemini APIエラー ({code}): {redacted}"));
+            return Err(format!("Gemini API error ({code}): {redacted}"));
         }
-        return Err(format!("Gemini APIエラー: {redacted}"));
+        return Err(format!("Gemini API error: {redacted}"));
     }
 
     if use_interactions {
@@ -1126,7 +1320,7 @@ fn transcribe_cloud_via_curl(
 
     let text = extract_generate_content_text(&val);
     if text.is_empty() {
-        return Err("文字起こし結果が空でした".to_string());
+        return Err(NO_SPEECH_ERROR_MSG.to_string());
     }
     Ok(text)
 }
@@ -1139,7 +1333,7 @@ pub fn transcribe_cached_file_with_config(
 ) -> Result<String, String> {
     let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
     if !confined.is_file() {
-        return Err("キャッシュファイルが見つかりません".to_string());
+        return Err("voice cache file not found".to_string());
     }
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
     let engine = cfg
@@ -1695,5 +1889,178 @@ mod tests {
         assert_eq!(payload["failedChunks"], json!([]));
         assert_eq!(payload["cachePath"], json!(""));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_wav_input_uses_afconvert_for_mp4_without_ffmpeg_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tmp_dir("afconvert-mp4");
+        let src = dir.join("dictation.mp4");
+        std::fs::write(&src, b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom").unwrap();
+
+        let args_log = dir.join("afconvert-args.txt");
+        let stub_afconvert = dir.join("stub-afconvert.sh");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nfor last; do true; done\nprintf 'RIFF0000WAVEfmt ' > \"$last\"\n",
+            args_log.display()
+        );
+        std::fs::write(&stub_afconvert, script).unwrap();
+        std::fs::set_permissions(&stub_afconvert, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let (out_path, out_dir) = {
+            let (out_path, guard, ready) = ensure_wav_input_if_needed_with_bins(
+                &src,
+                Some(&stub_afconvert),
+                None,
+                Duration::from_secs(5),
+            );
+            assert!(ready, "afconvert transcode should succeed without ffmpeg");
+            let guard = guard.expect("afconvert output should be guarded by TempFileGuard");
+            assert_eq!(guard.path(), out_path.as_path());
+
+            let out_dir = out_path.parent().unwrap().to_path_buf();
+            let dir_mode = std::fs::symlink_metadata(&out_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let file_mode = std::fs::symlink_metadata(&out_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "afconvert work dir must be 0700");
+            assert_eq!(file_mode, 0o600, "transcoded wav must be 0600");
+
+            let logged: Vec<String> = std::fs::read_to_string(&args_log)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            assert_eq!(
+                logged,
+                vec![
+                    "-f".to_string(),
+                    "WAVE".to_string(),
+                    "-d".to_string(),
+                    "LEI16@16000".to_string(),
+                    "-c".to_string(),
+                    "1".to_string(),
+                    src.to_string_lossy().into_owned(),
+                    out_path.to_string_lossy().into_owned(),
+                ]
+            );
+            (out_path, out_dir)
+        };
+
+        assert!(!out_path.exists(), "temp wav must be removed on drop");
+        assert!(!out_dir.exists(), "temp work dir must be removed on drop");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_wav_input_falls_back_to_ffmpeg_for_webm_and_returns_unready_without_transcoder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tmp_dir("afconvert-fallback");
+        let webm = dir.join("clip.webm");
+        std::fs::write(&webm, b"\x1a\x45\xdf\xa3").unwrap();
+
+        let failing_afconvert = dir.join("failing-afconvert.sh");
+        std::fs::write(&failing_afconvert, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&failing_afconvert, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+
+        let stub_ffmpeg = dir.join("stub-ffmpeg.sh");
+        std::fs::write(
+            &stub_ffmpeg,
+            "#!/bin/sh\nfor last; do true; done\nprintf 'RIFF0000WAVEfmt ' > \"$last\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub_ffmpeg, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // WebM with failing afconvert and working ffmpeg falls back to ffmpeg.
+        let (resolved_fb, guard_fb, ready_fb) = ensure_wav_input_if_needed_with_bins(
+            &webm,
+            Some(&failing_afconvert),
+            Some(&stub_ffmpeg),
+            Duration::from_secs(5),
+        );
+        assert!(ready_fb, "ffmpeg fallback should transcode WebM");
+        assert_ne!(resolved_fb, webm);
+        drop(guard_fb);
+        assert!(!resolved_fb.exists());
+
+        // WebM with failing afconvert and no ffmpeg returns wav_ready = false.
+        let (resolved_miss, guard_miss, ready_miss) = ensure_wav_input_if_needed_with_bins(
+            &webm,
+            Some(&failing_afconvert),
+            None,
+            Duration::from_secs(5),
+        );
+        assert_eq!(resolved_miss, webm);
+        assert!(guard_miss.is_none());
+        assert!(!ready_miss);
+
+        // Apple-native container (.m4a) tries afconvert first, then falls back to ffmpeg if afconvert fails.
+        let m4a = dir.join("voice.m4a");
+        std::fs::write(&m4a, b"\x00\x00\x00\x18ftypM4A ").unwrap();
+        let (resolved_m4a, guard_m4a, ready_m4a) = ensure_wav_input_if_needed_with_bins(
+            &m4a,
+            Some(&failing_afconvert),
+            Some(&stub_ffmpeg),
+            Duration::from_secs(5),
+        );
+        assert!(ready_m4a, "ffmpeg fallback should handle failed afconvert");
+        assert_ne!(resolved_m4a, m4a);
+        drop(guard_m4a);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn speech_mac_errors_classify_to_structured_codes() {
+        let missing_tc = build_voice_result_payload(
+            "mac-tc",
+            "",
+            "audio transcoder missing (ffmpeg required for non-WAV input): unsupported format",
+            "",
+            "",
+        );
+        assert_eq!(
+            missing_tc["errorCode"],
+            syki_core::voice_error::SPEECH_TRANSCODER_MISSING
+        );
+
+        let bad_url_err = validate_cloud_base_url("http://example.com").unwrap_err();
+        let bad_url_payload = build_voice_result_payload("mac-cfg1", "", &bad_url_err, "", "");
+        assert_eq!(
+            bad_url_payload["errorCode"],
+            syki_core::voice_error::SPEECH_CONFIG_INVALID
+        );
+
+        let bad_model_err = validate_cloud_model("../secret").unwrap_err();
+        let bad_model_payload = build_voice_result_payload("mac-cfg2", "", &bad_model_err, "", "");
+        assert_eq!(
+            bad_model_payload["errorCode"],
+            syki_core::voice_error::SPEECH_CONFIG_INVALID
+        );
+
+        let bad_hdr_err = format_curl_config_header("X-Test", "bad\nval").unwrap_err();
+        let bad_hdr_payload = build_voice_result_payload("mac-cfg3", "", &bad_hdr_err, "", "");
+        assert_eq!(
+            bad_hdr_payload["errorCode"],
+            syki_core::voice_error::SPEECH_CONFIG_INVALID
+        );
+
+        let cache_payload =
+            build_voice_result_payload("mac-cache", "", "voice cache file not found", "", "");
+        assert_eq!(
+            cache_payload["errorCode"],
+            syki_core::voice_error::SPEECH_CACHE_NOT_FOUND
+        );
     }
 }

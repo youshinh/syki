@@ -642,12 +642,14 @@ const SD = require('./syki_diagram.js');
   add('cfg-model', 'input').value = 'syki-lite-v5';
   add('cfg-api-key', 'input');
   const liteStatus = add('lite-local-status', 'div');
+  const liteProgress = add('lite-local-progress', 'progress', ['hidden']);
   const liteInstallBtn = add('btn-lite-install', 'button');
   add('btn-lite-cancel', 'button', ['hidden']);
   const liteRemoveBtn = add('btn-lite-remove', 'button', ['hidden']);
   const liteFeedback = add('lite-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']);
 
   const diagStatus = add('diagram-local-status', 'span');
+  const diagProgress = add('diagram-local-progress', 'progress', ['hidden']);
   const diagInstallBtn = add('btn-diagram-install', 'button');
   add('btn-diagram-cancel', 'button', ['hidden']);
   const diagRemoveBtn = add('btn-diagram-remove', 'button', ['hidden']);
@@ -690,6 +692,7 @@ const SD = require('./syki_diagram.js');
     },
   };
 
+  let inlineLiteCalls = [];
   const sandbox = {
     window: win,
     document: doc,
@@ -725,7 +728,7 @@ const SD = require('./syki_diagram.js');
     aiChoiceNeeded: () => false,
     setInlinePromptSetupState: () => {},
     setInlinePromptChoiceState: () => {},
-    setInlineLiteInstallUi: () => {},
+    setInlineLiteInstallUi: (opts) => { inlineLiteCalls.push(opts); },
     commitSykiLiteConfig: () => {},
     updateAskDestination: () => {},
     refreshStatusAI: () => {},
@@ -803,26 +806,75 @@ const SD = require('./syki_diagram.js');
   // 12c. #btn-diagram-install disabled with busy note while liteDownloading is true, and re-enables on cancel/finish
   await api.startLiteInstallFromSettings();
   assert.equal(sandbox.liteDownloading, true);
+  assert.equal(liteProgress.classList.contains('hidden'), false, '#lite-local-progress must be visible while liteDownloading');
+  assert.equal(liteProgress.value, 0);
   assert.equal(diagInstallBtn.disabled, true, '#btn-diagram-install must be disabled while liteDownloading');
   assert.equal(diagInstallBtn.getAttribute('aria-describedby'), 'diagram-local-busy-note');
   assert.equal(diagBusyNote.classList.contains('hidden'), false, 'busy note must be visible while liteDownloading');
+
+  // Lite runtime and model progress update #lite-local-progress and Ask Bar with localized stage labels (no raw filenames)
+  sandbox.liteInstallFromAskBar = true;
+  inlineLiteCalls = [];
+  win.__onLiteInstall(sandbox.liteInstallReqId, 'runtime', 'progress', 12 * 1024 * 1024, 24 * 1024 * 1024, 'llama-server.exe');
+  assert.equal(liteProgress.value, 50);
+  assert.equal(liteStatus.textContent, `${enDict.localStageRuntime} (50% — 12.0 MB / 24.0 MB)`);
+  assert.ok(!liteStatus.textContent.includes('llama-server.exe'), 'lite progress must not expose raw runtime filename');
+  assert.equal(inlineLiteCalls[inlineLiteCalls.length - 1].pct, 50);
+  assert.equal(inlineLiteCalls[inlineLiteCalls.length - 1].statusText, liteStatus.textContent);
+
+  win.__onLiteInstall(sandbox.liteInstallReqId, 'model', 'progress', 512 * 1024 * 1024, 1024 * 1024 * 1024, 'syki-lite-qwen35-2b-edama-Q4_K_M.gguf');
+  assert.equal(liteProgress.value, 50);
+  assert.equal(liteStatus.textContent, `${enDict.localStageModel} (50% — 512.0 MB / 1024.0 MB)`);
+  assert.ok(!liteStatus.textContent.includes('.gguf'), 'lite progress must not expose raw .gguf filename');
+  assert.equal(inlineLiteCalls[inlineLiteCalls.length - 1].statusText, liteStatus.textContent);
+  sandbox.liteInstallFromAskBar = false;
 
   // Ask Bar diagram install also shows inline busy notice instead of returning silently
   await api.startDiagramInstallFromAskBar();
   assert.equal(sandbox.inlinePromptDiagramStatus.textContent, enDict.sykiDiagramBusyWaitLite);
 
-  // Cancel lite download -> re-enables #btn-diagram-install and hides busy note
+  // Cancel lite download -> re-enables #btn-diagram-install, hides busy note, hides & resets #lite-local-progress
   win.__onLiteInstall(sandbox.liteInstallReqId, 'model', 'canceled', 0, 0, '');
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(sandbox.liteDownloading, false);
+  assert.equal(liteProgress.classList.contains('hidden'), true, '#lite-local-progress must hide on cancel');
+  assert.equal(liteProgress.value, 0, '#lite-local-progress must reset to 0 on cancel');
   assert.equal(diagInstallBtn.disabled, false, '#btn-diagram-install must re-enable after lite download cancels');
   assert.equal(diagInstallBtn.getAttribute('aria-describedby'), null);
   assert.equal(diagBusyNote.classList.contains('hidden'), true, 'busy note must hide after lite download cancels');
+
+  // Lite completion hides #lite-local-progress and displays localized installed message without raw .gguf filename
+  await api.startLiteInstallFromSettings();
+  statusState.v5Installed = true;
+  win.__onLiteInstall(sandbox.liteInstallReqId, 'done', 'completed', 100, 100, 'syki-lite-qwen35-2b-edama-Q4_K_M.gguf');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(liteProgress.classList.contains('hidden'), true, '#lite-local-progress must hide on completion');
+  assert.equal(liteProgress.value, 0);
+  assert.equal(liteStatus.textContent, enDict.liteStatusInstalled);
+  assert.ok(!liteStatus.textContent.includes('.gguf'), 'lite completion status must not expose .gguf filename');
+
+  // Diagram download updates #diagram-local-progress and Ask Bar with localized stage labels + bytes
+  await api.startDiagramInstallFromAskBar();
+  assert.equal(diagProgress.classList.contains('hidden'), false, '#diagram-local-progress must be visible while diagramDownloading');
+  assert.equal(diagProgress.value, 0);
+  win.__onLiteInstall(sandbox.diagramInstallReqId, 'model', 'progress', 255 * 1024 * 1024, 510 * 1024 * 1024, 'syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf');
+  assert.equal(diagProgress.value, 50);
+  assert.equal(diagStatus.textContent, `${enDict.localStageModel} (50% — 255.0 MB / 510.0 MB)`);
+  assert.equal(sandbox.inlinePromptDiagramStatus.textContent, diagStatus.textContent);
+  assert.equal(sandbox.inlinePromptDiagramBar.value, 50);
+  win.__onLiteInstall(sandbox.diagramInstallReqId, 'done', 'completed', 510 * 1024 * 1024, 510 * 1024 * 1024, 'syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(diagProgress.classList.contains('hidden'), true, '#diagram-local-progress must hide on completion');
+  assert.equal(diagProgress.value, 0);
 
   // 12d. Defensive routing check exists in Ask bar and convertSelectionToMermaid
   const llmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
   assert.match(llmSrc, /wantsSykiDiagram\s*&&\s*(?:S\.)?diagramModelInstalled\s*===\s*true/);
   assert.match(appSrc, /(?:S\.)?diagramModelInstalled\s*===\s*true\s*&&\s*saveSykiDiagramCb\.checked\s*&&\s*!saveSykiDiagramCb\.disabled/);
+  assert.equal(typeof SD.DEGRAM_MERMAID_SYSTEM_PROMPT, 'string');
+  assert.ok(SD.DEGRAM_MERMAID_SYSTEM_PROMPT.includes('Mermaid 11 diagram'), 'DEGRAM_MERMAID_SYSTEM_PROMPT must be exported from lazy syki_diagram.js');
+  const mainAppSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  assert.match(mainAppSrc, /window\.SykiDiagram\s*&&\s*window\.SykiDiagram\.DEGRAM_MERMAID_SYSTEM_PROMPT/);
 
   console.log('syki_diagram tests passed');
 })().catch((err) => {

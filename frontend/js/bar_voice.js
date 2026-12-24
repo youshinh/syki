@@ -404,7 +404,12 @@
       if (!enabled() || !canRecord() || (bar.available && !bar.available())) return;
       const payload = bar.lastPayload;
       if (payload && payload.b64) {
-        const a = { id: id, phase: 'writing', cfg: payload.cfg, mime: payload.mime, chunks: [], discard: false, reqId: '' };
+        const h = helpers();
+        const cfg = (h && typeof h.resolveVoiceConfig === 'function')
+          ? h.resolveVoiceConfig(config())
+          : payload.cfg;
+        payload.cfg = cfg;
+        const a = { id: id, phase: 'writing', cfg: cfg, mime: payload.mime, chunks: [], discard: false, reqId: '' };
         active = a;
         setStatus(bar, t('barVoiceWriting'));
         paint(id);
@@ -503,12 +508,16 @@
         finish(a.id, noSpeechMsg, 'error', { recovery: true });
         return true;
       }
+      const bar = bars[a.id];
       if (err || errorCode) {
+        if (said && bar) {
+          if (bar.input) insertText(bar.input, said);
+          if (typeof bar.onText === 'function') bar.onText();
+        }
         const failureInput = errorCode ? { code: errorCode, message: err || '' } : err;
         finish(a.id, t('barVoiceFailed', { error: formatFailure(failureInput, a.cfg) }), 'error', { recovery: true });
         return true;
       }
-      const bar = bars[a.id];
       if (!said) { finish(a.id, t('barVoiceNoSpeech'), 'error', { recovery: true }); return true; }
       if (a.timer) { clearT(a.timer); a.timer = null; }
       if (bar) bar.lastPayload = null;

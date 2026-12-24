@@ -445,7 +445,11 @@
           preload.config = null;
           return Promise.resolve(v);
         }
-        if (method === 'getSession' && typeof preload.session === 'string') {
+        if (
+          method === 'getSession' &&
+          (typeof preload.session === 'string' ||
+            (preload.session && typeof preload.session === 'object'))
+        ) {
           const v = preload.session;
           preload.session = null;
           return Promise.resolve(v);
