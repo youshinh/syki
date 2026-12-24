@@ -3,26 +3,24 @@
   'use strict';
 
   const _max = Math.max, _min = Math.min, _floor = Math.floor, _round = Math.round;
+  const _fn = (v) => typeof v === 'function';
+  const _setHidden = (el, hide) => { if (el._hidden !== hide) { el.style.display = hide ? 'none' : ''; el._hidden = hide; } };
+  const _setPx = (el, key, prop, val) => { if (el[key] !== val) { el.style[prop] = val + 'px'; el[key] = val; } };
+  const _posEl = (el, l, t, h) => {
+    if (el._lastLeft !== l || el._lastTop !== t) {
+      el.style.transform = 'translate3d(' + l + 'px,' + t + 'px,0)';
+      el._lastLeft = l; el._lastTop = t;
+    }
+    _setPx(el, '_lastHeight', 'height', h);
+  };
 
-  const OVERSCAN_LINES = 8;
-  const DEFAULT_LINE_HEIGHT = 22.4;
-  const DEFAULT_FONT_SIZE = 14;
-  const DEFAULT_TAB_SIZE = 4;
-  const MAX_WRAP_SLICE_CACHE = 128;
-  const MIRROR_FULL_MAX_CHARS = 32768;
-  const MIRROR_WINDOW_RADIUS_LINES = 20;
-  const MIRROR_MAX_WINDOW_CHARS = 65536;
+  const OVERSCAN_LINES = 8, DEFAULT_LINE_HEIGHT = 22.4, DEFAULT_FONT_SIZE = 14, DEFAULT_TAB_SIZE = 4;
+  const MAX_WRAP_SLICE_CACHE = 128, MIRROR_FULL_MAX_CHARS = 32768, MIRROR_WINDOW_RADIUS_LINES = 20, MIRROR_MAX_WINDOW_CHARS = 65536;
   const COMPOSITION_RESET_EVENT = 'compositionreset';
 
   const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
-  const WIDE_CHARS = _tw.WIDE_CHARS;
+  const { WIDE_CHARS, NO_BREAK_BEFORE, NO_BREAK_AFTER, isCjkCode, isSurrogatePairAt, fallbackGlyphWidth, scanNonCjkWordRun } = _tw;
   const WIDE_CHARS_TEST = /[\u2E3A\u2E3B\uFB50-\uFDFF\uFE70-\uFEFF]/;
-  const NO_BREAK_BEFORE = _tw.NO_BREAK_BEFORE;
-  const NO_BREAK_AFTER = _tw.NO_BREAK_AFTER;
-  const isCjkCode = _tw.isCjkCode;
-  const isSurrogatePairAt = _tw.isSurrogatePairAt;
-  const fallbackGlyphWidth = _tw.fallbackGlyphWidth;
-  const scanNonCjkWordRun = _tw.scanNonCjkWordRun;
 
   function isPureAsciiNoTab(str) {
     for (let i = 0; i < str.length; i++) {
@@ -265,7 +263,7 @@
   function getMeasureCtx() {
     let p = global && global.SykiPlatform;
     if (!p && typeof require === 'function') { try { p = require('./platform.js'); } catch (_) {} }
-    return p && typeof p.getMeasureCanvasCtx === 'function' ? p.getMeasureCanvasCtx(global) : null;
+    return p && _fn(p.getMeasureCanvasCtx) ? p.getMeasureCanvasCtx(global) : null;
   }
 
   let _wordSeg = null, _wordSegCtor = null;
@@ -275,7 +273,7 @@
   function segmentLineWords(line) {
     if (!line) return [];
     const out = [];
-    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    if (typeof Intl !== 'undefined' && _fn(Intl.Segmenter)) {
       try {
         if (!_wordSeg || _wordSegCtor !== Intl.Segmenter) {
           _wordSeg = new Intl.Segmenter(undefined, { granularity: 'word' });
@@ -372,60 +370,30 @@
       this.win = (this.doc && this.doc.defaultView) || global;
 
       this.buffer = new LineBuffer(this.options.initialValue || '');
-      this._selStart = 0;
-      this._selEnd = 0;
-      this._selDir = 'none';
-      this._desiredCol = -1;
-      this._desiredX = -1;
-      this._focused = false;
+      this._selStart = this._selEnd = 0;
+      this._selDir = this._mirrorSelDir = 'none';
+      this._desiredCol = this._desiredX = -1;
+      this._focused = this._isComposing = this._compDedupActive = this._mirrorDirty = this._metricsValid = this._isMonospace = this._reconcileBound = this._destroyed = this._pendingEnsureCaret = this._scrollTopSynced = this._gActive = this._dragging = false;
       this._disabled = !!this.options.disabled;
       this._readOnly = !!this.options.readOnly;
       this._placeholder = String(this.options.placeholder || '');
 
-      this._isComposing = false;
-      this._compStart = 0;
-      this._compEnd = 0;
-      this._compText = '';
-      this._compPrefixLen = 0;
-      this._compSuffixLen = 0;
-      this._compDedupActive = false;
-      this._compDedupText = '';
-      this._compDedupToken = 0;
+      this._compStart = this._compEnd = this._compPrefixLen = this._compSuffixLen = this._compDedupToken = 0;
+      this._compText = this._compDedupText = this._mirrorText = this._wrapSliceKey = '';
+      this._mirrorStart = this._mirrorEnd = this._mirrorSelStart = this._mirrorSelEnd = 0;
 
-      this._mirrorStart = 0;
-      this._mirrorEnd = 0;
-      this._mirrorText = '';
-      this._mirrorSelStart = 0;
-      this._mirrorSelEnd = 0;
-      this._mirrorSelDir = 'none';
-      this._mirrorDirty = false;
-
-      this._metricsValid = false;
-      this._metricsRevision = 0;
-      this._rowsRevision = 0;
+      this._metricsRevision = this._rowsRevision = this._padTop = this._padBottom = this._padLeft = this._padRight = this._clientWidth = this._clientHeight = this._linkMarkVersion = this._rafId = this._cachedScrollTop = this._roDirty = this._syntaxVersion = this._dragAnchor = this._dragClientX = this._dragClientY = this._dragScrollRafId = 0;
       this._lineHeight = DEFAULT_LINE_HEIGHT;
       this._fontSize = DEFAULT_FONT_SIZE;
       this._fontSpec = '400 14px monospace';
       this._charWidth = 8.4;
-      this._isMonospace = false;
       this._tabSize = DEFAULT_TAB_SIZE;
-      this._padTop = 0;
-      this._padBottom = 0;
-      this._padLeft = 0;
-      this._padRight = 0;
-      this._clientWidth = 0;
-      this._clientHeight = 0;
 
-      this._rows = null;         // Uint32Array | null (null => all lines are 1 visual row)
-      this._rowOffsets = null;   // Int32Array | null (visual row index of start of each logical line)
+      this._rows = this._rowOffsets = this._viewportState = this._pendingScrollTop = this._lastEdit = this._estRows = this._estMeta = this._estPatch = this._gPatch = null;
       this._totalRows = this.buffer.getLineCount();
-      this._rowsVersion = -1;
-      this._rowsWidth = -1;
-      this._lastSpacerHeight = -1;
+      this._rowsVersion = this._rowsWidth = this._lastSpacerHeight = -1;
+      this._estDirtyLine = -2;
       this._wrapSliceCache = new Map();
-      this._wrapSliceKey = '';
-      this._reconcileBound = false;
-      this._destroyed = false;
 
       this.viewport = new ViewportRenderer();
       this.selectionOverlay = new SelectionOverlay();
@@ -439,30 +407,7 @@
       this._findMatches = this.findOverlay.matches;
       this._findActiveIndex = this.findOverlay.activeIndex;
       this._viewportListeners = new Set();
-      this._viewportState = null;
-      this._linkMarkVersion = 0;
-      this._rafId = 0;
-      this._dirty = true;
-      this._dirtyRows = true;
-      this._pendingScrollTop = null;
-      this._pendingEnsureCaret = false;
-      this._cachedScrollTop = 0;
-      this._scrollTopSynced = false;
-      this._lastEdit = null;
-      this._lastEditConsumed = true;
-      this._estRows = null;
-      this._estMeta = null;
-      this._estDirtyLine = -2;
-      this._estPatch = null;
-      this._gPatch = null;
-      this._gActive = false;
-      this._roDirty = 0;
-      this._syntaxVersion = 0;
-      this._dragging = false;
-      this._dragAnchor = 0;
-      this._dragClientX = 0;
-      this._dragClientY = 0;
-      this._dragScrollRafId = 0;
+      this._dirty = this._dirtyRows = this._lastEditConsumed = true;
 
       this._buildDom();
       this.inputEl.disabled = this._disabled;
@@ -474,38 +419,20 @@
     }
 
     _buildDom() {
-      const doc = this.doc;
-      this.spacerEl = doc.createElement('div');
-      this.spacerEl.className = 'syki-ve-spacer';
-      this.spacerEl.setAttribute('aria-hidden', 'true');
-
-      this.findLayerEl = doc.createElement('div');
-      this.findLayerEl.className = 'syki-ve-find-matches';
-      this.findLayerEl.setAttribute('aria-hidden', 'true');
-
-      this.selLayerEl = doc.createElement('div');
-      this.selLayerEl.className = 'syki-ve-selection';
-      this.selLayerEl.setAttribute('aria-hidden', 'true');
-
-      this.linesEl = doc.createElement('div');
-      this.linesEl.className = 'syki-ve-lines';
-      this.linesEl.setAttribute('aria-hidden', 'true');
-
-      this.caretEl = doc.createElement('div');
-      this.caretEl.className = 'syki-ve-caret';
-      this.caretEl.setAttribute('aria-hidden', 'true');
-
-      this.placeholderEl = doc.createElement('div');
-      this.placeholderEl.className = 'syki-ve-placeholder';
-      this.placeholderEl.setAttribute('aria-hidden', 'true');
+      const mk = (cls) => {
+        const el = this.doc.createElement('div');
+        el.className = 'syki-ve-' + cls;
+        el.setAttribute('aria-hidden', 'true');
+        this.host.appendChild(el);
+        return el;
+      };
+      this.spacerEl = mk('spacer');
+      this.findLayerEl = mk('find-matches');
+      this.selLayerEl = mk('selection');
+      this.linesEl = mk('lines');
+      this.caretEl = mk('caret');
+      this.placeholderEl = mk('placeholder');
       this.placeholderEl.textContent = this._placeholder;
-
-      this.host.appendChild(this.spacerEl);
-      this.host.appendChild(this.findLayerEl);
-      this.host.appendChild(this.selLayerEl);
-      this.host.appendChild(this.linesEl);
-      this.host.appendChild(this.caretEl);
-      this.host.appendChild(this.placeholderEl);
       this._shadowRoot = null;
       this.host.appendChild(this.inputEl);
     }
@@ -567,7 +494,7 @@
         (this.inputEl.selectionDirection || 'none') !== localDir;
 
       if (needSelSync) {
-        if (typeof this.inputEl.setSelectionRange === 'function') {
+        if (_fn(this.inputEl.setSelectionRange)) {
           try {
             this.inputEl.setSelectionRange(localStart, localEnd, localDir);
           } catch (_) {
@@ -682,7 +609,7 @@
       const host = this.host;
       let cs = null;
       try {
-        if (typeof this.win.getComputedStyle === 'function') {
+        if (_fn(this.win.getComputedStyle)) {
           cs = this.win.getComputedStyle(host);
         }
       } catch (_) {
@@ -932,11 +859,11 @@
     }
 
     onViewportChange(fn) {
-      if (typeof fn === 'function') this._viewportListeners.add(fn);
+      if (_fn(fn)) this._viewportListeners.add(fn);
     }
 
     offViewportChange(fn) {
-      if (typeof fn === 'function') this._viewportListeners.delete(fn);
+      if (_fn(fn)) this._viewportListeners.delete(fn);
     }
 
     refreshLinks() {
@@ -1003,13 +930,13 @@
         allowLinks &&
         (text.indexOf('](') !== -1 || text.indexOf('://') !== -1) &&
         global.FileAnchor &&
-        typeof global.FileAnchor.scanLinks === 'function' &&
-        typeof global.FileAnchor.segmentText === 'function'
+        _fn(global.FileAnchor.scanLinks) &&
+        _fn(global.FileAnchor.segmentText)
       ) {
         const links = global.FileAnchor.scanLinks(text);
         if (links && links.length > 0) {
           const parts = global.FileAnchor.segmentText(text, links);
-          const useFrag = typeof this.doc.createDocumentFragment === 'function';
+          const useFrag = _fn(this.doc.createDocumentFragment);
           const container = useFrag ? this.doc.createDocumentFragment() : el;
           const spans = [];
           if (!useFrag) el.textContent = '';
@@ -1078,8 +1005,8 @@
       let rows = null;
       let fromLineGutter = false;
       if (this.buffer.totalLength <= 150000) {
-        if (this._clientWidth > 0 && lg && typeof lg.rowsFor === 'function') {
-          if (!this._reconcileBound && typeof lg.onReconcile === 'function') {
+        if (this._clientWidth > 0 && lg && _fn(lg.rowsFor)) {
+          if (!this._reconcileBound && _fn(lg.onReconcile)) {
             this._reconcileBound = true;
             lg.onReconcile(this.host, () => {
               if (this._destroyed) return;
@@ -1104,7 +1031,7 @@
         }
       } else {
         this._gPatch = null;
-        if (this._gActive && lg && typeof lg.rowsFor === 'function') {
+        if (this._gActive && lg && _fn(lg.rowsFor)) {
           this._gActive = false;
           try { lg.rowsFor(this.host, 150000); } catch (_) { /* ignore */ }
         }
@@ -1305,7 +1232,7 @@
         return cached;
       }
 
-      if (global.LineGutter && typeof global.LineGutter.wrapLine === 'function') {
+      if (global.LineGutter && _fn(global.LineGutter.wrapLine)) {
         try {
           const sharedSegs = global.LineGutter.wrapLine(this.host, lineText, cw);
           if (sharedSegs && sharedSegs.length > 0) {
@@ -1474,9 +1401,9 @@
     scheduleRender() {
       this._dirty = true;
       if (this._rafId) return;
-      const raf = typeof this.win.requestAnimationFrame === 'function'
+      const raf = _fn(this.win.requestAnimationFrame)
         ? this.win.requestAnimationFrame.bind(this.win)
-        : (typeof global.requestAnimationFrame === 'function' ? global.requestAnimationFrame : null);
+        : (_fn(global.requestAnimationFrame) ? global.requestAnimationFrame : null);
       if (raf) {
         this._rafId = raf(() => {
           this._rafId = 0;
@@ -1489,9 +1416,9 @@
 
     renderNow() {
       if (this._rafId) {
-        const caf = typeof this.win.cancelAnimationFrame === 'function'
+        const caf = _fn(this.win.cancelAnimationFrame)
           ? this.win.cancelAnimationFrame.bind(this.win)
-          : (typeof global.cancelAnimationFrame === 'function' ? global.cancelAnimationFrame : null);
+          : (_fn(global.cancelAnimationFrame) ? global.cancelAnimationFrame : null);
         if (caf) caf(this._rafId);
         this._rafId = 0;
       }
@@ -1567,8 +1494,8 @@
       const allowLinks =
         this.buffer.totalLength > 0 &&
         this.buffer.totalLength <= LINK_MARK_MAX_CHARS &&
-        !!(global.FileAnchor && typeof global.FileAnchor.scanLinks === 'function');
-      const canInsertBefore = typeof this.linesEl.insertBefore === 'function';
+        !!(global.FileAnchor && _fn(global.FileAnchor.scanLinks));
+      const canInsertBefore = _fn(this.linesEl.insertBefore);
 
       const renderLineInto = (el, lineIdx) => {
         if (el._hidden) {
@@ -1589,7 +1516,7 @@
 
       if (firstKeptIdx !== -1) {
         const firstKeptEl = this._activeLines.get(firstKeptIdx);
-        const useFrag = canInsertBefore && typeof this.doc.createDocumentFragment === 'function';
+        const useFrag = canInsertBefore && _fn(this.doc.createDocumentFragment);
         if (firstLine < firstKeptIdx) {
           const topFrag = useFrag ? this.doc.createDocumentFragment() : null;
           for (let lineIdx = firstLine; lineIdx < firstKeptIdx; lineIdx++) {
@@ -1641,7 +1568,7 @@
           }
         }
       } else {
-        const useFrag = canInsertBefore && typeof this.doc.createDocumentFragment === 'function';
+        const useFrag = canInsertBefore && _fn(this.doc.createDocumentFragment);
         const frag = useFrag ? this.doc.createDocumentFragment() : null;
         for (let lineIdx = firstLine; lineIdx <= lastLine; lineIdx++) {
           const el = acquireAndRenderLine(lineIdx);
@@ -1656,10 +1583,7 @@
 
       for (let i = 0; i < this._freeLines.length; i++) {
         const el = this._freeLines[i];
-        if (!el._hidden) {
-          el.style.display = 'none';
-          el._hidden = true;
-        }
+        _setHidden(el, true);
         el._linkSpans = null;
       }
 
@@ -1682,28 +1606,14 @@
       this._renderCaretAndSelection(firstLine, lastLine, cachedCaretCoords);
 
       const vp = {
-        firstLine: firstLine,
-        lastLine: lastLine,
-        visFirstLine: visFirstLine,
-        visLastLine: visLastLine,
-        lineCount: lineCount,
-        lineHeight: lh,
-        padTop: this._padTop,
-        padBottom: this._padBottom,
-        scrollTop: scrollTop,
-        clientHeight: this._clientHeight,
-        rows: this._rows,
-        rowsRevision: this._rowsRevision || 0,
-        rowOffsets: this._rowOffsets,
-        totalRows: this._totalRows,
-        containerY: containerY,
-        bufferVersion: this.buffer.version
+        firstLine, lastLine, visFirstLine, visLastLine, lineCount, lineHeight: lh,
+        padTop: this._padTop, padBottom: this._padBottom, scrollTop, clientHeight: this._clientHeight,
+        rows: this._rows, rowsRevision: this._rowsRevision || 0, rowOffsets: this._rowOffsets,
+        totalRows: this._totalRows, containerY, bufferVersion: this.buffer.version
       };
       this._viewportState = vp;
       if (this._viewportListeners.size > 0) {
-        this._viewportListeners.forEach((fn) => {
-          try { fn(vp); } catch (_) {}
-        });
+        this._viewportListeners.forEach((fn) => { try { fn(vp); } catch (_) {} });
       }
     }
 
@@ -1712,32 +1622,14 @@
       const caretCoords = precomputedCoords || this.getCharPixelCoords(caretOffset);
       const lh = this._lineHeight;
 
-      if (this.inputEl._lastLeft !== caretCoords.left || this.inputEl._lastTop !== caretCoords.top) {
-        this.inputEl.style.transform = 'translate3d(' + caretCoords.left + 'px,' + caretCoords.top + 'px,0)';
-        this.inputEl._lastLeft = caretCoords.left;
-        this.inputEl._lastTop = caretCoords.top;
-      }
-      if (this.inputEl._lastHeight !== lh) {
-        this.inputEl.style.height = lh + 'px';
-        this.inputEl._lastHeight = lh;
-      }
+      _posEl(this.inputEl, caretCoords.left, caretCoords.top, lh);
 
       const showCaret = this._focused && this._selStart === this._selEnd && !this._isComposing && !this._disabled;
       if (this.caretEl._shown !== showCaret) {
         this.caretEl.style.display = showCaret ? '' : 'none';
         this.caretEl._shown = showCaret;
       }
-      if (showCaret) {
-        if (this.caretEl._lastLeft !== caretCoords.left || this.caretEl._lastTop !== caretCoords.top) {
-          this.caretEl.style.transform = 'translate3d(' + caretCoords.left + 'px,' + caretCoords.top + 'px,0)';
-          this.caretEl._lastLeft = caretCoords.left;
-          this.caretEl._lastTop = caretCoords.top;
-        }
-        if (this.caretEl._lastHeight !== lh) {
-          this.caretEl.style.height = lh + 'px';
-          this.caretEl._lastHeight = lh;
-        }
-      }
+      if (showCaret) _posEl(this.caretEl, caretCoords.left, caretCoords.top, lh);
 
       let selPoolIdx = 0;
       if (this._selStart !== this._selEnd) {
@@ -1912,8 +1804,8 @@
 
         const canUseRange = !!(
           this.doc &&
-          typeof this.doc.createRange === 'function' &&
-          typeof this.host.getBoundingClientRect === 'function'
+          _fn(this.doc.createRange) &&
+          _fn(this.host.getBoundingClientRect)
         );
         let findRange = null;
         let hostRect = null;
@@ -1962,7 +1854,7 @@
                   try {
                     findRange.setStart(domRange.startNode, domRange.startOffset);
                     findRange.setEnd(domRange.endNode, domRange.endOffset);
-                    const rects = typeof findRange.getClientRects === 'function' ? findRange.getClientRects() : null;
+                    const rects = _fn(findRange.getClientRects) ? findRange.getClientRects() : null;
                     if (rects && rects.length > 0) {
                       let emittedDom = 0;
                       for (let ri = 0; ri < rects.length && emittedRows < maxRowsPerMatch; ri++) {
@@ -1999,7 +1891,7 @@
 
       // Write pass: batch DOM updates and append new pooled nodes via one DocumentFragment.
       let poolIdx = 0;
-      const useFrag = !!(this.doc && typeof this.doc.createDocumentFragment === 'function');
+      const useFrag = !!(this.doc && _fn(this.doc.createDocumentFragment));
       let frag = null;
       for (let i = 0; i < collected.length; i++) {
         const item = collected[i];
@@ -2018,44 +1910,24 @@
         }
         const cls = item.isActive ? 'syki-ve-find-rect syki-ve-find-rect-active find-match-rect' : 'syki-ve-find-rect';
         if (rectEl.className !== cls) rectEl.className = cls;
-        if (rectEl._hidden) {
-          rectEl.style.display = '';
-          rectEl._hidden = false;
-        }
-        if (rectEl._lastLeft !== item.left) {
-          rectEl.style.left = item.left + 'px';
-          rectEl._lastLeft = item.left;
-        }
-        if (rectEl._lastTop !== item.top) {
-          rectEl.style.top = item.top + 'px';
-          rectEl._lastTop = item.top;
-        }
-        if (rectEl._lastWidth !== item.width) {
-          rectEl.style.width = item.width + 'px';
-          rectEl._lastWidth = item.width;
-        }
-        if (rectEl._lastHeight !== item.height) {
-          rectEl.style.height = item.height + 'px';
-          rectEl._lastHeight = item.height;
-        }
+        _setHidden(rectEl, false);
+        _setPx(rectEl, '_lastLeft', 'left', item.left);
+        _setPx(rectEl, '_lastTop', 'top', item.top);
+        _setPx(rectEl, '_lastWidth', 'width', item.width);
+        _setPx(rectEl, '_lastHeight', 'height', item.height);
         poolIdx++;
       }
-      if (frag) {
-        this.findLayerEl.appendChild(frag);
-      }
+      if (frag) this.findLayerEl.appendChild(frag);
 
       for (; poolIdx < this._findPool.length; poolIdx++) {
         const rectEl = this._findPool[poolIdx];
-        if (!rectEl._hidden) {
-          rectEl.style.display = 'none';
-          rectEl._hidden = true;
-        }
+        _setHidden(rectEl, true);
         if (rectEl.className !== 'syki-ve-find-rect') rectEl.className = 'syki-ve-find-rect';
       }
     }
 
     _getNativeScrollTop() {
-      if (this._nativeScrollTopDesc && typeof this._nativeScrollTopDesc.get === 'function') {
+      if (this._nativeScrollTopDesc && _fn(this._nativeScrollTopDesc.get)) {
         return this._nativeScrollTopDesc.get.call(this.host) || 0;
       }
       return this.host._veScrollTop || 0;
@@ -2074,7 +1946,7 @@
 
     _setNativeScrollTop(val) {
       const clamped = _max(0, Number(val) || 0);
-      if (this._nativeScrollTopDesc && typeof this._nativeScrollTopDesc.set === 'function') {
+      if (this._nativeScrollTopDesc && _fn(this._nativeScrollTopDesc.set)) {
         this._nativeScrollTopDesc.set.call(this.host, clamped);
         this._scrollTopSynced = false;
       } else {
@@ -2351,8 +2223,8 @@
     }
 
     _dispatchInput(type, inputType, data, cancelable) {
-      const Ev = typeof this.win.InputEvent === 'function' ? this.win.InputEvent : (typeof global.InputEvent === 'function' ? global.InputEvent : global.Event);
-      if (typeof Ev !== 'function') return true;
+      const Ev = _fn(this.win.InputEvent) ? this.win.InputEvent : (_fn(global.InputEvent) ? global.InputEvent : global.Event);
+      if (!_fn(Ev)) return true;
       const init = { bubbles: true, inputType: inputType, data: data == null ? null : data };
       if (cancelable) init.cancelable = true;
       return this.host.dispatchEvent(new Ev(type, init));
@@ -2364,8 +2236,8 @@
     }
 
     _dispatchSimpleEvent(type, bubbles) {
-      const Ev = typeof this.win.Event === 'function' ? this.win.Event : global.Event;
-      if (typeof Ev !== 'function') return;
+      const Ev = _fn(this.win.Event) ? this.win.Event : global.Event;
+      if (!_fn(Ev)) return;
       this.host.dispatchEvent(new Ev(type, { bubbles: !!bubbles }));
     }
 
@@ -2374,17 +2246,22 @@
       const inputEl = this.inputEl;
       const stopEv = (e) => {
         if (!e) return;
-        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        if (_fn(e.stopImmediatePropagation)) e.stopImmediatePropagation();
+        if (_fn(e.stopPropagation)) e.stopPropagation();
       };
       const copySel = (e) => {
         if (this._mirrorDirty) this._syncMirror();
         if (this._selStart === this._selEnd) return false;
-        if (e.clipboardData && typeof e.clipboardData.setData === 'function') {
+        if (e.clipboardData && _fn(e.clipboardData.setData)) {
           e.clipboardData.setData('text/plain', this.buffer.slice(this._selStart, this._selEnd));
           e.preventDefault();
         }
         return true;
+      };
+
+      const fireFocus = (type) => {
+        const Ev = _fn(this.win.FocusEvent) ? this.win.FocusEvent : this.win.Event;
+        if (_fn(Ev)) host.dispatchEvent(new Ev(type, { bubbles: false }));
       };
 
       inputEl.addEventListener('focus', () => {
@@ -2392,23 +2269,16 @@
         host.classList.add('syki-ve-focused');
         this._syncMirror();
         this.scheduleRender();
-        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
-        if (typeof FocusEv === 'function') {
-          host.dispatchEvent(new FocusEv('focus', { bubbles: false }));
-        }
+        fireFocus('focus');
       });
 
       inputEl.addEventListener('blur', () => {
-        this._focused = false;
-        this._dragging = false;
+        this._focused = this._dragging = false;
         this._stopDragAutoScroll();
         this._resetCompositionState();
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
-        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
-        if (typeof FocusEv === 'function') {
-          host.dispatchEvent(new FocusEv('blur', { bubbles: false }));
-        }
+        fireFocus('blur');
       });
 
       host.addEventListener('scroll', () => {
@@ -2525,7 +2395,7 @@
       });
 
       const parent = host.parentElement || this.doc;
-      if (parent && typeof parent.addEventListener === 'function') {
+      if (parent && _fn(parent.addEventListener)) {
         this._onDefaultKeyDown = (e) => {
           if (e.defaultPrevented || this._isComposing || e.isComposing || e.keyCode === 229) return;
           if (e.target !== inputEl && e.target !== host) return;
@@ -2538,7 +2408,7 @@
         this._onDefaultPaste = (e) => {
           if (e.defaultPrevented || this._disabled || this._readOnly) return;
           if (e.target !== inputEl && e.target !== host) return;
-          const text = e.clipboardData && typeof e.clipboardData.getData === 'function'
+          const text = e.clipboardData && _fn(e.clipboardData.getData)
             ? e.clipboardData.getData('text/plain')
             : '';
           if (typeof text === 'string' && text.length > 0) {
@@ -2605,13 +2475,13 @@
         }
       };
 
-      if (this.win && typeof this.win.addEventListener === 'function') {
+      if (this.win && _fn(this.win.addEventListener)) {
         this.win.addEventListener('mousemove', this._onMouseMove);
         this.win.addEventListener('mouseup', this._onMouseUp);
         this.win.addEventListener('blur', this._onWindowBlur);
       }
 
-      if (typeof this.win.ResizeObserver === 'function') {
+      if (_fn(this.win.ResizeObserver)) {
         this._ro = new this.win.ResizeObserver(() => {
           this.invalidateMetrics();
         });
@@ -2620,7 +2490,7 @@
     }
 
     _dragScrollDeltaY(clientY) {
-      const rect = typeof this.host.getBoundingClientRect === 'function'
+      const rect = _fn(this.host.getBoundingClientRect)
         ? this.host.getBoundingClientRect()
         : null;
       if (!rect) return 0;
@@ -2642,9 +2512,9 @@
 
     _scheduleDragAutoScroll() {
       if (this._dragScrollRafId || !this._dragging) return;
-      const raf = typeof this.win.requestAnimationFrame === 'function'
+      const raf = _fn(this.win.requestAnimationFrame)
         ? this.win.requestAnimationFrame.bind(this.win)
-        : (typeof global.requestAnimationFrame === 'function' ? global.requestAnimationFrame : null);
+        : (_fn(global.requestAnimationFrame) ? global.requestAnimationFrame : null);
       if (!raf) return;
       this._dragScrollRafId = raf(() => {
         this._stepDragAutoScroll();
@@ -2653,9 +2523,9 @@
 
     _stopDragAutoScroll() {
       if (this._dragScrollRafId) {
-        const caf = typeof this.win.cancelAnimationFrame === 'function'
+        const caf = _fn(this.win.cancelAnimationFrame)
           ? this.win.cancelAnimationFrame.bind(this.win)
-          : (typeof global.cancelAnimationFrame === 'function' ? global.cancelAnimationFrame : null);
+          : (_fn(global.cancelAnimationFrame) ? global.cancelAnimationFrame : null);
         if (caf) caf(this._dragScrollRafId);
         this._dragScrollRafId = 0;
       }
@@ -2687,7 +2557,7 @@
     _hitTestClient(clientX, clientY) {
       this._readMetrics();
       this._syncRowLayout();
-      const rect = typeof this.host.getBoundingClientRect === 'function'
+      const rect = _fn(this.host.getBoundingClientRect)
         ? this.host.getBoundingClientRect()
         : { top: 0, left: 0 };
       const scrollTop = this._getNativeScrollTop();
@@ -2960,97 +2830,52 @@
     _installFacade() {
       const self = this;
       const host = this.host;
-      const proto = typeof global.Element === 'function' ? global.Element.prototype : null;
+      const proto = _fn(global.Element) ? global.Element.prototype : null;
       this._nativeScrollTopDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'scrollTop') : null;
 
       host.__sykiVirtualEditor = this;
 
+      const setSelEdge = (isStart, v) => {
+        const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
+        if (isStart) { self._selStart = n; if (self._selEnd < n) self._selEnd = n; }
+        else { self._selEnd = n; if (self._selStart > n) self._selStart = n; }
+        self._desiredCol = self._desiredX = -1;
+        self._syncMirror();
+        self.scheduleRender();
+      };
       const prop = (get, set) => (set ? { configurable: true, enumerable: true, get, set } : { configurable: true, enumerable: true, get });
       Object.defineProperties(host, {
         value: prop(
           () => self.buffer.getValue(),
           (val) => {
-            const str = normalizeEol(val);
-            self.buffer.setValue(str);
-            const end = self.buffer.totalLength;
-            self._selStart = end;
-            self._selEnd = end;
+            self.buffer.setValue(normalizeEol(val));
+            self._selStart = self._selEnd = self.buffer.totalLength;
             self._selDir = 'none';
-            self._desiredCol = -1;
-            self._desiredX = -1;
-            self._dirtyRows = true;
+            self._desiredCol = self._desiredX = -1;
+            self._dirtyRows = self._lastEditConsumed = true;
             self._estDirtyLine = -2;
-            self._estPatch = null;
-            self._gPatch = null;
+            self._estPatch = self._gPatch = self._lastEdit = null;
             self._roDirty = 0;
             self._wrapSliceCache.clear();
             self._scrollTopSynced = false;
-            self._lastEdit = null;
-            self._lastEditConsumed = true;
-            if (self._findMatches.length > 0) {
-              self._findMatches = [];
-              self._findActiveIndex = -1;
-            }
+            if (self._findMatches.length > 0) { self._findMatches = []; self._findActiveIndex = -1; }
             self._syntaxVersion++;
             self._resetCompositionState();
             self.scheduleRender();
           }
         ),
-        selectionStart: prop(
-          () => self._selStart,
-          (v) => {
-            const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
-            self._selStart = n;
-            if (self._selEnd < n) self._selEnd = n;
-            self._desiredCol = -1;
-            self._desiredX = -1;
-            self._syncMirror();
-            self.scheduleRender();
-          }
-        ),
-        selectionEnd: prop(
-          () => self._selEnd,
-          (v) => {
-            const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
-            self._selEnd = n;
-            if (self._selStart > n) self._selStart = n;
-            self._desiredCol = -1;
-            self._desiredX = -1;
-            self._syncMirror();
-            self.scheduleRender();
-          }
-        ),
-        selectionDirection: prop(
-          () => self._selDir,
-          (v) => {
-            self._selDir = (v === 'forward' || v === 'backward') ? v : 'none';
-            self._syncMirror();
-          }
-        ),
-        disabled: prop(
-          () => self._disabled,
-          (v) => {
-            self._disabled = !!v;
-            self.inputEl.disabled = self._disabled;
-            self.scheduleRender();
-          }
-        ),
-        readOnly: prop(
-          () => self._readOnly,
-          (v) => {
-            self._readOnly = !!v;
-            self.inputEl.readOnly = self._readOnly;
-            self.scheduleRender();
-          }
-        ),
-        placeholder: prop(
-          () => self._placeholder,
-          (v) => {
-            self._placeholder = String(v == null ? '' : v);
-            self.placeholderEl.textContent = self._placeholder;
-            self.scheduleRender();
-          }
-        ),
+        selectionStart: prop(() => self._selStart, (v) => setSelEdge(true, v)),
+        selectionEnd: prop(() => self._selEnd, (v) => setSelEdge(false, v)),
+        selectionDirection: prop(() => self._selDir, (v) => {
+          self._selDir = (v === 'forward' || v === 'backward') ? v : 'none';
+          self._syncMirror();
+        }),
+        disabled: prop(() => self._disabled, (v) => { self._disabled = self.inputEl.disabled = !!v; self.scheduleRender(); }),
+        readOnly: prop(() => self._readOnly, (v) => { self._readOnly = self.inputEl.readOnly = !!v; self.scheduleRender(); }),
+        placeholder: prop(() => self._placeholder, (v) => {
+          self._placeholder = self.placeholderEl.textContent = String(v == null ? '' : v);
+          self.scheduleRender();
+        }),
         scrollTop: prop(
           () => (self._pendingScrollTop !== null ? self._pendingScrollTop : self._getNativeScrollTop()),
           (v) => {
@@ -3065,30 +2890,21 @@
             self.scheduleRender();
           }
         ),
-        scrollHeight: prop(() => {
-          self._readMetrics();
-          self._syncRowLayout();
-          return self._scrollHeightPx();
-        }),
+        scrollHeight: prop(() => { self._readMetrics(); self._syncRowLayout(); return self._scrollHeightPx(); }),
         isComposing: prop(() => self._isComposing)
       });
 
       Object.assign(host, {
         setSelectionRange(start, end, direction) {
           const len = self.buffer.totalLength;
-          const s = clamp(_floor(Number(start) || 0), 0, len);
-          const e = clamp(_floor(Number(end) || 0), s, len);
-          self._selStart = s;
-          self._selEnd = e;
+          self._selStart = clamp(_floor(Number(start) || 0), 0, len);
+          self._selEnd = clamp(_floor(Number(end) || 0), self._selStart, len);
           self._selDir = (direction === 'forward' || direction === 'backward') ? direction : 'none';
-          self._desiredCol = -1;
-          self._desiredX = -1;
+          self._desiredCol = self._desiredX = -1;
           self._syncMirror();
           self.scheduleRender();
         },
-        select() {
-          self._setSel(0, self.buffer.totalLength, 'forward', true);
-        },
+        select() { self._setSel(0, self.buffer.totalLength, 'forward', true); },
         setRangeText(replacement, start, end, selectMode) {
           self.applyTransaction(
             typeof start === 'number' ? start : self._selStart,
@@ -3143,7 +2959,7 @@
           this._compDedupText = '';
         }
       };
-      const qm = (this.win && typeof this.win.queueMicrotask === 'function')
+      const qm = (this.win && _fn(this.win.queueMicrotask))
         ? this.win.queueMicrotask.bind(this.win)
         : (typeof queueMicrotask === 'function' ? queueMicrotask : null);
       if (qm) {
@@ -3158,7 +2974,7 @@
       this._dragging = false;
       this._stopDragAutoScroll();
       this._resetCompositionState();
-      if (this._rafId && typeof this.win.cancelAnimationFrame === 'function') {
+      if (this._rafId && _fn(this.win.cancelAnimationFrame)) {
         this.win.cancelAnimationFrame(this._rafId);
         this._rafId = 0;
       }
@@ -3168,13 +2984,13 @@
         this._ro.disconnect();
         this._ro = null;
       }
-      if (this.win && typeof this.win.removeEventListener === 'function') {
+      if (this.win && _fn(this.win.removeEventListener)) {
         this.win.removeEventListener('mousemove', this._onMouseMove);
         this.win.removeEventListener('mouseup', this._onMouseUp);
         if (this._onWindowBlur) this.win.removeEventListener('blur', this._onWindowBlur);
       }
       const parent = this.host.parentElement || this.doc;
-      if (parent && typeof parent.removeEventListener === 'function') {
+      if (parent && _fn(parent.removeEventListener)) {
         if (this._onDefaultKeyDown) parent.removeEventListener('keydown', this._onDefaultKeyDown);
         if (this._onDefaultPaste) parent.removeEventListener('paste', this._onDefaultPaste);
       }
@@ -3223,13 +3039,13 @@
       if (val !== null && val !== '') inputEl.setAttribute(attr, val);
     }
 
-    if (textareaEl.id && typeof doc.querySelector === 'function') {
+    if (textareaEl.id && _fn(doc.querySelector)) {
       const label = doc.querySelector('label[for="' + textareaEl.id + '"]');
       if (label) {
-        let labelId = label.id || (typeof label.getAttribute === 'function' ? label.getAttribute('id') : '') || '';
+        let labelId = label.id || (_fn(label.getAttribute) ? label.getAttribute('id') : '') || '';
         if (!labelId) {
           labelId = textareaEl.id + '-label';
-          if (typeof label.setAttribute === 'function') label.setAttribute('id', labelId);
+          if (_fn(label.setAttribute)) label.setAttribute('id', labelId);
           else label.id = labelId;
         }
         const existing = String(inputEl.getAttribute('aria-labelledby') || '').trim();
@@ -3266,7 +3082,7 @@
         instance.scheduleRender();
       }
     };
-    if (typeof host.removeAttribute === 'function') {
+    if (_fn(host.removeAttribute)) {
       const origRemoveAttribute = host.removeAttribute.bind(host);
       host.removeAttribute = function (name) {
         if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {
@@ -3280,109 +3096,48 @@
     return host;
   }
 
-  function isVirtualEditor(el) {
-    return !!(el && el.__sykiVirtualEditor);
-  }
-
+  const _ve = (el) => el && el.__sykiVirtualEditor;
+  const _val = (el) => (el && typeof el.value === 'string' ? el.value : '');
+  const isVirtualEditor = (el) => !!_ve(el);
   function resolveEditorElement(node) {
     if (!node) return null;
     if (node.__sykiVirtualEditor) return node;
-    if (typeof node.closest === 'function') {
-      const host = node.closest('.syki-ve');
-      if (host && host.__sykiVirtualEditor) return host;
-    }
-    return null;
+    const host = _fn(node.closest) ? node.closest('.syki-ve') : null;
+    return host && host.__sykiVirtualEditor ? host : null;
   }
-
-  function getLastEdit(el) {
-    return el && el.__sykiVirtualEditor ? el.__sykiVirtualEditor.getLastEdit() : null;
-  }
-
-  function slice(el, start, end) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.slice(start, end);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.slice(start, end);
-  }
-
-  function charAt(el, index) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.charAt(index);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.charAt(index);
-  }
-
-  function charCodeAt(el, index) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.charCodeAt(index);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.charCodeAt(index);
-  }
-
+  const getLastEdit = (el) => (_ve(el) ? _ve(el).getLastEdit() : null);
+  const slice = (el, start, end) => (_ve(el) ? _ve(el).slice(start, end) : _val(el).slice(start, end));
+  const charAt = (el, index) => (_ve(el) ? _ve(el).charAt(index) : _val(el).charAt(index));
+  const charCodeAt = (el, index) => (_ve(el) ? _ve(el).charCodeAt(index) : _val(el).charCodeAt(index));
   function getLineCount(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLineCount();
-    const v = el && typeof el.value === 'string' ? el.value : '';
+    if (_ve(el)) return _ve(el).getLineCount();
+    const v = _val(el);
     if (!v) return 1;
     let count = 1;
     for (let i = v.indexOf('\n'); i !== -1; i = v.indexOf('\n', i + 1)) count++;
     return count;
   }
-
-  function getLength(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLength();
-    return el && typeof el.value === 'string' ? el.value.length : 0;
-  }
-
+  const getLength = (el) => (_ve(el) ? _ve(el).getLength() : _val(el).length);
   function getCharCount(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getCharCount();
-    const v = el && typeof el.value === 'string' ? el.value : '';
+    if (_ve(el)) return _ve(el).getCharCount();
+    const v = _val(el);
     return v.length - countSurrogatePairsInStr(v);
   }
-
   function offsetToLineCol(el, offset) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.offsetToLineCol(offset);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    const pos = clamp(_floor(offset), 0, v.length);
-    let line = 0;
-    let lastNl = -1;
-    for (let i = v.indexOf('\n'); i !== -1 && i < pos; i = v.indexOf('\n', i + 1)) {
-      line++;
-      lastNl = i;
-    }
-    return { line: line, col: pos - lastNl - 1 };
+    if (_ve(el)) return _ve(el).offsetToLineCol(offset);
+    const v = _val(el), pos = clamp(_floor(offset), 0, v.length);
+    let line = 0, lastNl = -1;
+    for (let i = v.indexOf('\n'); i !== -1 && i < pos; i = v.indexOf('\n', i + 1)) { line++; lastNl = i; }
+    return { line, col: pos - lastNl - 1 };
   }
-
-  function getLineTopPx(el, lineIndex) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLineTopPx(lineIndex);
-    return NaN;
-  }
-
-  function getLayoutRevision(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLayoutRevision();
-    return null;
-  }
+  const getLineTopPx = (el, lineIndex) => (_ve(el) ? _ve(el).getLineTopPx(lineIndex) : NaN);
+  const getLayoutRevision = (el) => (_ve(el) ? _ve(el).getLayoutRevision() : null);
 
   const api = {
-    OVERSCAN_LINES: OVERSCAN_LINES,
-    MIRROR_FULL_MAX_CHARS: MIRROR_FULL_MAX_CHARS,
-    MIRROR_WINDOW_RADIUS_LINES: MIRROR_WINDOW_RADIUS_LINES,
-    COMPOSITION_RESET_EVENT: COMPOSITION_RESET_EVENT,
-    LineBuffer: LineBuffer,
-    ViewportRenderer: ViewportRenderer,
-    SelectionOverlay: SelectionOverlay,
-    FindOverlay: FindOverlay,
-    InputSink: InputSink,
-    VirtualEditorInstance: VirtualEditorInstance,
-    mount: mount,
-    isVirtualEditor: isVirtualEditor,
-    resolveEditorElement: resolveEditorElement,
-    getLastEdit: getLastEdit,
-    slice: slice,
-    charAt: charAt,
-    charCodeAt: charCodeAt,
-    getLineCount: getLineCount,
-    getLength: getLength,
-    getCharCount: getCharCount,
-    offsetToLineCol: offsetToLineCol,
-    getLineTopPx: getLineTopPx,
-    getLayoutRevision: getLayoutRevision
+    OVERSCAN_LINES, MIRROR_FULL_MAX_CHARS, MIRROR_WINDOW_RADIUS_LINES, COMPOSITION_RESET_EVENT,
+    LineBuffer, ViewportRenderer, SelectionOverlay, FindOverlay, InputSink, VirtualEditorInstance,
+    mount, isVirtualEditor, resolveEditorElement, getLastEdit, slice, charAt, charCodeAt,
+    getLineCount, getLength, getCharCount, offsetToLineCol, getLineTopPx, getLayoutRevision
   };
 
   global.VirtualEditor = api;
