@@ -92,8 +92,8 @@ export function escapeRegExp(str) {
 const BINARY_FILE_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.ico', '.svg', '.webp', '.bmp',
   '.woff', '.woff2', '.ttf', '.otf', '.eot',
-  '.wav', '.mp3', '.ogg', '.webm', '.bin', '.onnx', '.gguf',
-  '.zip', '.tar', '.gz', '.exe', '.dll', '.pdf', '.lock',
+  '.wav', '.mp3', '.ogg', '.flac', '.webm', '.bin', '.onnx', '.gguf',
+  '.zip', '.tar', '.gz', '.7z', '.exe', '.dll', '.so', '.dylib', '.pdb', '.lib', '.pdf', '.lock',
 ]);
 
 export function walkNonBinaryFiles(dir, excludePaths, options = {}) {

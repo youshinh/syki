@@ -31,75 +31,180 @@ function createMockClassList(initial = [], opts = {}) {
       return next;
     },
     contains: (c) => classes.has(c),
+    toArray: () => Array.from(classes),
   };
+}
+
+function splitSelectorOutsideBrackets(raw, delimiter) {
+  const out = [];
+  let cur = '';
+  let sq = 0;
+  let paren = 0;
+  let quote = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < raw.length) {
+        cur += raw[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '[') sq++;
+    else if (ch === ']' && sq > 0) sq--;
+    else if (ch === '(') paren++;
+    else if (ch === ')' && paren > 0) paren--;
+    if (sq === 0 && paren === 0 && ch === delimiter) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function tokenizeComplexSelector(sel) {
+  const tokens = [];
+  let cur = '';
+  let pendingComb = null;
+  let sq = 0;
+  let paren = 0;
+  let quote = null;
+  const s = sel.trim();
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < s.length) {
+        cur += s[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '[') sq++;
+    else if (ch === ']' && sq > 0) sq--;
+    else if (ch === '(') paren++;
+    else if (ch === ')' && paren > 0) paren--;
+    if (sq === 0 && paren === 0) {
+      if (ch === '>') {
+        if (cur) {
+          tokens.push({ sel: cur, comb: pendingComb });
+          cur = '';
+        }
+        pendingComb = '>';
+        continue;
+      }
+      if (/\s/.test(ch)) {
+        if (cur) {
+          tokens.push({ sel: cur, comb: pendingComb });
+          cur = '';
+          pendingComb = ' ';
+        }
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur) tokens.push({ sel: cur, comb: pendingComb });
+  return tokens;
+}
+
+function matchesCompoundSelector(node, sel) {
+  if (!node || !sel) return false;
+  let remaining = sel.trim();
+  if (!remaining) return false;
+
+  // Pseudo-classes like :not([disabled]) or :not(.hidden) or :not([tabindex="-1"])
+  const notRe = /:not\(([^)]+)\)/g;
+  let nm;
+  while ((nm = notRe.exec(remaining))) {
+    const inner = nm[1].trim();
+    if (inner === '[disabled]' && node.disabled) return false;
+    if (inner.startsWith('.') && node.classList && node.classList.contains(inner.slice(1))) return false;
+    if (inner.startsWith('[') && matchesCompoundSelector(node, inner)) return false;
+  }
+  remaining = remaining.replace(notRe, '');
+
+  // Attribute selector(s): [attr] or [attr="val"] or [attr='val']
+  const attrRe = /\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+  let am;
+  while ((am = attrRe.exec(remaining))) {
+    const attrName = am[1].trim();
+    const wantVal = am[2] !== undefined ? am[2] : (am[3] !== undefined ? am[3] : am[4]);
+    const actual = typeof node.getAttribute === 'function' ? node.getAttribute(attrName) : null;
+    if (wantVal === undefined) {
+      if (actual === null || actual === undefined) return false;
+    } else if (actual !== wantVal) {
+      return false;
+    }
+  }
+  remaining = remaining.replace(attrRe, '');
+
+  // ID selector: #id
+  const idMatch = remaining.match(/#([A-Za-z0-9_-]+)/);
+  if (idMatch) {
+    if (node.id !== idMatch[1]) return false;
+    remaining = remaining.replace(/#[A-Za-z0-9_-]+/g, '');
+  }
+
+  // Class selectors: .a.b
+  const clsMatches = remaining.match(/\.([A-Za-z0-9_-]+)/g);
+  if (clsMatches) {
+    for (const cm of clsMatches) {
+      const cls = cm.slice(1);
+      const hasCls = (node.classList && typeof node.classList.contains === 'function' && node.classList.contains(cls))
+        || String(node.className || '').split(/\s+/).includes(cls);
+      if (!hasCls) return false;
+    }
+    remaining = remaining.replace(/\.[A-Za-z0-9_-]+/g, '');
+  }
+
+  // Tag selector
+  const tag = remaining.trim();
+  if (tag && tag !== '*') {
+    if (String(node.tagName || '').toUpperCase() !== tag.toUpperCase()) return false;
+  }
+
+  return true;
+}
+
+function matchComplexTokens(node, tokens, idx) {
+  if (!node || !matchesCompoundSelector(node, tokens[idx].sel)) return false;
+  if (idx === 0) return true;
+  const comb = tokens[idx].comb;
+  if (comb === '>') {
+    return matchComplexTokens(node.parentElement || node.parentNode, tokens, idx - 1);
+  }
+  let cur = node.parentElement || node.parentNode;
+  while (cur) {
+    if (matchComplexTokens(cur, tokens, idx - 1)) return true;
+    cur = cur.parentElement || cur.parentNode;
+  }
+  return false;
 }
 
 function matchesSimpleSelector(node, rawSelector) {
   if (!node || !rawSelector) return false;
-  const parts = String(rawSelector).split(',').map((s) => s.trim()).filter(Boolean);
+  const parts = splitSelectorOutsideBrackets(String(rawSelector), ',');
   for (const part of parts) {
-    // Handle descendant combinator minimally by matching last segment if no complex combinator
-    const sel = part.trim();
-    if (!sel) continue;
-    let remaining = sel;
-    let ok = true;
-
-    // Pseudo-classes like :not([disabled]) or :not(.hidden) or :not([tabindex="-1"])
-    const notRe = /:not\(([^)]+)\)/g;
-    let nm;
-    while ((nm = notRe.exec(remaining))) {
-      const inner = nm[1].trim();
-      if (inner === '[disabled]' && node.disabled) { ok = false; break; }
-      if (inner.startsWith('.') && node.classList && node.classList.contains(inner.slice(1))) { ok = false; break; }
-      if (inner.startsWith('[') && matchesSimpleSelector(node, inner)) { ok = false; break; }
-    }
-    if (!ok) continue;
-    remaining = remaining.replace(notRe, '');
-
-    // Attribute selector(s): [attr] or [attr="val"] or [attr='val']
-    const attrRe = /\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
-    let am;
-    while ((am = attrRe.exec(remaining))) {
-      const attrName = am[1].trim();
-      const wantVal = am[2] !== undefined ? am[2] : (am[3] !== undefined ? am[3] : am[4]);
-      const actual = typeof node.getAttribute === 'function' ? node.getAttribute(attrName) : null;
-      if (wantVal === undefined) {
-        if (actual === null || actual === undefined) { ok = false; break; }
-      } else if (actual !== wantVal) {
-        ok = false; break;
-      }
-    }
-    if (!ok) continue;
-    remaining = remaining.replace(attrRe, '');
-
-    // ID selector: #id
-    const idMatch = remaining.match(/#([A-Za-z0-9_-]+)/);
-    if (idMatch) {
-      if (node.id !== idMatch[1]) continue;
-      remaining = remaining.replace(/#[A-Za-z0-9_-]+/g, '');
-    }
-
-    // Class selectors: .a.b
-    const clsMatches = remaining.match(/\.([A-Za-z0-9_-]+)/g);
-    if (clsMatches) {
-      let allClasses = true;
-      for (const cm of clsMatches) {
-        const cls = cm.slice(1);
-        const hasCls = (node.classList && typeof node.classList.contains === 'function' && node.classList.contains(cls))
-          || String(node.className || '').split(/\s+/).includes(cls);
-        if (!hasCls) { allClasses = false; break; }
-      }
-      if (!allClasses) continue;
-      remaining = remaining.replace(/\.[A-Za-z0-9_-]+/g, '');
-    }
-
-    // Tag selector
-    const tag = remaining.trim();
-    if (tag && tag !== '*') {
-      if (String(node.tagName || '').toUpperCase() !== tag.toUpperCase()) continue;
-    }
-
-    return true;
+    const tokens = tokenizeComplexSelector(part);
+    if (tokens.length === 0) continue;
+    if (matchComplexTokens(node, tokens, tokens.length - 1)) return true;
   }
   return false;
 }
@@ -161,7 +266,12 @@ function createMockNode(tag, doc, opts = {}) {
     type: opts.type || '',
     title: '',
     placeholder: '',
-    get textContent() { return textContentValue; },
+    get textContent() {
+      if (opts.aggregateTextContent && node.children.length > 0) {
+        return textContentValue + node.children.map((c) => (c && c.textContent) || '').join('');
+      }
+      return textContentValue;
+    },
     set textContent(v) {
       textContentValue = String(v == null ? '' : v);
       if (opts.clearChildrenOnTextContent || typeof opts.onSetTextContent === 'function') {
@@ -177,6 +287,8 @@ function createMockNode(tag, doc, opts = {}) {
     },
     disabled: false,
     hidden: false,
+    open: !!opts.open,
+    clicked: 0,
     focused: 0,
     get firstChild() { return node.children[0] || null; },
     get lastChild() { return node.children[node.children.length - 1] || null; },
@@ -211,6 +323,7 @@ function createMockNode(tag, doc, opts = {}) {
         return !!force;
       },
       contains: (c) => classes.has(c),
+      toArray: () => Array.from(classes),
     },
     setAttribute: (k, v) => {
       if (counters && typeof counters.setAttribute === 'number') counters.setAttribute++;
@@ -371,6 +484,7 @@ function createMockNode(tag, doc, opts = {}) {
     },
     onclick: null,
     click: () => {
+      node.clicked++;
       if (opts.focusOnClick && doc) doc.activeElement = node;
       const results = [];
       if (typeof node.onclick === 'function') results.push(node.onclick());
