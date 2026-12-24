@@ -5,7 +5,7 @@
   function initDeferredLlmBars(H) {
     const S = H.state;
     const {
-      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel, isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig
+      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel, isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig, customConfirm
     } = H;
 
 
@@ -2316,8 +2316,8 @@
   }
 
 
-  function askDestination() {
-    const cfg = S.config.text || {};
+  function askDestination(modelCfg) {
+    const cfg = (modelCfg && typeof modelCfg === 'object') ? modelCfg : (S.config.text || {});
     const baseUrl = String(cfg.baseUrl || '').trim();
     const model = String(cfg.model || '').trim();
     if (!baseUrl || !model || !window.LlmError) return null;
@@ -2352,8 +2352,8 @@
     return savePersistentConfig(); // a caller that goes on to send (Deep search) waits for the answer to be on disk
   }
 
-  function needsCloudConsent() {
-    const dest = askDestination();
+  function needsCloudConsent(modelCfg) {
+    const dest = askDestination(modelCfg);
     return !!dest && dest.kind === 'cloud' && !cloudConsentGiven(dest.consentKey);
   }
 
@@ -3923,6 +3923,34 @@
       return;
     }
 
+    const textCfg = S.config.text || {};
+    const cliBaseUrl = (S.config.cli && S.config.cli.baseUrl) || textCfg.baseUrl || 'http://localhost:11434';
+    const effectiveCliConfig = {
+      baseUrl: cliBaseUrl,
+      model: (S.config.cli && S.config.cli.model) || textCfg.model || 'qwen2.5:latest',
+      apiKey: (S.config.cli && S.config.cli.apiKey) || borrowedApiKey(cliBaseUrl, [{ baseUrl: textCfg.baseUrl || 'http://localhost:11434', apiKey: textCfg.apiKey }]),
+      systemPrompt: (S.config.cli && S.config.cli.systemPrompt) || ''
+    };
+
+    if (!window.LlmError && typeof ensureFeature === 'function') {
+      await ensureFeature('ai');
+    }
+
+    if (typeof needsCloudConsent === 'function' && needsCloudConsent(effectiveCliConfig)) {
+      const dest = askDestination(effectiveCliConfig);
+      const allowed = typeof customConfirm === 'function'
+        ? await customConfirm(t('askConsentText', { host: dest ? dest.host : '' }), { okLabel: t('askConsentAllow'), safeDefault: true })
+        : false;
+      if (!allowed) {
+        if (S.cliFilterInput) S.cliFilterInput.focus();
+        return;
+      }
+      if (dest && dest.kind === 'cloud') {
+        await rememberCloudConsent(dest.consentKey);
+        if (typeof renderCloudConsentRow === 'function') renderCloudConsentRow();
+      }
+    }
+
     isAiCliGenerating = true;
     updateCliFilterBarModeUI();
     if (S.cliFilterInput) S.cliFilterInput.disabled = true;
@@ -3966,13 +3994,6 @@
           }
         });
 
-        const cliBaseUrl = (S.config.cli && S.config.cli.baseUrl) || S.config.text.baseUrl || 'http://localhost:11434';
-        const effectiveCliConfig = {
-          baseUrl: cliBaseUrl,
-          model: (S.config.cli && S.config.cli.model) || S.config.text.model || 'qwen2.5:latest',
-          apiKey: (S.config.cli && S.config.cli.apiKey) || borrowedApiKey(cliBaseUrl, [{ baseUrl: S.config.text.baseUrl || 'http://localhost:11434', apiKey: S.config.text.apiKey }]),
-          systemPrompt: (S.config.cli && S.config.cli.systemPrompt) || ''
-        };
         const isCloudCli = typeof isCloudEndpoint === 'function' ? isCloudEndpoint(effectiveCliConfig) : false;
         const sanitizedFileName = activeFileName ? activeFileName.replace(/[\r\n]+/g, ' ') : '';
         const ctxMarker = '\n\nContext (fileName): ';
@@ -4076,7 +4097,10 @@
     } catch (e) {
       resetCliFilterUI();
       if (!(e && e.alreadyNotified)) {
-        showMessage(t('cliError', { err: (e && e.message) || String(e) }), 5000, { important: true });
+        const rawErr = (e && e.message) || String(e);
+        const safeErr = typeof redactLlmSecrets === 'function' ? redactLlmSecrets(rawErr) : rawErr;
+        const friendlyErr = typeof plainLlmError === 'function' ? plainLlmError(safeErr, effectiveCliConfig) : safeErr;
+        showMessage(t('cliError', { err: friendlyErr }), 5000, { important: true });
       }
       if (S.cliFilterInput) {
         S.cliFilterInput.focus();
@@ -4189,14 +4213,11 @@
         const decision = res.decision || null;
         const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
         const subject = (decision && decision.subject) || '';
-        const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
+        const reason = goErr((decision && decision.reason) || res.error || 'Blocked by security policy');
 
-        if (verdict === 'ask' && subject && typeof window.backend.approveProgram === 'function' && typeof window.confirm === 'function') {
-          const isJa = (S.config.general && S.config.general.language) === 'ja';
-          const promptMsg = isJa
-            ? `未承認プログラム「${subject}」の実行を許可しますか？\n\n理由: ${reason}\nコマンド: ${cmdStr}\n\n（承認すると信頼レジストリに保存され、次回以降は確認なしで実行できます）`
-            : `Allow executing unapproved program "${subject}"?\n\nReason: ${reason}\nCommand: ${cmdStr}\n\n(Once approved, it is saved in the trust registry for future runs.)`;
-          if (window.confirm(promptMsg)) {
+        if (verdict === 'ask' && subject && typeof window.backend.approveProgram === 'function' && typeof customConfirm === 'function') {
+          const promptMsg = t('cliApproveProgramPrompt', { subject, reason, cmd: cmdStr });
+          if (await customConfirm(promptMsg, { okLabel: t('cliApproveProgramOk'), multiline: true, safeDefault: true })) {
             await window.backend.approveProgram(subject);
             const retryReqId = genReqId('cli_');
             activeCliReqId = retryReqId;
@@ -4212,7 +4233,7 @@
       if (res && res.allowed === false) {
         const decision = res.decision || null;
         const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
-        const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
+        const reason = goErr((decision && decision.reason) || res.error || 'Blocked by security policy');
         showMessage(t('cliBlockedError', { reason }), 6000, { important: true });
         reopenCliFilterAfterError(verdict === 'ask' ? 'warn' : 'blocked', cmdStr);
         return;
