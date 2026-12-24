@@ -167,6 +167,31 @@
     'saveQcThemeCache'
   ]);
 
+  const DEFAULT_TIMEOUT_MS = 30000;
+  const EXTENDED_BLOCKING_TIMEOUT_MS = 300000;
+
+  // Per-method RPC timeout policy (ms).
+  // 0 disables the timeout for user-paced native OS dialogs so slow user
+  // interaction never triggers false RPC timeouts or desynchronizes dialog state.
+  // Extended finite budgets cover long-running blocking backend operations.
+  const DEFAULT_METHOD_TIMEOUTS = Object.freeze({
+    // User-paced native OS dialogs (untimed)
+    saveFileAs: 0,
+    exportPlainTextAs: 0,
+    openFile: 0,
+    openFolder: 0,
+    pickFilePath: 0,
+    ptyPickFolder: 0,
+    printPickPdfPath: 0,
+    printSystem: 0,
+
+    // Long-running blocking backend operations (extended finite timeout)
+    printPreview: EXTENDED_BLOCKING_TIMEOUT_MS,
+    printSavePdf: EXTENDED_BLOCKING_TIMEOUT_MS,
+    semanticUpdate: EXTENDED_BLOCKING_TIMEOUT_MS,
+    transcribeVoiceCache: EXTENDED_BLOCKING_TIMEOUT_MS
+  });
+
   function parseIncomingMessage(raw) {
     if (typeof raw === 'string') {
       try {
@@ -373,7 +398,29 @@
     const webview = opts.webview !== undefined
       ? opts.webview
       : (targetWindow && targetWindow.chrome ? targetWindow.chrome.webview : null);
-    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 30000;
+    const rawDefaultTimeout = Number(opts.timeoutMs);
+    const defaultTimeoutMs = Number.isFinite(rawDefaultTimeout) && rawDefaultTimeout > 0
+      ? rawDefaultTimeout
+      : DEFAULT_TIMEOUT_MS;
+    const customMethodTimeouts = opts.methodTimeouts && typeof opts.methodTimeouts === 'object'
+      ? opts.methodTimeouts
+      : null;
+
+    function resolveMethodTimeoutMs(method) {
+      const hasCustom =
+        customMethodTimeouts &&
+        Object.prototype.hasOwnProperty.call(customMethodTimeouts, method) &&
+        customMethodTimeouts[method] !== undefined;
+      const raw = hasCustom
+        ? customMethodTimeouts[method]
+        : (Object.prototype.hasOwnProperty.call(DEFAULT_METHOD_TIMEOUTS, method)
+          ? DEFAULT_METHOD_TIMEOUTS[method]
+          : defaultTimeoutMs);
+      if (raw === null) return 0;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return defaultTimeoutMs;
+      return num > 0 ? num : 0;
+    }
 
     let nextSeq = 1;
     let disposed = false;
@@ -458,14 +505,15 @@
 
     function sendRpc(method, dispatchFn) {
       const id = String(nextSeq++);
+      const methodTimeoutMs = resolveMethodTimeoutMs(method);
       return new Promise((resolve, reject) => {
         const entry = { resolve, reject, timer: null };
-        if (timeoutMs > 0) {
+        if (methodTimeoutMs > 0) {
           entry.timer = setTimeout(() => {
             if (!pending.has(id)) return;
             pending.delete(id);
-            reject(new Error(`RPC timeout after ${timeoutMs}ms: ${method}`));
-          }, timeoutMs);
+            reject(new Error(`RPC timeout after ${methodTimeoutMs}ms: ${method}`));
+          }, methodTimeoutMs);
         }
         pending.set(id, entry);
         try {
@@ -542,7 +590,7 @@
     return proxy;
   }
 
-  const api = { createPostMessageBackendProxy, KEPT_METHODS };
+  const api = { createPostMessageBackendProxy, KEPT_METHODS, DEFAULT_METHOD_TIMEOUTS };
   if (global) global.SykiBackendProxy = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
