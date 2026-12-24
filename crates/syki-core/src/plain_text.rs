@@ -725,6 +725,7 @@ fn strip_inline(input: &str) -> String {
     let bytes = input.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
+    let mut runs: Vec<DelimiterRun> = Vec::new();
     let mut i = 0;
 
     while i < n {
@@ -795,34 +796,41 @@ fn strip_inline(input: &str) -> String {
                 }
             }
 
-            // Bold/italic with `*` or `_`
+            // Bold/italic with `*` or `_`: collect delimiter runs for linear stack resolution.
             b'*' | b'_' => {
                 let delim_ch = bytes[i];
-                // Do not start `_` emphasis in the middle of an ASCII word (e.g. `foo_bar_baz`)
-                // or between non-ASCII alphanumeric text and an ASCII word (e.g. `日本語_foo_bar_日本語`).
-                let forbid_open = if delim_ch == b'_' {
-                    let prev_char = input[..i].chars().next_back();
-                    let mut run_end = i;
-                    while run_end < n && bytes[run_end] == b'_' && run_end - i < 3 {
-                        run_end += 1;
-                    }
-                    let next_char = input[run_end..].chars().next();
-                    prev_char.is_some_and(is_ascii_word_char)
-                        || (prev_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric())
-                            && next_char.is_some_and(|c| c.is_ascii_alphanumeric()))
-                } else {
-                    false
-                };
-
-                if !forbid_open {
-                    if let Some((inner, end)) = parse_emphasis(input, i, delim_ch) {
-                        out.push_str(&strip_inline(inner));
-                        i = end;
-                        continue;
-                    }
+                let mut run_end = i;
+                while run_end < n && bytes[run_end] == delim_ch {
+                    run_end += 1;
                 }
-                out.push(delim_ch as char);
-                i += 1;
+                let run_len = run_end - i;
+                let prev_char = input[..i].chars().next_back();
+                let next_char = input[run_end..].chars().next();
+                let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
+                let next_is_ws = next_char.is_none_or(char::is_whitespace);
+                let prev_is_open_punct = prev_char.is_some_and(is_opening_punctuation);
+                let prev_is_closing_punct = prev_char.is_some_and(is_closing_punctuation);
+                let next_is_closing_punct = next_char.is_some_and(is_closing_punctuation);
+
+                let can_open = !next_is_ws
+                    && !next_is_closing_punct
+                    && (delim_ch != b'_' || !forbid_underscore_open(prev_char, next_char));
+                let can_close = !prev_is_ws
+                    && !prev_is_open_punct
+                    && (delim_ch != b'_' || !forbid_underscore_close(prev_char, next_char));
+
+                let out_start = out.len();
+                out.push_str(&input[i..run_end]);
+                runs.push(DelimiterRun {
+                    marker: delim_ch,
+                    out_start,
+                    orig_len: run_len,
+                    remaining: run_len,
+                    can_open,
+                    can_close,
+                    prev_is_closing_punct,
+                });
+                i = run_end;
             }
 
             _ => {
@@ -833,7 +841,30 @@ fn strip_inline(input: &str) -> String {
         }
     }
 
-    out
+    if runs.is_empty() {
+        return out;
+    }
+
+    // Clear `can_open` on closers after closing punctuation when no later closer exists
+    // for the same marker, matching `installCjkEmphasisRules` in `preview_markdown.js`.
+    let mut has_later_star_closer = false;
+    let mut has_later_underscore_closer = false;
+    for run in runs.iter_mut().rev() {
+        let has_later = if run.marker == b'*' {
+            &mut has_later_star_closer
+        } else {
+            &mut has_later_underscore_closer
+        };
+        if run.can_close && run.can_open && run.prev_is_closing_punct && !*has_later {
+            run.can_open = false;
+        }
+        if run.can_close {
+            *has_later = true;
+        }
+    }
+
+    resolve_emphasis_runs(&mut runs);
+    strip_consumed_delimiters(out, &runs)
 }
 
 fn is_ascii_word_char(c: char) -> bool {
@@ -985,8 +1016,6 @@ fn parse_angle_construct(s: &str, start: usize) -> Option<(&str, usize)> {
     None
 }
 
-const MAX_NESTED_EMPHASIS_DEPTH: usize = 8;
-
 fn is_opening_punctuation(c: char) -> bool {
     matches!(
         c,
@@ -1014,11 +1043,43 @@ fn is_opening_punctuation(c: char) -> bool {
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DelimSearch<'a> {
-    Matched(&'a str, usize),
-    HitOuterCloser,
-    NoMatchEof,
+fn is_closing_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        ')' | ']'
+            | '}'
+            | '\u{00BB}'
+            | '\u{2019}'
+            | '\u{201D}'
+            | '\u{203A}'
+            | '\u{3009}'
+            | '\u{300B}'
+            | '\u{300D}'
+            | '\u{300F}'
+            | '\u{3011}'
+            | '\u{3015}'
+            | '\u{3017}'
+            | '\u{3019}'
+            | '\u{301B}'
+            | '\u{301E}'
+            | '\u{301F}'
+            | '\u{FF09}'
+            | '\u{FF3D}'
+            | '\u{FF5D}'
+            | '\u{FF60}'
+            | '\u{FF63}'
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DelimiterRun {
+    marker: u8,
+    out_start: usize,
+    orig_len: usize,
+    remaining: usize,
+    can_open: bool,
+    can_close: bool,
+    prev_is_closing_punct: bool,
 }
 
 fn forbid_underscore_open(prev_char: Option<char>, next_char: Option<char>) -> bool {
@@ -1027,46 +1088,90 @@ fn forbid_underscore_open(prev_char: Option<char>, next_char: Option<char>) -> b
             && next_char.is_some_and(|c| c.is_ascii_alphanumeric()))
 }
 
-fn parse_delimited_with_boundary<'a>(
-    s: &'a str,
-    start: usize,
-    delim: &str,
-    forbid_mid_word_close: bool,
-) -> Option<(&'a str, usize)> {
-    match parse_delimited_with_boundary_depth(s, start, delim, forbid_mid_word_close, 0, 0) {
-        DelimSearch::Matched(inner, end) => Some((inner, end)),
-        DelimSearch::HitOuterCloser | DelimSearch::NoMatchEof => None,
-    }
+fn forbid_underscore_close(prev_char: Option<char>, next_char: Option<char>) -> bool {
+    next_char.is_some_and(is_ascii_word_char)
+        || (prev_char.is_some_and(|c| c.is_ascii_alphanumeric())
+            && next_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric()))
 }
 
-fn advance_nested_emphasis(
-    s: &str,
-    i: usize,
-    run_end: usize,
-    delim_ch: u8,
-    depth: usize,
-    dlen: usize,
-    try_nested: bool,
-) -> Option<usize> {
-    if try_nested && depth < MAX_NESTED_EMPHASIS_DEPTH {
-        match parse_emphasis_depth(s, i, delim_ch, depth + 1, dlen) {
-            DelimSearch::Matched(_, nested_end) => Some(nested_end),
-            DelimSearch::HitOuterCloser => Some(run_end),
-            DelimSearch::NoMatchEof => None,
+fn resolve_emphasis_runs(runs: &mut [DelimiterRun]) {
+    let mut open_stack: Vec<usize> = Vec::new();
+
+    for idx in 0..runs.len() {
+        let has_prior_opener = open_stack
+            .iter()
+            .any(|&open_idx| runs[open_idx].marker == runs[idx].marker);
+        if runs[idx].can_open && !has_prior_opener {
+            runs[idx].can_close = false;
         }
-    } else {
-        Some(run_end)
+
+        while runs[idx].can_close && runs[idx].remaining > 0 {
+            let closer = runs[idx];
+            let mut exact_pos: Option<usize> = None;
+            let mut fallback_pos: Option<usize> = None;
+
+            for (stack_pos, &open_idx) in open_stack.iter().enumerate().rev() {
+                let opener = runs[open_idx];
+                if opener.marker != closer.marker || opener.remaining == 0 {
+                    continue;
+                }
+                if ((opener.can_open && opener.can_close) || (closer.can_open && closer.can_close))
+                    && (opener.orig_len + closer.orig_len).is_multiple_of(3)
+                    && (!opener.orig_len.is_multiple_of(3) || !closer.orig_len.is_multiple_of(3))
+                {
+                    continue;
+                }
+                if fallback_pos.is_none() {
+                    fallback_pos = Some(stack_pos);
+                }
+                if opener.remaining == closer.remaining {
+                    exact_pos = Some(stack_pos);
+                    break;
+                }
+            }
+
+            let Some(match_stack_pos) = exact_pos.or(fallback_pos) else {
+                break;
+            };
+
+            let open_idx = open_stack[match_stack_pos];
+            let matched = runs[open_idx].remaining.min(runs[idx].remaining);
+            runs[open_idx].remaining -= matched;
+            runs[idx].remaining -= matched;
+
+            if runs[open_idx].remaining == 0 {
+                open_stack.truncate(match_stack_pos);
+            } else {
+                open_stack.truncate(match_stack_pos + 1);
+            }
+        }
+
+        if runs[idx].can_open && runs[idx].remaining > 0 {
+            open_stack.push(idx);
+        }
     }
 }
 
-fn parse_delimited_with_boundary_depth<'a>(
-    s: &'a str,
-    start: usize,
-    delim: &str,
-    forbid_mid_word_close: bool,
-    depth: usize,
-    outer_dlen: usize,
-) -> DelimSearch<'a> {
+fn strip_consumed_delimiters(out: String, runs: &[DelimiterRun]) -> String {
+    if runs.iter().all(|r| r.remaining == r.orig_len) {
+        return out;
+    }
+
+    let mut stripped = String::with_capacity(out.len());
+    let mut cursor = 0usize;
+    for run in runs {
+        let consumed = run.orig_len - run.remaining;
+        if consumed == 0 {
+            continue;
+        }
+        stripped.push_str(&out[cursor..run.out_start + run.remaining]);
+        cursor = run.out_start + run.orig_len;
+    }
+    stripped.push_str(&out[cursor..]);
+    stripped
+}
+
+fn parse_delimited<'a>(s: &'a str, start: usize, delim: &str) -> Option<(&'a str, usize)> {
     let dlen = delim.len();
     let content_start = start + dlen;
     let bytes = s.as_bytes();
@@ -1076,11 +1181,9 @@ fn parse_delimited_with_boundary_depth<'a>(
             .next()
             .is_none_or(char::is_whitespace)
     {
-        return DelimSearch::NoMatchEof;
+        return None;
     }
 
-    let delim_ch = delim.as_bytes()[0];
-    let is_emphasis_delim = delim_ch == b'*' || delim_ch == b'_';
     let mut i = content_start;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
@@ -1093,144 +1196,17 @@ fn parse_delimited_with_boundary_depth<'a>(
                 continue;
             }
         }
-        if is_emphasis_delim && bytes[i] == delim_ch && i > content_start {
-            let mut run_end = i;
-            while run_end < bytes.len() && bytes[run_end] == delim_ch {
-                run_end += 1;
-            }
-            let run_len = run_end - i;
+        if i + dlen <= bytes.len() && &bytes[i..i + dlen] == delim.as_bytes() && i > content_start {
             let prev_char = s[content_start..i].chars().next_back();
             let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
             let prev_is_open_punct = prev_char.is_some_and(is_opening_punctuation);
-            let next_char = s[run_end..].chars().next();
-            let next_is_ws = next_char.is_none_or(char::is_whitespace);
-            let close_forbidden = forbid_mid_word_close
-                && (next_char.is_some_and(is_ascii_word_char)
-                    || (prev_char.is_some_and(|c| c.is_ascii_alphanumeric())
-                        && next_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric())));
-            let can_close = !prev_is_ws && !prev_is_open_punct && !close_forbidden;
-            let can_open =
-                !next_is_ws && (delim_ch != b'_' || !forbid_underscore_open(prev_char, next_char));
-
-            if prev_is_ws || prev_is_open_punct {
-                let Some(next_i) =
-                    advance_nested_emphasis(s, i, run_end, delim_ch, depth, dlen, can_open)
-                else {
-                    return DelimSearch::NoMatchEof;
-                };
-                i = next_i;
-                continue;
-            }
-
-            if depth > 0
-                && can_close
-                && run_len == outer_dlen
-                && run_len != dlen
-                && run_len < dlen + outer_dlen
-            {
-                return DelimSearch::HitOuterCloser;
-            }
-
-            if run_len > dlen && depth > 0 && can_close && run_len >= dlen + outer_dlen {
-                return DelimSearch::Matched(&s[content_start..i], i + dlen);
-            }
-
-            if run_len == dlen && can_close {
-                return DelimSearch::Matched(&s[content_start..i], i + dlen);
-            }
-
-            let Some(next_i) = advance_nested_emphasis(
-                s,
-                i,
-                run_end,
-                delim_ch,
-                depth,
-                dlen,
-                run_len != dlen && can_open,
-            ) else {
-                return DelimSearch::NoMatchEof;
-            };
-            i = next_i;
-            continue;
-        }
-        if !is_emphasis_delim
-            && i + dlen <= bytes.len()
-            && &bytes[i..i + dlen] == delim.as_bytes()
-            && i > content_start
-        {
-            let prev_char = s[content_start..i].chars().next_back();
-            let next_char = s[i + dlen..].chars().next();
-            let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
-            let prev_is_open_punct = prev_char.is_some_and(is_opening_punctuation);
-            let close_forbidden = forbid_mid_word_close
-                && (next_char.is_some_and(is_ascii_word_char)
-                    || (prev_char.is_some_and(|c| c.is_ascii_alphanumeric())
-                        && next_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric())));
-            if !prev_is_ws && !prev_is_open_punct && !close_forbidden {
-                return DelimSearch::Matched(&s[content_start..i], i + dlen);
+            if !prev_is_ws && !prev_is_open_punct {
+                return Some((&s[content_start..i], i + dlen));
             }
         }
         i += 1;
     }
-    DelimSearch::NoMatchEof
-}
-
-fn parse_delimited<'a>(s: &'a str, start: usize, delim: &str) -> Option<(&'a str, usize)> {
-    parse_delimited_with_boundary(s, start, delim, false)
-}
-
-fn parse_emphasis(s: &str, start: usize, ch: u8) -> Option<(&str, usize)> {
-    match parse_emphasis_depth(s, start, ch, 0, 0) {
-        DelimSearch::Matched(inner, end) => Some((inner, end)),
-        DelimSearch::HitOuterCloser | DelimSearch::NoMatchEof => None,
-    }
-}
-
-fn parse_emphasis_depth(
-    s: &str,
-    start: usize,
-    ch: u8,
-    depth: usize,
-    outer_dlen: usize,
-) -> DelimSearch<'_> {
-    let bytes = s.as_bytes();
-    let mut run = 0;
-    while start + run < bytes.len() && bytes[start + run] == ch && run < 3 {
-        run += 1;
-    }
-    if s[start + run..]
-        .chars()
-        .next()
-        .is_none_or(char::is_whitespace)
-    {
-        return DelimSearch::NoMatchEof;
-    }
-    let mut saw_outer_closer = false;
-    // Try longest matching delimiter first (3, 2, 1).
-    for len in (1..=run).rev() {
-        if depth > 0 && len < run && len == outer_dlen {
-            continue;
-        }
-        let delim = match (ch, len) {
-            (b'*', 3) => "***",
-            (b'*', 2) => "**",
-            (b'*', 1) => "*",
-            (b'_', 3) => "___",
-            (b'_', 2) => "__",
-            (b'_', 1) => "_",
-            _ => continue,
-        };
-        match parse_delimited_with_boundary_depth(s, start, delim, ch == b'_', depth, outer_dlen) {
-            DelimSearch::Matched(inner, end) => return DelimSearch::Matched(inner, end),
-            DelimSearch::HitOuterCloser => saw_outer_closer = true,
-            DelimSearch::NoMatchEof => {}
-        }
-    }
-    if saw_outer_closer {
-        DelimSearch::HitOuterCloser
-    } else {
-        DelimSearch::NoMatchEof
-    }
+    None
 }
 
 fn collapse_excess_blank_lines(lines: &[String]) -> String {
@@ -1439,7 +1415,32 @@ mod tests {
         assert_eq!(strip_markdown("**bold *italic***"), "bold italic");
         assert_eq!(strip_markdown("*italic **bold***"), "italic bold");
         assert_eq!(strip_markdown("あ**太字*斜体***い"), "あ太字斜体い");
-        // Deeply nested unclosed runs stay bounded by MAX_NESTED_EMPHASIS_DEPTH.
+        // Asymmetric delimiter runs, split `***`/`___`, adjacent close+open runs,
+        // and closing-punctuation opener guards matching preview_markdown.js.
+        assert_eq!(strip_markdown("あ**「テスト」*い"), "あ*「テスト」い");
+        assert_eq!(strip_markdown("あ*「テスト」**い"), "あ「テスト」*い");
+        assert_eq!(strip_markdown(r"あ**「テスト」*い\*"), "あ*「テスト」い*");
+        assert_eq!(strip_markdown("あ**「テスト」*い`*`"), "あ*「テスト」い*");
+        assert_eq!(strip_markdown("あ**）テスト**い"), "あ**）テスト**い");
+        assert_eq!(strip_markdown("あ**」テスト**い"), "あ**」テスト**い");
+        assert_eq!(strip_markdown("あ***「前」**「後」*い"), "あ「前」「後」い");
+        assert_eq!(strip_markdown("あ***「前」*「後」**い"), "あ「前」「後」い");
+        assert_eq!(strip_markdown("あ___「前」__「後」_い"), "あ「前」「後」い");
+        assert_eq!(strip_markdown("あ___「前」_「後」__い"), "あ「前」「後」い");
+        assert_eq!(strip_markdown("あ**「前」***「後」*い"), "あ「前」「後」い");
+        assert_eq!(strip_markdown("あ*「前」***「後」**い"), "あ「前」「後」い");
+        assert_eq!(strip_markdown("あ__「前」___「後」_い"), "あ「前」「後」い");
+        assert_eq!(strip_markdown("あ_「前」___「後」__い"), "あ「前」「後」い");
+        assert_eq!(
+            strip_markdown("あ***外側（**内側**）*い"),
+            "あ**外側（内側）い"
+        );
+        assert_eq!(
+            strip_markdown("あ**外側（*内側*）***い"),
+            "あ外側（内側）*い"
+        );
+        assert_eq!(strip_markdown("あ***未閉じ**内側**い"), "あ未閉じ内側*い");
+        // Deeply nested unclosed runs stay bounded without exponential backtracking.
         let deep = "(*".repeat(32);
         assert_eq!(strip_markdown(&deep), deep);
     }
