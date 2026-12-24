@@ -8571,7 +8571,29 @@
   function clearPendingLLMTimer(reqId) { _llmMod()?.clearPendingLLMTimer(reqId); }
   function openAiActivityLogModal() { return _callLlmAsync('openAiActivityLogModal', []); }
   function updateLLMIndicator() { _llmMod()?.updateLLMIndicator(); }
-  function redactLlmSecrets(text) { const m = _llmMod(); return m ? m.redactLlmSecrets(text) : String(text || ''); }
+  function redactLlmSecrets(text) {
+    let s = String(text == null ? '' : text);
+    if (!s) return s;
+    const secrets = [];
+    const cfgObj = (typeof config !== 'undefined' && config && typeof config === 'object') ? config : null;
+    if (cfgObj) {
+      Object.keys(cfgObj).forEach((group) => {
+        const entry = cfgObj[group];
+        if (entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey) secrets.push(entry.apiKey);
+      });
+    }
+    if (typeof window !== 'undefined' && window.LlmError && typeof window.LlmError.redact === 'function') {
+      return window.LlmError.redact(s, secrets);
+    }
+    for (const secret of secrets) {
+      if (secret.length >= 6) s = s.split(secret).join('***');
+    }
+    return s
+      .replace(/([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s"'<>)\]]+/gi, '$1***')
+      .replace(/AIza[0-9A-Za-z_-]{16,}/g, '***')
+      .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***')
+      .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '***');
+  }
   function plainLlmError(e, c) { const m = _llmMod(); return m ? m.plainLlmError(e, c) : String(e || ''); }
   function isAskBarOpen() { return !!_llmMod()?.isAskBarOpen(); }
   function makeAskBarFade() { _llmMod()?.makeAskBarFade(); }
