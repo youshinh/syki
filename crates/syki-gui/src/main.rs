@@ -10,8 +10,8 @@ use std::time::Instant;
 use serde_json::json;
 use syki_core::ipc::{
     is_pipe_available, load_ipc_session, make_auth_envelope, pipe_name_for, send_ipc_request,
-    session_file_path, IpcEnvelope, IpcPipeServer, IpcReply, METHOD_PLUGIN_LIST,
-    METHOD_PLUGIN_RELOAD, METHOD_PLUGIN_RUN, METHOD_PLUGIN_STATUS,
+    session_file_path, take_ipc_payload_file, IpcEnvelope, IpcPipeServer, IpcReply,
+    METHOD_PLUGIN_LIST, METHOD_PLUGIN_RELOAD, METHOD_PLUGIN_RUN, METHOD_PLUGIN_STATUS,
 };
 use syki_core::rpc::{RpcEvent, RuntimeEnv};
 use syki_core::storage::config::get_config_value;
@@ -70,6 +70,33 @@ fn eval_syki_plugins(handle: &HostHandle, call_js: &str) -> Result<serde_json::V
         "(async function(){{ if (!window.__sykiPlugins) throw new Error('plugin runtime not ready'); return await ({call_js}); }})()"
     );
     handle.eval_js_rpc(&expr).map_err(|e| sanitize_js_error(&e))
+}
+
+fn resolve_scrap_append_text(env: &RuntimeEnv, req: &IpcEnvelope) -> Result<String, String> {
+    if !req.payload_path.is_empty() {
+        return take_ipc_payload_file(env, &req.payload_path);
+    }
+    if !req.content.is_empty() {
+        Ok(req.content.clone())
+    } else {
+        Ok(req
+            .params
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string())
+    }
+}
+
+fn resolve_buffer_write_text(
+    env: &RuntimeEnv,
+    req: &IpcEnvelope,
+    inline_arg0: &str,
+) -> Result<String, String> {
+    if !req.payload_path.is_empty() {
+        return take_ipc_payload_file(env, &req.payload_path);
+    }
+    Ok(inline_arg0.to_string())
 }
 
 fn handle_ipc_envelope(
@@ -147,14 +174,9 @@ fn handle_ipc_envelope(
             Err(e) => IpcReply::err(req.id, format!("failed to open file: {e}")),
         }
     } else if action == "pipe" || method == "scrap.append" {
-        let text = if !req.content.is_empty() {
-            req.content.clone()
-        } else {
-            req.params
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
+        let text = match resolve_scrap_append_text(env, &req) {
+            Ok(t) => t,
+            Err(e) => return IpcReply::err(req.id, e),
         };
         let scrap_dir = core.config_store().scrap_dir();
         match ScrapStore::append_formatted(&scrap_dir, &text, "") {
@@ -272,16 +294,28 @@ fn handle_ipc_envelope(
                 "window.__sykiRPC.getBuffer({})",
                 json!(if arg0.is_empty() { None } else { Some(arg0) })
             ),
-            "buffer.set" => format!(
-                "window.__sykiRPC.setBuffer({}, {})",
-                json!(arg0),
-                json!(if arg1.is_empty() { None } else { Some(arg1) })
-            ),
-            "buffer.append" => format!(
-                "window.__sykiRPC.appendBuffer({}, {})",
-                json!(arg0),
-                json!(if arg1.is_empty() { None } else { Some(arg1) })
-            ),
+            "buffer.set" => {
+                let text = match resolve_buffer_write_text(env, &req, arg0) {
+                    Ok(t) => t,
+                    Err(e) => return IpcReply::err(req.id, e),
+                };
+                format!(
+                    "window.__sykiRPC.setBuffer({}, {})",
+                    json!(text),
+                    json!(if arg1.is_empty() { None } else { Some(arg1) })
+                )
+            }
+            "buffer.append" => {
+                let text = match resolve_buffer_write_text(env, &req, arg0) {
+                    Ok(t) => t,
+                    Err(e) => return IpcReply::err(req.id, e),
+                };
+                format!(
+                    "window.__sykiRPC.appendBuffer({}, {})",
+                    json!(text),
+                    json!(if arg1.is_empty() { None } else { Some(arg1) })
+                )
+            }
             "tab.list" => "window.__sykiRPC.getTabs()".to_string(),
             "tab.switch" => format!("window.__sykiRPC.switchTab({})", json!(arg0)),
             "tab.new" => format!("window.__sykiRPC.newTab({}, {})", json!(arg0), json!(arg1)),
@@ -1083,5 +1117,79 @@ mod tests {
         assert_eq!(race_slot.begin_shutdown(), None);
         assert_eq!(race_slot.install_or_reject("srv-late"), Some("srv-late"));
         assert_eq!(race_slot.begin_shutdown(), None);
+    }
+
+    #[test]
+    fn resolve_scrap_append_and_buffer_write_text_handle_inline_and_payload_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "syki_gui_payload_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let env = RuntimeEnv {
+            data_dir: dir.clone(),
+            instance_id: "gui-payload-test".to_string(),
+        };
+        let session = syki_core::ipc::IpcSession {
+            pid: 1,
+            pipe_name: "pipe".to_string(),
+            token: "tok".to_string(),
+        };
+
+        // 1. Inline scrap.append (deduplicated req.content and legacy params.content).
+        let mut inline_req = make_auth_envelope(&session, "pipe", "scrap.append", json!({}));
+        inline_req.content = "inline scrap".to_string();
+        assert_eq!(
+            resolve_scrap_append_text(&env, &inline_req).expect("inline scrap"),
+            "inline scrap"
+        );
+        let legacy_req = make_auth_envelope(
+            &session,
+            "pipe",
+            "scrap.append",
+            json!({ "content": "legacy scrap" }),
+        );
+        assert_eq!(
+            resolve_scrap_append_text(&env, &legacy_req).expect("legacy scrap"),
+            "legacy scrap"
+        );
+
+        // 2. Payload file handoff for scrap.append and buffer.set (deletes file after read).
+        let p1 = syki_core::ipc::write_ipc_payload_file(&env, "large scrap payload")
+            .expect("write scrap payload");
+        let mut file_scrap_req = make_auth_envelope(&session, "pipe", "scrap.append", json!({}));
+        file_scrap_req.payload_path = p1.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_scrap_append_text(&env, &file_scrap_req).expect("file scrap"),
+            "large scrap payload"
+        );
+        assert!(!p1.exists(), "scrap payload file must be deleted");
+
+        let p2 = syki_core::ipc::write_ipc_payload_file(&env, "large buffer payload")
+            .expect("write buffer payload");
+        let mut file_buf_req =
+            make_auth_envelope(&session, "", "buffer.set", json!({ "args": ["", "tab-1"] }));
+        file_buf_req.payload_path = p2.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_buffer_write_text(&env, &file_buf_req, "").expect("file buffer"),
+            "large buffer payload"
+        );
+        assert!(!p2.exists(), "buffer payload file must be deleted");
+
+        // 3. Reject out-of-directory payload path without deleting the external file.
+        let outside = dir.join("outside.txt");
+        fs::write(&outside, "secret").expect("write outside");
+        let mut bad_req = make_auth_envelope(&session, "", "buffer.append", json!({}));
+        bad_req.payload_path = outside.to_string_lossy().into_owned();
+        let err = resolve_buffer_write_text(&env, &bad_req, "")
+            .expect_err("outside path must be rejected");
+        assert!(err.contains("outside"), "unexpected error: {err}");
+        assert!(outside.is_file(), "outside file must remain intact");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
