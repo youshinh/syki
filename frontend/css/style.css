@@ -2076,6 +2076,9 @@ body[data-view="pair"] .secondary-editor-pane {
   color: transparent;
   pointer-events: none;
   overflow: hidden;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
   font: inherit;
   contain: layout style size;
 }
