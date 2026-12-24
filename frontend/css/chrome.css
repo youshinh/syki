@@ -164,7 +164,6 @@ body[data-bars="glass"] #status-bar {
 #editor-secondary {
   scroll-padding-top: var(--ov-inset-top);
   scroll-padding-bottom: calc(var(--ov-inset-bottom) + 8px);
-  scrollbar-color: rgb(var(--ink-rgb) / 0.2) transparent;
 }
 
 /* The second page runs under the header bar like the first one: the same room at the top (--pad-top-extra of the view, css/style.css, is the
@@ -648,28 +647,6 @@ body.zen-mode.high-contrast {
 #workspace #editor-secondary,
 #workspace #ghost-overlay {
   padding-left: 8px;
-}
-
-/* 3. Low-contrast quiet scrollbars (editor scrollbar-color is set in #editor, #editor-secondary above) */
-#editor::-webkit-scrollbar,
-#editor-secondary::-webkit-scrollbar {
-  width: 8px;
-}
-
-#editor::-webkit-scrollbar-track,
-#editor-secondary::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-#editor::-webkit-scrollbar-thumb,
-#editor-secondary::-webkit-scrollbar-thumb {
-  background: rgb(var(--ink-rgb) / 0.2);
-  border-radius: 4px;
-}
-
-#editor::-webkit-scrollbar-thumb:hover,
-#editor-secondary::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--ink-rgb) / 0.35);
 }
 
 /* 4. Status bar text: calm contrast foreground token & quiet badge borders */

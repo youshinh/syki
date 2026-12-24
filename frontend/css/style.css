@@ -6,6 +6,17 @@
   user-select: none;
 }
 
+/* Quiet standard scrollbars across every scrollable surface (scrollbar-width: Chrome 121, Safari 18.2;
+   an engine that does not know it keeps its scrollbar, which on a Mac is the system's overlay one, as it should)
+   with a thumb of the text colour at 50% (3:1 or more against both Ink and Paper surfaces) on a transparent track.
+   These are the standard properties, so scrolling stays on the compositor; ::-webkit-scrollbar pseudo-elements
+   would paint it by hand and turn a Mac's overlay scrollbar into a permanent bar. Zero specificity via :where(*)
+   lets explicit opt-outs (#tabs-scroll, #tabs-scroll-right, .settings-tabs) keep scrollbar-width: none. */
+:where(*) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
 html, body {
   background-color: var(--canvas-bg) !important;
   color: var(--canvas-fg) !important;
