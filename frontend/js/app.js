@@ -20288,7 +20288,6 @@
   let voiceBannerSeq = 0;
   let voiceBannerWired = false;
   let voiceBannerA11y = null;
-  let voiceRecoveryBarA11y = null;
   function ensureVoiceBannerWired() {
     if (voiceBannerWired) return;
     const g = (id) => document.getElementById(id);
@@ -20413,233 +20412,10 @@
     if (wasOpen && voiceBannerA11y) voiceBannerA11y.restoreFocus();
   }
 
-  // Pending Voice Recovery Banner (AAA)
-  async function checkPendingVoiceCaches() {
-    if (!window.backend || typeof window.backend.listVoiceCaches !== 'function') return;
-    try {
-      const caches = await window.backend.listVoiceCaches();
-      if (!Array.isArray(caches) || caches.length === 0) return;
-
-      await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
-      const g = (id) => document.getElementById(id);
-      const bar = g('voice-recovery-bar');
-      const textEl = g('voice-recovery-text');
-      const progressWrap = g('voice-recovery-progress-wrap');
-      const progressEl = g('voice-recovery-progress');
-      const btnTranscribe = g('btn-voice-recovery-transcribe');
-      const btnRetry = g('btn-voice-recovery-retry');
-      const btnSettings = g('btn-voice-recovery-settings');
-      const btnCancel = g('btn-voice-recovery-cancel');
-      const btnDiscard = g('btn-voice-recovery-discard');
-      const btnClose = g('btn-voice-recovery-close');
-      if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
-
-      let activeItems = caches.slice();
-      let running = false;
-      let cancelRequested = false;
-
-      const hideBar = () => {
-        const wasOpen = !bar.classList.contains('hidden');
-        if (running) cancelRequested = true;
-        bar.classList.add('hidden');
-        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
-        if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
-      };
-
-      if (voiceRecoveryBarA11y && typeof voiceRecoveryBarA11y.destroy === 'function') {
-        voiceRecoveryBarA11y.destroy();
-      }
-      voiceRecoveryBarA11y = (typeof window.A11y?.bindRecoverySurface === 'function')
-        ? window.A11y.bindRecoverySurface(bar, {
-            isOpen: () => !bar.classList.contains('hidden'),
-            onClose: hideBar
-          })
-        : null;
-
-      const setBarMode = (mode) => {
-        if (progressWrap) progressWrap.classList.toggle('hidden', mode !== 'running' && mode !== 'failed');
-        btnTranscribe.classList.toggle('hidden', mode !== 'idle');
-        if (btnRetry) btnRetry.classList.toggle('hidden', mode !== 'failed');
-        if (btnSettings) btnSettings.classList.toggle('hidden', mode !== 'failed');
-        if (btnCancel) btnCancel.classList.toggle('hidden', mode !== 'running');
-        btnDiscard.classList.toggle('hidden', mode === 'running');
-        if (btnClose) btnClose.classList.toggle('hidden', mode === 'running');
-        if (voiceRecoveryBarA11y) {
-          if (mode === 'running') {
-            voiceRecoveryBarA11y.handoffFocus([btnCancel]);
-          } else if (mode === 'failed') {
-            voiceRecoveryBarA11y.handoffFocus([btnRetry, btnSettings, btnDiscard, btnClose]);
-          } else {
-            voiceRecoveryBarA11y.handoffFocus([btnTranscribe, btnDiscard, btnClose]);
-          }
-        }
-        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
-      };
-
-      const renderIdle = () => {
-        const count = activeItems.length;
-        const latest = activeItems[0];
-        textEl.textContent = count === 1
-          ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
-          : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
-        const wasHidden = bar.classList.contains('hidden');
-        if (wasHidden && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
-        setBarMode('idle');
-        bar.classList.remove('hidden');
-        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
-      };
-
-      renderIdle();
-
-      if (btnClose) btnClose.onclick = hideBar;
-      if (btnSettings) btnSettings.onclick = () => openSettings('media');
-      if (btnCancel) btnCancel.onclick = () => {
-        if (!running) return;
-        cancelRequested = true;
-        btnCancel.disabled = true;
-      };
-
-      btnDiscard.onclick = async () => {
-        if (running) return;
-        const count = activeItems.length;
-        if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(count) })))) return;
-        try {
-          if (activeItems.length === caches.length && window.backend.discardAllVoiceCaches) {
-            await window.backend.discardAllVoiceCaches();
-          } else {
-            for (const c of activeItems) {
-              await window.backend.discardVoiceCache(c.path);
-            }
-          }
-          showMessage(t('voiceDiscardSuccess'), 2500);
-        } catch (e) {
-          showMessage(String((e && e.message) || e), 4000, { important: true });
-        }
-        hideBar();
-      };
-
-      const runBatch = async (itemsToRun) => {
-        if (running || !itemsToRun.length) return;
-        running = true;
-        cancelRequested = false;
-        if (btnCancel) btnCancel.disabled = false;
-        setBarMode('running');
-
-        const jobs = itemsToRun.map((item) => {
-          const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
-          const timeout = item.kind === 'meeting' ? 300 : 0;
-          const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
-            ? window.VoiceInput.configJSON(config, { timeout, profile })
-            : '{}';
-          let engine = '';
-          try { engine = String((JSON.parse(voiceJSON) || {}).engine || '').trim(); } catch (e) { /* ignore */ }
-          return { item, voiceJSON, isLocal: engine === 'whisper-local' };
-        });
-
-        const total = jobs.length;
-        if (progressEl) {
-          progressEl.max = total;
-          progressEl.value = 0;
-        }
-
-        const hasLocal = jobs.some(j => j.isLocal);
-        const concurrency = hasLocal ? 1 : Math.min(4, total);
-        const successResults = [];
-        const failedItems = [];
-        const started = new Array(total).fill(false);
-        let completed = 0;
-        let nextJobIdx = 0;
-
-        const updateProgressUi = (currentItem) => {
-          if (progressEl) progressEl.value = completed;
-          const shownIdx = Math.min(completed + 1, total);
-          const item = currentItem || (jobs[Math.min(completed, total - 1)] && jobs[Math.min(completed, total - 1)].item) || { timestamp: '', sizeStr: '' };
-          const key = failedItems.length > 0 ? 'voiceRecoveryProgressWithFailed' : 'voiceRecoveryProgress';
-          textEl.textContent = t(key, {
-            done: String(shownIdx),
-            total: String(total),
-            timestamp: item.timestamp || '',
-            size: item.sizeStr || '',
-            failed: String(failedItems.length)
-          });
-        };
-
-        updateProgressUi(jobs[0].item);
-
-        async function runRecoveryWorker() {
-          while (nextJobIdx < jobs.length) {
-            if (cancelRequested) break;
-            const idx = nextJobIdx++;
-            started[idx] = true;
-            const { item, voiceJSON } = jobs[idx];
-            updateProgressUi(item);
-            const headingLine = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
-            try {
-              let text = '';
-              if (window.backend.transcribeVoiceCache) {
-                text = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
-              }
-              if (text && text.trim()) {
-                successResults.push({ idx, content: `${headingLine}\n\n${text.trim()}` });
-              } else {
-                successResults.push({ idx, content: `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}` });
-              }
-            } catch (err) {
-              failedItems.push(item);
-            }
-            completed++;
-            if (progressEl) progressEl.value = completed;
-            if (!cancelRequested && completed < total) {
-              updateProgressUi(jobs[Math.min(nextJobIdx, total - 1)].item);
-            }
-          }
-        }
-
-        await Promise.all(Array.from({ length: concurrency }, () => runRecoveryWorker()));
-        running = false;
-
-        // Unstarted items (when canceled) stay on disk alongside failed items for retry.
-        const remainingItems = failedItems.slice();
-        for (let i = 0; i < jobs.length; i++) {
-          if (!started[i]) remainingItems.push(jobs[i].item);
-        }
-
-        if (successResults.length > 0) {
-          successResults.sort((a, b) => a.idx - b.idx);
-          const nowStr = new Date().toISOString().slice(0, 10);
-          const tabTitle = `${t('voiceRecoveryTabPrefix')}${nowStr}.md`;
-          const body = successResults.map(r => r.content).join('\n\n---\n\n') + '\n';
-          const tab = createTab(tabTitle, body);
-          tab.isAutoTitle = false;
-          tab.isDirty = true;
-          armAutoSave(tab);
-          renderTabs();
-        }
-
-        if (remainingItems.length > 0) {
-          activeItems = remainingItems;
-          if (progressEl) progressEl.value = completed;
-          textEl.textContent = cancelRequested
-            ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remainingItems.length) })
-            : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remainingItems.length) });
-          setBarMode('failed');
-          bar.classList.remove('hidden');
-        } else {
-          showMessage(
-            successResults.length > 0
-              ? t('voiceRecoveryRestored', { count: String(successResults.length) })
-              : t('voiceRecoveryEmpty'),
-            3500
-          );
-          hideBar();
-        }
-      };
-
-      btnTranscribe.onclick = () => runBatch(activeItems);
-      if (btnRetry) btnRetry.onclick = () => runBatch(activeItems);
-    } catch (e) {
-      console.warn('checkPendingVoiceCaches failed:', e);
-    }
+  // Pending Voice Recovery Banner (AAA) — delegated to deferred_settings_help.js
+  function checkPendingVoiceCaches() {
+    if (deferredHost && deferredHost.m.settings) return deferredHost.m.settings.checkPendingVoiceCaches();
+    return ensureDeferredBootScripts().then(() => deferredHost && deferredHost.m.settings && deferredHost.m.settings.checkPendingVoiceCaches());
   }
   function isNewerVersion(latest, current) {
     const p1 = latest.split('.').map(n => parseInt(n, 10) || 0);
@@ -21075,15 +20851,15 @@
     removeTab, renderAutosaveStatus, renderCloudConsentRow, renderImeStatus, renderLayoutEditors,
     renderPreview, renderSecondaryPreview, renderShortcutsTable, renderTabs, reopenCliFilterAfterError,
     restoreEditorUserContext, revealCaretInHugeNote, sameTextIgnoringEol, savePersistentConfig, saveSessionDebounced,
-    selectTab, setAiSetupIntentUi, setInlineLiteInstallUi, setInlinePromptChoiceState,
-    setInlinePromptSetupState, setPredictStatus, setPrintButtonsDisabled, showMessage, showStartupNotice,
-    showTab, statEncoding, statLlmIndicator, statLlmText, switchSettingsTab,
-    syncCloudQuickPickChips, syncGhostScroll, syncGlobalShortcutsOnSave, syncHeaderOverflowUpdateBadge, syncInlineDiagramToggleUi,
-    syncInlinePromptDiagramState, syncPiiMaskSettingsUi, syncSecondaryTitle, syncTabContent, t,
-    tabUndoHistory, textToList, togglePreview, toggleSplitMode, toggleZenMode,
-    triggerCursorAuraDebounced, uniqueAnchorLabel, unwrapFencedHtmlDocument, updateActionStatus, updateAskDestination,
-    updateCheckAtStartup, updateLineNumbers, updatePaneFocusClasses, updateSecondaryLineNumbers, updateSecondaryPane,
-    updateShortcutLabels, updateStatusBar, withNativeDialog,
+    selectTab, setAiSetupIntentUi, setInlineLiteInstallUi, setInlinePromptChoiceState, setInlinePromptSetupState,
+    setPredictStatus, setPrintButtonsDisabled, showMessage, showStartupNotice, showTab,
+    statEncoding, statLlmIndicator, statLlmText, switchSettingsTab, syncCloudQuickPickChips,
+    syncGhostScroll, syncGlobalShortcutsOnSave, syncHeaderOverflowUpdateBadge, syncInlineDiagramToggleUi, syncInlinePromptDiagramState,
+    syncPiiMaskSettingsUi, syncSecondaryTitle, syncTabContent, t, tabUndoHistory,
+    textToList, togglePreview, toggleSplitMode, toggleZenMode, triggerCursorAuraDebounced,
+    uniqueAnchorLabel, unwrapFencedHtmlDocument, updateActionStatus, updateAskDestination, updateCheckAtStartup,
+    updateLineNumbers, updatePaneFocusClasses, updateSecondaryLineNumbers, updateSecondaryPane, updateShortcutLabels,
+    updateStatusBar, withNativeDialog,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;

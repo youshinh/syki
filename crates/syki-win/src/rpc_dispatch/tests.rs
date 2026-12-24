@@ -5858,3 +5858,189 @@ fn domain_route_tables_have_unique_methods_and_partitioned_state_handles() {
         RpcLane::Blocking
     );
 }
+
+#[test]
+fn transcribe_voice_cache_returns_structured_outcomes_and_preserves_wav_on_disk() {
+    use base64::Engine as _;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn serve_one_http_response(status_line: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock gemini");
+        let addr = listener.local_addr().expect("local addr");
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr_end = pos + 4;
+                            let hdr = String::from_utf8_lossy(&raw[..hdr_end]);
+                            let content_len = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(hdr_end + content_len);
+                        }
+                    }
+                    if let Some(total) = expected_total {
+                        if raw.len() >= total {
+                            break;
+                        }
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://127.0.0.1:{}/v1beta", addr.port())
+    }
+
+    let (root, state) = temp_env("transcribe-voice-cache-structured");
+    let wav = speech::encode_wav_pcm16(&[0, 1200, -1200, 600], 16_000, 1);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+    let cached = speech::save_audio_to_cache(&state.workspace.env.data_dir, &b64, "audio/wav")
+        .expect("save cache");
+    let cached_str = cached.to_string_lossy().into_owned();
+    let expected_cache_path = syki_core::open_target::strip_local_verbatim_prefix(
+        &std::fs::canonicalize(&cached).expect("canonicalize cached wav"),
+    )
+    .to_string_lossy()
+    .into_owned();
+
+    // 1. Full success returns structured JSON and does NOT delete the WAV file on disk.
+    let ok_base = serve_one_http_response(
+        "200 OK",
+        r#"{"candidates":[{"content":{"parts":[{"text":"recovered meeting notes"}]}}]}"#,
+    );
+    let ok_cfg = json!({
+        "engine": "gemini",
+        "baseUrl": ok_base,
+        "apiKey": "test-key",
+        "model": "gemini-2.5-flash",
+        "apiStyle": "generateContent",
+        "timeout": 30
+    })
+    .to_string();
+    let ok_resp = state.dispatch(&req("transcribeVoiceCache", json!([&cached_str, ok_cfg])));
+    assert!(
+        ok_resp.ok,
+        "expected ok response, got err: {:?}",
+        ok_resp.error
+    );
+    let ok_res = ok_resp.result.expect("ok result payload");
+    assert_eq!(ok_res["text"], json!("recovered meeting notes"));
+    assert_eq!(ok_res["partial"], json!(false));
+    assert_eq!(ok_res["noSpeech"], json!(false));
+    assert_eq!(ok_res["error"], json!(""));
+    assert_eq!(ok_res["errorCode"], json!(""));
+    assert_eq!(ok_res["failedChunks"], json!([]));
+    assert_eq!(ok_res["cachePath"], json!(&expected_cache_path));
+    assert!(
+        !ok_res["cachePath"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with(r"\\?\"),
+        "cachePath must not expose a Windows verbatim prefix"
+    );
+    assert!(
+        cached.exists(),
+        "transcribeVoiceCache must NOT delete WAV cache on backend success"
+    );
+
+    // 2. Silent recording returns structured noSpeech payload and preserves WAV until frontend discards it.
+    let silent_base = serve_one_http_response(
+        "200 OK",
+        r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#,
+    );
+    let silent_cfg = json!({
+        "engine": "gemini",
+        "baseUrl": silent_base,
+        "apiKey": "test-key",
+        "model": "gemini-2.5-flash",
+        "apiStyle": "generateContent",
+        "timeout": 30
+    })
+    .to_string();
+    let silent_resp = state.dispatch(&req(
+        "transcribeVoiceCache",
+        json!([&cached_str, silent_cfg]),
+    ));
+    assert!(
+        silent_resp.ok,
+        "expected structured ok response for noSpeech"
+    );
+    let silent_res = silent_resp.result.expect("noSpeech result payload");
+    assert_eq!(silent_res["text"], json!(""));
+    assert_eq!(silent_res["partial"], json!(false));
+    assert_eq!(silent_res["noSpeech"], json!(true));
+    assert_eq!(silent_res["errorCode"], json!("SPEECH_NO_SPEECH"));
+    assert_eq!(silent_res["failedChunks"], json!([]));
+    assert_eq!(silent_res["cachePath"], json!(&expected_cache_path));
+    assert!(
+        cached.exists(),
+        "noSpeech must keep WAV until frontend discards it"
+    );
+
+    // 3. Hard failure returns structured error payload and preserves WAV cache on disk.
+    let fail_base = serve_one_http_response(
+        "500 Internal Server Error",
+        r#"{"error":{"message":"backend failure"}}"#,
+    );
+    let fail_cfg = json!({
+        "engine": "gemini",
+        "baseUrl": fail_base,
+        "apiKey": "test-key",
+        "model": "gemini-2.5-flash",
+        "apiStyle": "generateContent",
+        "timeout": 30
+    })
+    .to_string();
+    let fail_resp = state.dispatch(&req("transcribeVoiceCache", json!([&cached_str, fail_cfg])));
+    assert!(fail_resp.ok, "expected structured ok response for failure");
+    let fail_res = fail_resp.result.expect("failure result payload");
+    assert_eq!(fail_res["text"], json!(""));
+    assert_eq!(fail_res["partial"], json!(false));
+    assert_eq!(fail_res["noSpeech"], json!(false));
+    assert!(!fail_res["error"].as_str().unwrap_or("").is_empty());
+    assert_eq!(fail_res["errorCode"], json!("SPEECH_CLOUD_API_ERROR"));
+    assert_eq!(fail_res["failedChunks"], json!([]));
+    assert_eq!(fail_res["cachePath"], json!(&expected_cache_path));
+    assert!(cached.exists(), "failure must keep WAV on disk");
+
+    // 4. Partial outcome helper preserves recovered text alongside failedChunks and cachePath.
+    let partial_payload = speech::TranscriptionOutcome::partial(
+        "chunk one recovered",
+        "Gemini APIエラー (429): rate limit",
+        vec![1],
+    )
+    .with_cache_path(&cached_str)
+    .to_transcribe_cache_payload();
+    assert_eq!(partial_payload["text"], json!("chunk one recovered"));
+    assert_eq!(partial_payload["partial"], json!(true));
+    assert_eq!(partial_payload["noSpeech"], json!(false));
+    assert_eq!(
+        partial_payload["errorCode"],
+        json!("SPEECH_CLOUD_RATE_LIMIT")
+    );
+    assert_eq!(partial_payload["failedChunks"], json!([1]));
+    assert_eq!(partial_payload["cachePath"], json!(&cached_str));
+
+    let _ = std::fs::remove_dir_all(root);
+}

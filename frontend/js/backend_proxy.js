@@ -158,6 +158,21 @@
     }
   }
 
+  function resolveCallTimeoutMs(method, args, defaultTimeoutMs, customResolver) {
+    if (typeof customResolver === 'function') {
+      const custom = Number(customResolver(method, args, defaultTimeoutMs));
+      if (Number.isFinite(custom) && custom > 0) return custom;
+    }
+    if (method !== 'transcribeVoiceCache') return defaultTimeoutMs;
+    let cfg = args && args.length > 1 ? args[1] : null;
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch (_) { cfg = null; }
+    }
+    const n = cfg && typeof cfg === 'object' ? Number(cfg.timeout) : 0;
+    const baseSec = Number.isFinite(n) && n > 0 ? n : 300;
+    return Math.max(defaultTimeoutMs, Math.ceil(baseSec * 1000) + 30000);
+  }
+
   function createPostMessageBackendProxy(options) {
     const opts = options || {};
     const targetWindow = opts.targetWindow !== undefined
@@ -236,20 +251,22 @@
         return Promise.reject(new Error('WebView2 postMessage bridge unavailable'));
       }
       const params = args.length ? Array.prototype.slice.call(args) : {};
-      return sendRpc(method, (id) => webview.postMessage({ id, method, params }));
+      const baseTimeoutMs = resolveMethodTimeoutMs(method);
+      const callTimeoutMs = resolveCallTimeoutMs(method, args, baseTimeoutMs, opts.resolveTimeoutMs);
+      return sendRpc(method, (id) => webview.postMessage({ id, method, params }), callTimeoutMs);
     }
 
-    function sendRpc(method, dispatchFn) {
+    function sendRpc(method, dispatchFn, callTimeoutMs) {
       const id = String(nextSeq++);
-      const methodTimeoutMs = resolveMethodTimeoutMs(method);
+      const effectiveTimeoutMs = (typeof callTimeoutMs === 'number' && callTimeoutMs >= 0) ? callTimeoutMs : resolveMethodTimeoutMs(method);
       return new Promise((resolve, reject) => {
         const entry = { resolve, reject, timer: null };
-        if (methodTimeoutMs > 0) {
+        if (effectiveTimeoutMs > 0) {
           entry.timer = setTimeout(() => {
             if (!pending.has(id)) return;
             pending.delete(id);
-            reject(new Error(`RPC timeout after ${methodTimeoutMs}ms: ${method}`));
-          }, methodTimeoutMs);
+            reject(new Error(`RPC timeout after ${effectiveTimeoutMs}ms: ${method}`));
+          }, effectiveTimeoutMs);
         }
         pending.set(id, entry);
         try { dispatchFn(id); } catch (err) {
@@ -309,7 +326,7 @@
     return proxy;
   }
 
-  const api = { createPostMessageBackendProxy, KEPT_METHODS, DEFAULT_METHOD_TIMEOUTS };
+  const api = { createPostMessageBackendProxy, KEPT_METHODS, DEFAULT_METHOD_TIMEOUTS, resolveCallTimeoutMs };
   if (global) global.SykiBackendProxy = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
