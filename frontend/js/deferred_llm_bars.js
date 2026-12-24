@@ -19,7 +19,7 @@
     if (ok && !String(cfg.apiKey || '').trim()) {
       ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
     }
-    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500);
+    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500, { important: true });
     return ok;
   }
 
@@ -561,7 +561,7 @@
     }
     const hashMismatch = (notify) => {
       const alreadyNotified = Boolean(notify && typeof showMessage === 'function');
-      if (alreadyNotified) showMessage(t('piiHashMismatch'), 5000);
+      if (alreadyNotified) showMessage(t('piiHashMismatch'), 5000, { important: true });
       return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
     };
     const previewHash = computePayloadFnv1a64(res.maskedText);
@@ -1798,13 +1798,13 @@
     const completionToastOpts = reqInfo.keepInteractiveToast ? { quiet: true } : undefined;
     if (reqInfo.isCorrection) {
       if (isRollback) {
-        showMessage(t('aiCorrectionRestored'), 4000);
+        showMessage(t('aiCorrectionRestored'), 4000, { important: true });
       } else {
         showMessage(notViewedTitle ? elsewhere() : t('aiCorrectionSuccess'), 3000, completionToastOpts);
       }
     } else if (reqInfo.isRewrite) {
       if (isRollback) {
-        showMessage(t('aiCorrectionRestored'), 4000);
+        showMessage(t('aiCorrectionRestored'), 4000, { important: true });
       } else {
         showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000, completionToastOpts);
       }
@@ -2819,7 +2819,7 @@
               : `[Skill: ${skillName}]\n${skillInstruction}`;
           }
         } else {
-          showMessage(t('askUnknownCommand', { command: `${commandPrefix}${skillName}` }), 4000);
+          showMessage(t('askUnknownCommand', { command: `${commandPrefix}${skillName}` }), 4000, { important: true });
           if (S.inlinePromptInput && typeof S.inlinePromptInput.focus === 'function') S.inlinePromptInput.focus();
           return;
         }
@@ -4071,7 +4071,7 @@
       setCliMode(false);
 
       if (valResult.isWarning) {
-        showMessage(goErr(valResult.reason), 5000);
+        showMessage(goErr(valResult.reason), 5000, { important: true });
       } else {
         showMessage(t('aiCliGenerated'), 4000);
       }
