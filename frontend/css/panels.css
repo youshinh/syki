@@ -74,6 +74,8 @@
   color: var(--text-main);
   font-size: 13px;
   z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   animation: status-ai-pop-in 0.12s ease-out;
 }
@@ -92,6 +94,7 @@
   height: 40px;
   padding: 0 12px;
   border-bottom: 1px solid var(--panel-line);
+  flex-shrink: 0;
 }
 .status-ai-label {
   font-size: 12px;
@@ -114,6 +117,9 @@
 }
 .status-ai-body {
   padding: 4px 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .status-ai-row {
   display: flex;
@@ -234,6 +240,7 @@
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--panel-line);
+  flex-shrink: 0;
 }
 /* The one button: an outline (secondary), 28px. */
 .status-ai-settings {
@@ -568,16 +575,16 @@
   user-select: none;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
   max-width: calc(100% - var(--tab-open-w) - 40px);
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-row,
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .replace-row {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .find-row,
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .replace-row {
   flex-wrap: wrap;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-input-wrap {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .find-input-wrap {
   min-width: 0;
 }
 
@@ -738,7 +745,7 @@ body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-inpu
     right: 8px;
     max-width: calc(100% - 16px);
   }
-  body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar {
+  body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
     left: calc(var(--tab-open-w) + 8px);
     max-width: calc(100% - var(--tab-open-w) - 16px);
   }
@@ -771,7 +778,7 @@ body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-inpu
   animation: promptFadeIn 0.12s ease-out;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .inline-prompt-bar {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .inline-prompt-bar {
   left: var(--tab-open-w);
   right: 0;
   width: min(var(--panel-width, 560px), calc(100% - var(--tab-open-w) - 32px));
@@ -2351,4 +2358,32 @@ body.is-panel-dragging * {
   z-index: var(--z-floating);
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
+}
+
+/* Zen Mode: shift top-anchored voice and plugin overlays below peeked top chrome via --ov-live-top */
+body.zen-mode .voice-inline-banner {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px));
+}
+
+body.zen-mode .voice-recovery-bar {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + 46px);
+}
+
+body.zen-mode .syki-plugin-panel-host {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + 8px);
+  max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-live-top, 0px) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
+}
+
+body.zen-mode .voice-inline-banner,
+body.zen-mode .voice-recovery-bar,
+body.zen-mode .syki-plugin-panel-host {
+  transition: top 0.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.zen-mode .voice-inline-banner,
+  body.zen-mode .voice-recovery-bar,
+  body.zen-mode .syki-plugin-panel-host {
+    transition: none;
+  }
 }

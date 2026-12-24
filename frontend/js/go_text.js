@@ -35,6 +35,10 @@
     SPEECH_REMOVE_FAILED: 'errCodeSpeechRemoveFailed',
     SPEECH_PART_UNSUPPORTED: 'errCodeSpeechPartUnsupported',
     SPEECH_IO_FAILED: 'errCodeSpeechIoFailed',
+    SPEECH_TRANSCODER_MISSING: 'errCodeSpeechTranscoderMissing',
+    SPEECH_BUSY: 'errCodeSpeechBusy',
+    SPEECH_CONFIG_INVALID: 'errCodeSpeechConfigInvalid',
+    SPEECH_CACHE_NOT_FOUND: 'errCodeSpeechCacheNotFound',
     MEETING_STREAM_DEGRADED: 'errCodeMeetingStreamDegraded',
     MEETING_STREAM_STOPPED: 'errCodeMeetingStreamStopped',
     FILE_READ_FAILED: 'errCodeFileReadFailed',
@@ -68,16 +72,22 @@
     if (lower.includes('layer 2 pii model not installed')) return 'PII_MODEL_NOT_INSTALLED';
     if (lower.includes('pii model sha-256 mismatch') || lower.includes('pii model sha256 mismatch')) return 'PII_MODEL_SHA256_MISMATCH';
     if (lower.includes('onnxruntime.dll not found')) return 'PII_ORT_NOT_FOUND';
+    if (lower.includes('audio transcoder missing') || lower.includes('transcoder missing') || lower.includes('brew install ffmpeg') || s.includes('ffmpeg が必要です')) return 'SPEECH_TRANSCODER_MISSING';
+    if (lower.includes('invalid speech config')) return 'SPEECH_CONFIG_INVALID';
+    if (lower.includes('voice cache file not found') || s.includes('キャッシュファイルが見つかりません')) return 'SPEECH_CACHE_NOT_FOUND';
+    if (lower.includes('already in progress') && lower.includes('speech')) return 'SPEECH_BUSY';
     if (s.includes('展開に失敗しました')) return 'SPEECH_EXTRACT_FAILED';
     if (s.includes('tar 実行失敗')) return 'SPEECH_TAR_SPAWN_FAILED';
     if (lower.includes('local speech spawn failed')) return 'SPEECH_PROCESS_SPAWN_FAILED';
     if (lower.includes('local speech failed')) return 'SPEECH_TRANSCRIBE_FAILED';
-    if (s.includes('SHA-256 検証に失敗しました')) return 'SPEECH_SHA256_MISMATCH';
+    if (s.includes('SHA-256 検証に失敗しました') || lower.includes('sha-256 verification failed') || lower.includes('sha-256 calculation failed') || lower.includes('invalid sha-256 digest')) return 'SPEECH_SHA256_MISMATCH';
     if (s.includes('話し声が検出されませんでした') || s.includes('文字起こし結果が空でした')) return 'SPEECH_NO_SPEECH';
-    if (s.includes('Gemini接続エラー')) return 'SPEECH_CLOUD_CONNECT_FAILED';
-    if (s.includes('Gemini APIエラー')) return 'SPEECH_CLOUD_API_FAILED';
-    if (s.includes('Gemini応答読込エラー')) return 'SPEECH_CLOUD_RESPONSE_READ_FAILED';
-    if (s.includes('Gemini応答解析エラー')) return 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED';
+    if (lower.includes('gemini api key is not set')) return 'SPEECH_CLOUD_AUTH';
+    if (s.includes('Gemini接続エラー') || lower.includes('gemini connection error')) return 'SPEECH_CLOUD_CONNECT_FAILED';
+    if (s.includes('Gemini APIエラー') || lower.includes('gemini api error')) return 'SPEECH_CLOUD_API_FAILED';
+    if (s.includes('Gemini応答読込エラー') || lower.includes('gemini response read error')) return 'SPEECH_CLOUD_RESPONSE_READ_FAILED';
+    if (s.includes('Gemini応答解析エラー') || lower.includes('gemini response parse error')) return 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED';
+    if (lower.includes('speech component is not supported')) return 'SPEECH_PART_UNSUPPORTED';
     return '';
   }
 

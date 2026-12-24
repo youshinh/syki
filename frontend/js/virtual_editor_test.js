@@ -2893,4 +2893,63 @@ function parseTranslate3d(transformStr) {
   }
 }
 
+// 29. Read-only getLineTopPx and getLayoutRevision for wrapped-line scroll anchors
+{
+  const env = createFakeEnv();
+  const origGetComputedStyle = env.win.getComputedStyle;
+  let mockFontSize = '14px';
+  let mockLineHeight = '20px';
+  env.win.getComputedStyle = () => ({
+    ...origGetComputedStyle(),
+    fontSize: mockFontSize,
+    lineHeight: mockLineHeight,
+    paddingTop: '10px',
+    paddingBottom: '10px',
+    paddingLeft: '0px',
+    paddingRight: '0px'
+  });
+
+  const ed = VirtualEditor.mount(env.ta);
+  ed.clientWidth = 200;
+  ed.value = [
+    '# Heading 1',
+    'A'.repeat(120), // wraps across multiple visual rows at 200px width
+    '## Heading 2',
+    'Short line'
+  ].join('\n');
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const revInitial = ve.getLayoutRevision();
+  assert.equal(typeof revInitial, 'string');
+  assert.equal(VirtualEditor.getLayoutRevision(ed), revInitial);
+  assert.equal(VirtualEditor.getLayoutRevision(null), null);
+
+  assert.equal(ve.getLineTopPx(0), 0, 'line 0 starts at 0px');
+  assert.equal(ve.getLineTopPx(1), 20, 'line 1 starts after 1-row heading');
+  const wrappedTop2 = ve.getLineTopPx(2);
+  assert.ok(wrappedTop2 > 40, `line 2 must reflect wrapped rows of line 1 (got ${wrappedTop2}px)`);
+  assert.equal(VirtualEditor.getLineTopPx(ed, 2), wrappedTop2);
+  assert.ok(Number.isNaN(VirtualEditor.getLineTopPx(null, 2)));
+
+  // Narrowing width increases wrapped row count and changes layout revision
+  ed.clientWidth = 100;
+  ve.invalidateMetrics();
+  const revAfterResizeInvalidation = ve.getLayoutRevision();
+  assert.notEqual(revAfterResizeInvalidation, revInitial, 'invalidateMetrics must advance layout revision');
+  const narrowerTop2 = ve.getLineTopPx(2);
+  assert.ok(narrowerTop2 > wrappedTop2, `narrower width must push line 2 further down (${narrowerTop2} > ${wrappedTop2})`);
+  const revAfterResizeSync = ve.getLayoutRevision();
+  assert.notEqual(revAfterResizeSync, revInitial);
+
+  // Changing font metrics changes layout revision and line top offsets
+  mockFontSize = '20px';
+  mockLineHeight = '32px';
+  ve.invalidateMetrics();
+  const revAfterFontChange = ve.getLayoutRevision();
+  assert.notEqual(revAfterFontChange, revAfterResizeSync, 'font metric change must advance layout revision');
+  assert.equal(ve.getLineTopPx(1), 32, 'line 1 must reflect updated 32px lineHeight');
+  assert.ok(ve.getLineTopPx(2) > narrowerTop2, 'larger font/lineHeight must increase wrapped line 2 offset');
+}
+
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');
