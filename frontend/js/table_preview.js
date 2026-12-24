@@ -28,17 +28,15 @@
     return detectDelimiter(filePath) !== null;
   }
 
+  function getPlatform() {
+    return (global && global.SykiPlatform)
+      || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
+  }
+
   // Convert 0-based column index to Excel-style column label: 0 -> A, 25 -> Z, 26 -> AA.
   function columnLabel(index) {
-    let n = Number(index);
-    if (!Number.isFinite(n) || n < 0) return '';
-    n = Math.floor(n);
-    let label = '';
-    while (n >= 0) {
-      label = String.fromCharCode(65 + (n % 26)) + label;
-      n = Math.floor(n / 26) - 1;
-    }
-    return label;
+    const plat = getPlatform();
+    return plat && typeof plat.toBase26Label === 'function' ? plat.toBase26Label(index) : '';
   }
 
   // RFC 4180 style streaming parser with row-limit short-circuiting for low memory & fast first paint.
@@ -170,7 +168,7 @@
   }
 
   function escapeHtml(s) {
-    const plat = (global && global.SykiPlatform) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
+    const plat = getPlatform();
     if (plat && typeof plat.escapeHtml === 'function') return plat.escapeHtml(s);
     return s == null ? '' : String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }

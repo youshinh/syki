@@ -73,6 +73,20 @@
       .replace(/'/g, '&#39;');
   }
 
+  // Convert 0-based index to Excel-style base-26 label (0 -> 'A', 25 -> 'Z', 26 -> 'AA').
+  // Returns '' for invalid or negative inputs.
+  function toBase26Label(index) {
+    var n = Number(index);
+    if (!Number.isFinite(n) || n < 0) return '';
+    n = Math.floor(n);
+    var label = '';
+    while (n >= 0) {
+      label = String.fromCharCode(65 + (n % 26)) + label;
+      n = Math.floor(n / 26) - 1;
+    }
+    return label;
+  }
+
   // `//host/share/x.png`, `\\host\share\x.png`, mixed-slash UNC (`/\`, `\/`), and Windows
   // device-namespace prefixes (`\??\`, `\\?\`, `\\.\`) name a remote SMB share or Win32 device path.
   function isNetworkPath(p) {
@@ -271,6 +285,7 @@
     codeLetter: codeLetter,
     codeDigit: codeDigit,
     escapeHtml: escapeHtml,
+    toBase26Label: toBase26Label,
     isNetworkPath: isNetworkPath,
     hasParentTraversal: hasParentTraversal,
     normalizePathKey: normalizePathKey,
