@@ -2054,7 +2054,138 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
 }
 
-// 22b. Wrapped link find-match alignment (DOM Range across span.lnk & _getLineWrapSlices fallback)
+// 22b. Find-match rendering batches all Range.getClientRects() reads before any findLayerEl/_findPool DOM writes
+{
+  const env = createFakeEnv();
+  const events = [];
+  let appendCalls = 0;
+
+  // Instrument createElement so newly created find rects log style/class mutations and line elements expose firstChild
+  const origCreateElement = env.doc.createElement.bind(env.doc);
+  env.doc.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    Object.defineProperty(el, 'firstChild', {
+      configurable: true,
+      get() {
+        return el._textContent.length > 0 ? { nodeType: 3, nodeValue: el._textContent, _lineEl: el } : null;
+      }
+    });
+    const rawStyle = el.style;
+    el.style = new Proxy(rawStyle, {
+      set(target, prop, value) {
+        if (el._isFindRect) events.push(`write:style.${String(prop)}`);
+        target[prop] = value;
+        return true;
+      }
+    });
+    let cls = '';
+    Object.defineProperty(el, 'className', {
+      configurable: true,
+      get() { return cls; },
+      set(v) {
+        if (String(v).includes('syki-ve-find-rect')) el._isFindRect = true;
+        if (el._isFindRect && cls !== '') events.push('write:className');
+        cls = String(v);
+      }
+    });
+    return el;
+  };
+
+  let curNode = null;
+  let curStart = 0;
+  let curEnd = 0;
+  env.doc.createRange = () => ({
+    setStart(node, off) { curNode = node; curStart = off; },
+    setEnd(node, off) { curNode = node; curEnd = off; },
+    getClientRects() {
+      events.push('read:getClientRects');
+      const lineIdx = curNode && curNode._lineEl ? curNode._lineEl._lineIdx : 0;
+      return [{
+        left: 8 + curStart * 8,
+        top: 16 + lineIdx * 22.4,
+        width: Math.max(2, (curEnd - curStart) * 8),
+        height: 22.4
+      }];
+    }
+  });
+
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  env.flushRaf();
+
+  const origGetBCR = ed.getBoundingClientRect.bind(ed);
+  ed.getBoundingClientRect = () => {
+    events.push('read:getBoundingClientRect');
+    return origGetBCR();
+  };
+  let appendDepth = 0;
+  const origAppend = ve.findLayerEl.appendChild.bind(ve.findLayerEl);
+  ve.findLayerEl.appendChild = (child) => {
+    if (appendDepth === 0) {
+      appendCalls++;
+      events.push(child && child._isFragment ? 'write:appendFragment' : 'write:appendChild');
+    }
+    appendDepth++;
+    try {
+      return origAppend(child);
+    } finally {
+      appendDepth--;
+    }
+  };
+
+  const lines = Array.from({ length: 60 }, (_, i) => `Line ${String(i).padStart(2, '0')}: alpha target beta`);
+  ed.value = lines.join('\n');
+  env.flushRaf();
+
+  const matches = [];
+  for (let i = 0; i < 60; i++) {
+    const start = ve.buffer.lineColToOffset(i, 15);
+    matches.push({ start, end: start + 6 });
+  }
+
+  // Initial render: all reads must precede all writes, and new nodes batch into a single DocumentFragment append
+  events.length = 0;
+  appendCalls = 0;
+  ed.setSearchMatches(matches, 3);
+
+  const firstWriteIdx = events.findIndex((e) => e.startsWith('write:'));
+  const lastReadIdx = events.reduce((acc, e, idx) => (e.startsWith('read:') ? idx : acc), -1);
+  assert.ok(lastReadIdx >= 0, 'Must perform Range.getClientRects() reads');
+  assert.ok(firstWriteIdx > lastReadIdx, `All geometry reads (last=${lastReadIdx}) must finish before first DOM write (first=${firstWriteIdx})`);
+  assert.equal(appendCalls, 1, 'Newly created find rects must be appended in one DocumentFragment batch');
+  assert.equal(events.filter((e) => e === 'write:appendFragment').length, 1, 'findLayerEl append must use DocumentFragment');
+
+  const visibleInitial = ve._findPool.filter((el) => el.style.display !== 'none');
+  assert.ok(visibleInitial.length >= 20, 'Visible matches rendered via getClientRects()');
+  const activeInitial = visibleInitial.filter((el) => el.className.includes('syki-ve-find-rect-active'));
+  assert.equal(activeInitial.length, 1, 'Exactly one active match highlighted');
+  assert.ok(activeInitial[0].className.includes('find-match-rect'), 'Active match retains .find-match-rect');
+
+  // Re-render with identical matches & activeIndex: cached style values skip redundant style writes
+  events.length = 0;
+  appendCalls = 0;
+  ve.renderNow();
+  assert.equal(appendCalls, 0, 'Steady-state re-render must not append new nodes');
+  assert.equal(events.filter((e) => e.startsWith('write:')).length, 0, 'Unchanged geometry must skip redundant style/class writes');
+
+  // Update activeIndex only: all reads still precede writes, and only the 2 toggled rects mutate className
+  events.length = 0;
+  ed.setSearchMatches(matches, 5);
+  const firstWriteIdx2 = events.findIndex((e) => e.startsWith('write:'));
+  const lastReadIdx2 = events.reduce((acc, e, idx) => (e.startsWith('read:') ? idx : acc), -1);
+  assert.ok(firstWriteIdx2 > lastReadIdx2, 'Pool reuse render must also finish all reads before any DOM write');
+  assert.equal(events.filter((e) => e.startsWith('write:style.')).length, 0, 'Changing only activeIndex must not rewrite unchanged style geometry');
+  assert.equal(events.filter((e) => e === 'write:className').length, 2, 'Changing activeIndex updates only old and new active className');
+
+  // Verify bounded pool reuse when scrolling and maxRowsPerMatch (60) cap on a multi-line match
+  const poolSizeBefore = ve._findPool.length;
+  ed.setSearchMatches([{ start: 0, end: ed.value.length }], 0);
+  const visibleHugeMatch = ve._findPool.filter((el) => el.style.display !== 'none');
+  assert.ok(visibleHugeMatch.length <= 60, `Single match must respect maxRowsPerMatch=60 cap (got ${visibleHugeMatch.length})`);
+  assert.ok(ve._findPool.length <= Math.max(poolSizeBefore, 60), 'Find pool stays bounded');
+}
+
+// 22c. Wrapped link find-match alignment (DOM Range across span.lnk & _getLineWrapSlices fallback)
 {
   const FileAnchorReal = require('./file_anchor.js');
   const prevFA = global.FileAnchor;
@@ -2760,6 +2891,65 @@ function parseTranslate3d(transformStr) {
     global.HTMLCanvasElement = prevHTMLCanvas;
     global.__sykiMeasureCanvas = prevSharedCanvas;
   }
+}
+
+// 29. Read-only getLineTopPx and getLayoutRevision for wrapped-line scroll anchors
+{
+  const env = createFakeEnv();
+  const origGetComputedStyle = env.win.getComputedStyle;
+  let mockFontSize = '14px';
+  let mockLineHeight = '20px';
+  env.win.getComputedStyle = () => ({
+    ...origGetComputedStyle(),
+    fontSize: mockFontSize,
+    lineHeight: mockLineHeight,
+    paddingTop: '10px',
+    paddingBottom: '10px',
+    paddingLeft: '0px',
+    paddingRight: '0px'
+  });
+
+  const ed = VirtualEditor.mount(env.ta);
+  ed.clientWidth = 200;
+  ed.value = [
+    '# Heading 1',
+    'A'.repeat(120), // wraps across multiple visual rows at 200px width
+    '## Heading 2',
+    'Short line'
+  ].join('\n');
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const revInitial = ve.getLayoutRevision();
+  assert.equal(typeof revInitial, 'string');
+  assert.equal(VirtualEditor.getLayoutRevision(ed), revInitial);
+  assert.equal(VirtualEditor.getLayoutRevision(null), null);
+
+  assert.equal(ve.getLineTopPx(0), 0, 'line 0 starts at 0px');
+  assert.equal(ve.getLineTopPx(1), 20, 'line 1 starts after 1-row heading');
+  const wrappedTop2 = ve.getLineTopPx(2);
+  assert.ok(wrappedTop2 > 40, `line 2 must reflect wrapped rows of line 1 (got ${wrappedTop2}px)`);
+  assert.equal(VirtualEditor.getLineTopPx(ed, 2), wrappedTop2);
+  assert.ok(Number.isNaN(VirtualEditor.getLineTopPx(null, 2)));
+
+  // Narrowing width increases wrapped row count and changes layout revision
+  ed.clientWidth = 100;
+  ve.invalidateMetrics();
+  const revAfterResizeInvalidation = ve.getLayoutRevision();
+  assert.notEqual(revAfterResizeInvalidation, revInitial, 'invalidateMetrics must advance layout revision');
+  const narrowerTop2 = ve.getLineTopPx(2);
+  assert.ok(narrowerTop2 > wrappedTop2, `narrower width must push line 2 further down (${narrowerTop2} > ${wrappedTop2})`);
+  const revAfterResizeSync = ve.getLayoutRevision();
+  assert.notEqual(revAfterResizeSync, revInitial);
+
+  // Changing font metrics changes layout revision and line top offsets
+  mockFontSize = '20px';
+  mockLineHeight = '32px';
+  ve.invalidateMetrics();
+  const revAfterFontChange = ve.getLayoutRevision();
+  assert.notEqual(revAfterFontChange, revAfterResizeSync, 'font metric change must advance layout revision');
+  assert.equal(ve.getLineTopPx(1), 32, 'line 1 must reflect updated 32px lineHeight');
+  assert.ok(ve.getLineTopPx(2) > narrowerTop2, 'larger font/lineHeight must increase wrapped line 2 offset');
 }
 
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');

@@ -228,9 +228,16 @@
         setVisible(els.progEl, true);
         els.progEl.value = pct;
       }
+      const stageKey = stage === 'runtime'
+        ? 'localStageRuntime'
+        : (stage === 'metadata' ? 'localStageMetadata' : 'localStageModel');
+      const label = tr(stageKey);
+      const text = `${label} (${pct}% — ${formatBytes(done)} / ${formatBytes(total)})`;
       if (els.statusEl) {
-        const label = stage === 'runtime' ? tr('localStageRuntime') : tr('localStageModel');
-        els.statusEl.textContent = `${label} (${pct}% — ${formatBytes(done)} / ${formatBytes(total)})`;
+        els.statusEl.textContent = text;
+      }
+      if (typeof cfg.onProgressRendered === 'function') {
+        cfg.onProgressRendered(els, { stage, done, total, pct, label, text, tr, formatBytes, setVisible });
       }
     }
 
@@ -314,7 +321,10 @@
             els.installBtn.disabled = false;
           }
           if (els.cancelBtn) setVisible(els.cancelBtn, false);
-          if (els.progEl) setVisible(els.progEl, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
         }
         const formatted = renderFeedbackError(err, () => refresh());
         if (els.statusEl) {

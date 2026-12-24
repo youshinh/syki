@@ -236,12 +236,6 @@ impl Tokenizer {
         Self::from_str(&raw)
     }
 
-    /// No-op compatibility method: inference tokenizer never truncates, so full
-    /// text always enters the sliding window.
-    pub fn with_truncation(&mut self, _trunc: Option<()>) -> Result<&mut Self, String> {
-        Ok(self)
-    }
-
     pub fn get_padding(&self) -> Option<&PaddingParams> {
         self.padding.as_ref()
     }

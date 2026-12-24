@@ -1681,22 +1681,13 @@ mod tests {
         let lb_weak = Arc::downgrade(&lb_samples);
         let mic_weak = Arc::downgrade(&mic_samples);
 
-        let recording = ActiveRecording {
-            session_id: 1,
-            lb_stop: Arc::new(AtomicBool::new(false)),
-            mic_stop: Arc::new(AtomicBool::new(false)),
-            lb_live: true,
-            mic_live: true,
+        let recording = make_test_active_recording(
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
             lb_samples,
-            lb_rate: Arc::new(Mutex::new(48_000)),
-            lb_channels: Arc::new(Mutex::new(2)),
             mic_samples,
-            mic_rate: Arc::new(Mutex::new(48_000)),
-            mic_channels: Arc::new(Mutex::new(1)),
-            joins: Vec::new(),
-            monitor_join: None,
-            _task_guard: None,
-        };
+            Vec::new(),
+        );
 
         let snapshot = recording.stop_and_take_snapshot();
 
@@ -1738,35 +1729,20 @@ mod tests {
         let mic_handle = Arc::clone(&mic_samples);
 
         let recorder = MeetingRecorder::new();
-        *recorder.active.lock().expect("recorder mutex") = RecorderState::Active(ActiveRecording {
-            session_id: 1,
-            lb_stop: Arc::clone(&stop),
-            mic_stop: stop,
-            lb_live: true,
-            mic_live: true,
-            lb_samples,
-            lb_rate: Arc::new(Mutex::new(48_000)),
-            lb_channels: Arc::new(Mutex::new(2)),
-            mic_samples,
-            mic_rate: Arc::new(Mutex::new(48_000)),
-            mic_channels: Arc::new(Mutex::new(1)),
-            joins: vec![worker],
-            monitor_join: None,
-            _task_guard: None,
-        });
+        *recorder.active.lock().expect("recorder mutex") =
+            RecorderState::Active(make_test_active_recording(
+                Arc::clone(&stop),
+                stop,
+                lb_samples,
+                mic_samples,
+                vec![worker],
+            ));
 
-        let temp_dir =
-            std::env::temp_dir().join(format!("syki-meeting-stop-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
-
-        let (tx, rx) = mpsc::channel();
-        let sender: EventSender = Arc::new(move |ev| {
-            let _ = tx.send(ev);
-        });
+        let temp_dir = crate::test_support::TempTestDir::new("syki-meeting-stop-test");
+        let (sender, rx) = crate::test_support::event_sender_channel();
 
         recorder.stop_async_with_guard(
-            temp_dir.clone(),
+            temp_dir.to_path_buf(),
             "req-stop-move".to_string(),
             r#"{"engine":"whisper-local","whisper":{"cloudFallback":false}}"#.to_string(),
             Some(sender),
@@ -1796,25 +1772,54 @@ mod tests {
         assert!(!cache_path.is_empty());
         let written_wav = std::fs::read(cache_path).expect("read written wav");
         assert_eq!(written_wav, expected_wav);
+    }
 
-        let _ = std::fs::remove_dir_all(&temp_dir);
+    fn make_test_active_recording(
+        lb_stop: Arc<AtomicBool>,
+        mic_stop: Arc<AtomicBool>,
+        lb_samples: Arc<Mutex<Vec<f32>>>,
+        mic_samples: Arc<Mutex<Vec<f32>>>,
+        joins: Vec<std::thread::JoinHandle<()>>,
+    ) -> ActiveRecording {
+        ActiveRecording {
+            session_id: 1,
+            lb_stop,
+            mic_stop,
+            lb_live: true,
+            mic_live: true,
+            lb_samples,
+            lb_rate: Arc::new(Mutex::new(48_000)),
+            lb_channels: Arc::new(Mutex::new(2)),
+            mic_samples,
+            mic_rate: Arc::new(Mutex::new(48_000)),
+            mic_channels: Arc::new(Mutex::new(1)),
+            joins,
+            monitor_join: None,
+            _task_guard: None,
+        }
+    }
+
+    fn spawn_ready_test_stream(
+        _is_lb: bool,
+        stop: Arc<AtomicBool>,
+        _samples: Arc<Mutex<Vec<f32>>>,
+        _rate: Arc<Mutex<u32>>,
+        _ch: Arc<Mutex<u16>>,
+        tx: StreamReadySignal,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let _ = tx.send(Ok(()));
+            while !stop.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
     }
 
     #[test]
     fn start_with_spawner_reports_both_ready_and_serializes_json() {
         let recorder = MeetingRecorder::new();
         let info = recorder
-            .start_with_spawner(
-                STREAM_INIT_TIMEOUT,
-                |_is_lb, stop, _samples, _rate, _ch, tx| {
-                    std::thread::spawn(move || {
-                        let _ = tx.send(Ok(()));
-                        while !stop.load(Ordering::Acquire) {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                    })
-                },
-            )
+            .start_with_spawner(STREAM_INIT_TIMEOUT, spawn_ready_test_stream)
             .expect("both streams ready");
         assert!(recorder.is_recording());
         assert_eq!(
@@ -1925,16 +1930,10 @@ mod tests {
         assert_eq!(guard.active_count(), 0);
 
         // stop_async_with_guard and split_async_with_guard release their guard upon completion.
-        let temp_dir =
-            std::env::temp_dir().join(format!("syki-meeting-guard-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
-        let (tx, rx) = mpsc::channel();
-        let sender: EventSender = Arc::new(move |ev| {
-            let _ = tx.send(ev);
-        });
+        let temp_dir = crate::test_support::TempTestDir::new("syki-meeting-guard-test");
+        let (sender, rx) = crate::test_support::event_sender_channel();
         recorder.stop_async_with_guard(
-            temp_dir.clone(),
+            temp_dir.to_path_buf(),
             "req-stop-guard".to_string(),
             "{}".to_string(),
             Some(Arc::clone(&sender)),
@@ -1948,7 +1947,7 @@ mod tests {
         assert_eq!(guard.active_count(), 0);
 
         recorder.split_async_with_guard(
-            temp_dir.clone(),
+            temp_dir.to_path_buf(),
             "req-split-guard".to_string(),
             "{}".to_string(),
             Some(sender),
@@ -1962,8 +1961,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(guard.active_count(), 0);
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
@@ -2010,17 +2007,7 @@ mod tests {
 
         // Subsequent start must succeed cleanly without deadlocking.
         let info = recorder
-            .start_with_spawner(
-                Duration::from_millis(200),
-                |_is_lb, stop, _samples, _rate, _ch, tx| {
-                    std::thread::spawn(move || {
-                        let _ = tx.send(Ok(()));
-                        while !stop.load(Ordering::Acquire) {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                    })
-                },
-            )
+            .start_with_spawner(Duration::from_millis(200), spawn_ready_test_stream)
             .expect("subsequent start after timeout must succeed");
         assert!(info.loopback && info.microphone);
         assert!(recorder.abort());
@@ -2618,123 +2605,93 @@ mod tests {
         assert!(!recorder.is_recording());
     }
 
+    fn make_test_audio_snapshot() -> AudioSnapshot {
+        AudioSnapshot {
+            loopback: vec![0.25f32; 96],
+            loopback_rate: 48_000,
+            loopback_channels: 2,
+            mic: vec![0.125f32; 48],
+            mic_rate: 48_000,
+            mic_channels: 1,
+        }
+    }
+
+    fn run_failing_snapshot_transcription<W, E>(
+        temp_dir: &Path,
+        req_id: &str,
+        write_fn: W,
+        skip_msg: &str,
+    ) -> String
+    where
+        W: Fn(&Path, &[u8]) -> Result<(), E>,
+        E: std::fmt::Display,
+    {
+        let (sender, rx) = crate::test_support::event_sender_channel();
+        let transcribe_called = Arc::new(AtomicBool::new(false));
+        let transcribe_called_bg = Arc::clone(&transcribe_called);
+
+        transcribe_and_emit_snapshot_with_ops(
+            make_test_audio_snapshot(),
+            temp_dir,
+            req_id,
+            "{}",
+            Some(sender),
+            "meeting",
+            "%Y%m%d-%H%M%S",
+            write_fn,
+            move |_dir, _wav, _cfg| {
+                transcribe_called_bg.store(true, Ordering::Release);
+                speech::TranscriptionOutcome::success("should not run")
+            },
+        );
+
+        let ev = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("error event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], req_id);
+        assert_eq!(ev.payload["text"], "");
+        assert_eq!(ev.payload["cachePath"], "");
+        assert!(!transcribe_called.load(Ordering::Acquire), "{skip_msg}");
+        ev.payload["error"]
+            .as_str()
+            .expect("error string")
+            .to_string()
+    }
+
     #[test]
     fn transcribe_and_emit_snapshot_reports_create_dir_all_error_and_skips_transcription() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("syki-meeting-mkdir-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let temp_dir = crate::test_support::TempTestDir::new("syki-meeting-mkdir-err");
         // Block voice-cache directory creation with a regular file at the same path.
         let blocking_file = speech::voice_cache_dir(&temp_dir);
         std::fs::write(&blocking_file, b"not a directory").expect("write blocking file");
 
-        let (tx, rx) = mpsc::channel();
-        let sender: EventSender = Arc::new(move |ev| {
-            let _ = tx.send(ev);
-        });
-        let transcribe_called = Arc::new(AtomicBool::new(false));
-        let transcribe_called_bg = Arc::clone(&transcribe_called);
-
-        let snapshot = AudioSnapshot {
-            loopback: vec![0.25f32; 96],
-            loopback_rate: 48_000,
-            loopback_channels: 2,
-            mic: vec![0.125f32; 48],
-            mic_rate: 48_000,
-            mic_channels: 1,
-        };
-
-        transcribe_and_emit_snapshot_with_ops(
-            snapshot,
+        let err = run_failing_snapshot_transcription(
             &temp_dir,
             "req-mkdir-err",
-            "{}",
-            Some(sender),
-            "meeting",
-            "%Y%m%d-%H%M%S",
             write_atomic_bytes,
-            move |_dir, _wav, _cfg| {
-                transcribe_called_bg.store(true, Ordering::Release);
-                speech::TranscriptionOutcome::success("should not run")
-            },
+            "transcription must be skipped when create_dir_all fails",
         );
-
-        let ev = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("error event");
-        assert_eq!(ev.topic, "voice:result");
-        assert_eq!(ev.payload["reqId"], "req-mkdir-err");
-        assert_eq!(ev.payload["text"], "");
-        assert_eq!(ev.payload["cachePath"], "");
-        let err = ev.payload["error"].as_str().expect("error string");
         assert!(
             err.contains("failed to create voice cache directory"),
             "err={err}"
         );
-        assert!(
-            !transcribe_called.load(Ordering::Acquire),
-            "transcription must be skipped when create_dir_all fails"
-        );
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn transcribe_and_emit_snapshot_reports_write_error_and_skips_transcription() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("syki-meeting-write-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let temp_dir = crate::test_support::TempTestDir::new("syki-meeting-write-err");
 
-        let (tx, rx) = mpsc::channel();
-        let sender: EventSender = Arc::new(move |ev| {
-            let _ = tx.send(ev);
-        });
-        let transcribe_called = Arc::new(AtomicBool::new(false));
-        let transcribe_called_bg = Arc::clone(&transcribe_called);
-
-        let snapshot = AudioSnapshot {
-            loopback: vec![0.25f32; 96],
-            loopback_rate: 48_000,
-            loopback_channels: 2,
-            mic: vec![0.125f32; 48],
-            mic_rate: 48_000,
-            mic_channels: 1,
-        };
-
-        transcribe_and_emit_snapshot_with_ops(
-            snapshot,
+        let err = run_failing_snapshot_transcription(
             &temp_dir,
             "req-write-err",
-            "{}",
-            Some(sender),
-            "meeting",
-            "%Y%m%d-%H%M%S",
             |_path, _bytes| Err(std::io::Error::other("disk full")),
-            move |_dir, _wav, _cfg| {
-                transcribe_called_bg.store(true, Ordering::Release);
-                speech::TranscriptionOutcome::success("should not run")
-            },
+            "transcription must be skipped when write_atomic_bytes fails",
         );
-
-        let ev = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("error event");
-        assert_eq!(ev.topic, "voice:result");
-        assert_eq!(ev.payload["reqId"], "req-write-err");
-        assert_eq!(ev.payload["text"], "");
-        assert_eq!(ev.payload["cachePath"], "");
-        let err = ev.payload["error"].as_str().expect("error string");
         assert!(
             err.contains("failed to write meeting audio snapshot") && err.contains("disk full"),
             "err={err}"
         );
-        assert!(
-            !transcribe_called.load(Ordering::Acquire),
-            "transcription must be skipped when write_atomic_bytes fails"
-        );
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

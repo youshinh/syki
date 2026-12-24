@@ -171,8 +171,8 @@ assert.ok(
   'modals.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
 );
 assert.ok(
-  /\.menu-item:hover\s+\.shortcut\s*,\s*\.menu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
-  'style.css must set .menu-item:hover/.menu-item:focus-visible .shortcut color to var(--text-active)',
+  /\.menu-item:hover\s+\.shortcut\s*,\s*\.menu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(panelsCss)),
+  'panels.css must set .menu-item:hover/.menu-item:focus-visible .shortcut color to var(--text-active)',
 );
 assert.ok(
   /\.submenu-item:hover\s+\.shortcut\s*,\s*\.submenu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(panelsCss)),
@@ -1030,6 +1030,40 @@ for (const borderTok of ['--border-input', '--border-btn-action', '--switch-trac
       `prefers-contrast: more ${borderTok} (${enhancedRatio.toFixed(2)}:1) must exceed default AA (${defaultRatio.toFixed(2)}:1) on ${look}`,
     );
   }
+}
+
+// 6. Standard global scrollbar tokens, dark/light color-scheme parity, and macOS overlay scrollbar protection.
+{
+  const cleanTokens = stripComments(tokensCss);
+  assert.ok(/:root\s*\{[^}]*color-scheme:\s*dark\b/s.test(cleanTokens), 'tokens.css :root must declare color-scheme: dark');
+  assert.ok(/body\.dark-theme\s*\{[^}]*color-scheme:\s*dark\b/s.test(cleanTokens), 'tokens.css body.dark-theme must declare color-scheme: dark');
+  assert.ok(/:root\.look-paper\s*\{[^}]*color-scheme:\s*light\b/s.test(cleanTokens), 'tokens.css :root.look-paper must declare color-scheme: light');
+  assert.ok(/body\.look-paper\s*\{[^}]*color-scheme:\s*light\b/s.test(cleanTokens), 'tokens.css body.look-paper must declare color-scheme: light');
+  assert.ok(/--scrollbar-thumb:\s*rgb\(var\(--ink-rgb\)\s*\/\s*[\d.]+\)/.test(cleanTokens), 'tokens.css must define --scrollbar-thumb using rgb(var(--ink-rgb) / ...)');
+  assert.ok(/--scrollbar-track:\s*transparent\b/.test(cleanTokens), 'tokens.css must define --scrollbar-track: transparent');
+
+  for (const look of LOOKS) {
+    const t = resolveTokensFor(look, 'olive');
+    check(`${look} --scrollbar-thumb on --page`, contrastOver(t['--scrollbar-thumb'], t['--page']), 3.0);
+    check(`${look} --scrollbar-thumb on --sheet`, contrastOver(t['--scrollbar-thumb'], t['--sheet']), 3.0);
+  }
+
+  assert.ok(
+    /:where\(\*\)\s*\{[^}]*scrollbar-width:\s*thin\s*;[^}]*scrollbar-color:\s*var\(--scrollbar-thumb\)\s+var\(--scrollbar-track\)/s.test(cleanStyleCss),
+    'style.css must apply global scrollbar-width: thin and scrollbar-color tokens via :where(*)',
+  );
+  assert.ok(
+    !/::-webkit-scrollbar/.test(cleanChromeCss),
+    'chrome.css must not define ::-webkit-scrollbar overrides (preserves native macOS overlay scrollbars)',
+  );
+  assert.ok(
+    /#tabs-scroll\s*,\s*#tabs-scroll-right\s*\{[^}]*scrollbar-width:\s*none/s.test(cleanStyleCss),
+    'style.css must preserve scrollbar-width: none on #tabs-scroll and #tabs-scroll-right',
+  );
+  assert.ok(
+    /\.settings-tabs\s*\{[^}]*scrollbar-width:\s*none/s.test(cleanModalsCss),
+    'modals.css must preserve scrollbar-width: none on .settings-tabs',
+  );
 }
 
 assert.deepStrictEqual(failures, [], `Contrast audit failed:\n  ${failures.join('\n  ')}`);

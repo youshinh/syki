@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use common::rpc::{
-    load_gemini_key, make_test_state, repo_root, rpc_req, tiny_png_b64, wait_event_opt, Recorder,
+    autocomplete_async_expect_non_empty, fetch_models_expect_non_empty, load_gemini_key,
+    make_test_state, print_summary_and_cleanup, query_llm_async_expect_non_empty, repo_root,
+    rpc_req, tiny_png_b64, wait_event_opt, Recorder,
 };
 use serde_json::{json, Value};
 use syki_core::storage::config::{
@@ -1215,22 +1217,12 @@ fn run_scenario_200_rust_live() {
         "S117",
         "fetchModels 本番 Gemini モデル一覧取得",
         || {
-            let r = state.dispatch(&rpc_req(
+            fetch_models_expect_non_empty(
+                &state,
                 "s117",
-                "fetchModels",
-                json!(["https://generativelanguage.googleapis.com", api_key]),
-            ));
-            if !r.ok {
-                return Err(format!("{:?}", r.error));
-            }
-            let models = r.result.unwrap()["models"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            if models.is_empty() {
-                return Err("0 models returned".into());
-            }
-            Ok(format!("{} models", models.len()))
+                "https://generativelanguage.googleapis.com",
+                &api_key,
+            )
         },
     );
 
@@ -1238,25 +1230,12 @@ fn run_scenario_200_rust_live() {
         "S118",
         "fetchModels OpenAI互換エンドポイント (/v1beta/openai)",
         || {
-            let r = state.dispatch(&rpc_req(
+            fetch_models_expect_non_empty(
+                &state,
                 "s118",
-                "fetchModels",
-                json!([
-                    "https://generativelanguage.googleapis.com/v1beta/openai",
-                    api_key
-                ]),
-            ));
-            if !r.ok {
-                return Err(format!("{:?}", r.error));
-            }
-            let models = r.result.unwrap()["models"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            if models.is_empty() {
-                return Err("0 models".into());
-            }
-            Ok(format!("{} models", models.len()))
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                &api_key,
+            )
         },
     );
 
@@ -1293,21 +1272,14 @@ fn run_scenario_200_rust_live() {
         "S121",
         "queryLLMAsync 本番 Gemini 基本応答 (gemini-2.5-flash)",
         || {
-            state.dispatch(&rpc_req(
+            query_llm_async_expect_non_empty(
+                &state,
+                &rx,
                 "s121",
-                "queryLLMAsync",
-                json!(["s121", "Reply with ONLY the word OK.", gemini_cfg]),
-            ));
-            let ev = wait_event_opt(&rx, "s121", 45)?;
-            let err = ev.payload["error"].as_str().unwrap_or("");
-            let res = ev.payload["result"].as_str().unwrap_or("");
-            if !err.is_empty() || res.trim().is_empty() {
-                return Err(format!("err={err} res={res}"));
-            }
-            Ok(format!(
-                "-> {}",
-                res.trim().chars().take(30).collect::<String>()
-            ))
+                "Reply with ONLY the word OK.",
+                &gemini_cfg,
+                45,
+            )
         },
     );
 
@@ -1315,21 +1287,14 @@ fn run_scenario_200_rust_live() {
         "S122",
         "queryLLMAsync 本番 gemini-3.5-flash-lite 応答",
         || {
-            state.dispatch(&rpc_req(
+            query_llm_async_expect_non_empty(
+                &state,
+                &rx,
                 "s122",
-                "queryLLMAsync",
-                json!(["s122", "Reply with ONLY 42.", gemini_lite_cfg]),
-            ));
-            let ev = wait_event_opt(&rx, "s122", 45)?;
-            let err = ev.payload["error"].as_str().unwrap_or("");
-            let res = ev.payload["result"].as_str().unwrap_or("");
-            if !err.is_empty() || res.trim().is_empty() {
-                return Err(format!("err={err} res={res}"));
-            }
-            Ok(format!(
-                "-> {}",
-                res.trim().chars().take(30).collect::<String>()
-            ))
+                "Reply with ONLY 42.",
+                &gemini_lite_cfg,
+                45,
+            )
         },
     );
 
@@ -1337,21 +1302,14 @@ fn run_scenario_200_rust_live() {
         "S123",
         "queryLLMAsync OpenAI互換パス (/v1beta/openai)",
         || {
-            state.dispatch(&rpc_req(
+            query_llm_async_expect_non_empty(
+                &state,
+                &rx,
                 "s123",
-                "queryLLMAsync",
-                json!(["s123", "Reply with ONLY PING.", gemini_openai_cfg]),
-            ));
-            let ev = wait_event_opt(&rx, "s123", 45)?;
-            let err = ev.payload["error"].as_str().unwrap_or("");
-            let res = ev.payload["result"].as_str().unwrap_or("");
-            if !err.is_empty() || res.trim().is_empty() {
-                return Err(format!("err={err} res={res}"));
-            }
-            Ok(format!(
-                "-> {}",
-                res.trim().chars().take(30).collect::<String>()
-            ))
+                "Reply with ONLY PING.",
+                &gemini_openai_cfg,
+                45,
+            )
         },
     );
 
@@ -1706,21 +1664,15 @@ fn run_scenario_200_rust_live() {
         "S140",
         "autocompleteAsync 本番 Gemini コード補完",
         || {
-            state.dispatch(&rpc_req(
+            autocomplete_async_expect_non_empty(
+                &state,
+                &rx,
                 "s140",
-                "autocompleteAsync",
-                json!(["s140", "function add(a, b) {\n  return ", "\n}", gemini_cfg]),
-            ));
-            let ev = wait_event_opt(&rx, "s140", 30)?;
-            let err = ev.payload["error"].as_str().unwrap_or("");
-            let sug = ev.payload["suggestion"].as_str().unwrap_or("");
-            if !err.is_empty() || sug.trim().is_empty() {
-                return Err(format!("err={err} sug={sug}"));
-            }
-            Ok(format!(
-                "-> {}",
-                sug.trim().chars().take(30).collect::<String>()
-            ))
+                "function add(a, b) {\n  return ",
+                "\n}",
+                &gemini_cfg,
+                30,
+            )
         },
     );
 
@@ -1728,26 +1680,15 @@ fn run_scenario_200_rust_live() {
         "S141",
         "autocompleteAsync 本番 Gemini 日本語文章補完",
         || {
-            state.dispatch(&rpc_req(
+            autocomplete_async_expect_non_empty(
+                &state,
+                &rx,
                 "s141",
-                "autocompleteAsync",
-                json!([
-                    "s141",
-                    "本日の会議では、来月のリリーススケジュールについて",
-                    "。",
-                    gemini_cfg
-                ]),
-            ));
-            let ev = wait_event_opt(&rx, "s141", 30)?;
-            let err = ev.payload["error"].as_str().unwrap_or("");
-            let sug = ev.payload["suggestion"].as_str().unwrap_or("");
-            if !err.is_empty() || sug.trim().is_empty() {
-                return Err(format!("err={err} sug={sug}"));
-            }
-            Ok(format!(
-                "-> {}",
-                sug.trim().chars().take(30).collect::<String>()
-            ))
+                "本日の会議では、来月のリリーススケジュールについて",
+                "。",
+                &gemini_cfg,
+                30,
+            )
         },
     );
 
@@ -2727,16 +2668,12 @@ fn run_scenario_200_rust_live() {
         serde_json::to_string_pretty(&report).unwrap(),
     );
 
-    println!(
-        "\n=== RUST LIVE SCENARIOS SUMMARY: total={} pass={} fail={} ===",
-        rec.results.len(),
+    print_summary_and_cleanup(
+        &rec,
+        "RUST LIVE SCENARIOS SUMMARY",
         pass_cnt,
-        fail_cnt
+        fail_cnt,
+        &root,
     );
-    for v in rec.results.values().filter(|v| v["ok"] == false) {
-        println!("  [FAIL] {} {}: {}", v["id"], v["name"], v["error"]);
-    }
-
-    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(fail_cnt, 0, "{fail_cnt} Rust live scenarios failed");
 }

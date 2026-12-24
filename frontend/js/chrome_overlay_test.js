@@ -811,6 +811,155 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
   console.log('PASS: Zen tabs-top: unified top-edge peek, combined peekEdge.top, menu pin, and stale-pin cleanup.');
 }
 
+// Z12. Live --ov-live-top custom property in Zen mode: hover-peek, menu-pin, focus-within/F6/Escape, tabs-top toggle, resize, and Zen exit cleanup
+{
+  const rootProps = new Map();
+  const winListeners = {};
+  const win = {
+    innerHeight: 720,
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); },
+    fire(type, evt) { (winListeners[type] || []).slice().forEach((fn) => fn(evt || {})); },
+    listenerCount() { return Object.keys(winListeners).reduce((n, k) => n + winListeners[k].length, 0); }
+  };
+
+  const tabAttrs = new Map();
+  let topTabsBottom = 72;
+  let headerBottom = 38;
+  const topTabBtn = { name: 'top-tab-btn', focused: 0, disabled: false, offsetParent: {} };
+  const topTabs = {
+    name: 'tab-index-left',
+    setAttribute: (k, v) => tabAttrs.set(k, v),
+    hasAttribute: (k) => tabAttrs.has(k),
+    removeAttribute: (k) => tabAttrs.delete(k),
+    contains: (n) => n === topTabs || n === topTabBtn,
+    querySelectorAll: () => [topTabBtn],
+    getBoundingClientRect: () => ({ top: headerBottom, bottom: topTabsBottom, left: 0, right: 1050 })
+  };
+
+  const d = makeDom();
+  d.doc.documentElement.style = {
+    setProperty(k, v) { rootProps.set(k, v); },
+    getPropertyValue(k) { return rootProps.get(k) || ''; }
+  };
+  d.header.getBoundingClientRect = () => ({ top: 0, bottom: headerBottom, left: 0, right: 1050 });
+  d.footer.getBoundingClientRect = () => ({ top: 696, bottom: 720, left: 0, right: 1050 });
+  topTabBtn.focus = () => { topTabBtn.focused++; d.doc.activeElement = topTabBtn; };
+
+  const timers = [];
+  const c = CO.create({
+    doc: d.doc,
+    win: Object.assign(win, { MutationObserver: d.FakeObserver }),
+    body: d.doc.body,
+    header: d.header,
+    footer: d.footer,
+    topTabs: topTabs,
+    isEditor: (n) => n === d.editor,
+    scrollers: () => [d.editor],
+    focusNote: () => { d.editor.focus(); },
+    strips: () => [topTabs],
+    setTimeout: (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+    clearTimeout: (t) => { if (t) t.live = false; }
+  });
+  const live = (ms) => timers.filter((t) => t.live && (ms === undefined || t.ms === ms));
+  const fire = (ms) => { const t = live(ms)[0]; assert.ok(t, 'expected timer ' + ms); t.live = false; t.fn(); };
+  const move = (y) => d.doc.fire('pointermove', { clientX: 500, clientY: y });
+  const liveTop = () => rootProps.get('--ov-live-top');
+
+  assert.strictEqual(CO.LIVE_TOP_PROP, '--ov-live-top', 'exports LIVE_TOP_PROP');
+  assert.strictEqual(win.listenerCount(), 0, 'no window listeners before Zen mode');
+
+  // Side-tab Zen hover-peek: 0px -> 38px -> 0px
+  c.setZen(true);
+  assert.strictEqual(liveTop(), '0px', 'Zen entry initializes --ov-live-top to 0px');
+  assert.strictEqual(rootProps.has('--ov-inset-top'), false, 'never mutates --ov-inset-top');
+  assert.strictEqual(rootProps.has('--ov-top'), false, 'never mutates --ov-top');
+  assert.strictEqual(win.listenerCount(), 2, 'attaches focusin and focusout on window in Zen mode (no duplicate resize listener)');
+
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '38px', 'side-tab Zen top-edge peek sets --ov-live-top to 38px');
+  move(200);
+  fire(700);
+  assert.strictEqual(liveTop(), '0px', 'leaving top chrome resets --ov-live-top to 0px');
+
+  // tabs-top Zen hover-peek: 0px -> 72px -> 0px
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '0px', 'tabs-top without active reveal keeps --ov-live-top at 0px');
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '72px', 'tabs-top Zen top-edge peek sets --ov-live-top to 72px');
+
+  // Toggling tabs-top off during active Zen peek updates --ov-live-top immediately from 72px to 38px and back
+  d.doc.body.classList.remove('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '38px', 'toggling tabs-top off during active peek shrinks --ov-live-top to 38px');
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '72px', 'toggling tabs-top back on during active peek expands --ov-live-top to 72px');
+
+  // Window resize during active peek recalculates --ov-live-top via bottomLayout's single resize listener
+  const bl = CO.createBottomLayout({ doc: d.doc, win, footer: d.footer, header: d.header, ResizeObserver: null });
+  bl.start();
+  assert.strictEqual((winListeners.resize || []).length, 1, 'single window resize listener shared with bottomLayout');
+  topTabsBottom = 76;
+  win.fire('resize');
+  assert.strictEqual(liveTop(), '76px', 'window resize recalculates --ov-live-top during active Zen peek');
+  topTabsBottom = 72;
+  win.fire('resize');
+  assert.strictEqual(liveTop(), '72px');
+  bl.stop();
+
+  move(200);
+  fire(700);
+  assert.strictEqual(liveTop(), '0px', 'unpinning after peek resets --ov-live-top to 0px');
+
+  // Open header menu (data-pin) sets --ov-live-top and resets when closed
+  d.header.pinned.add('[aria-expanded="true"]');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '72px', 'open header menu in tabs-top Zen sets --ov-live-top to 72px');
+  d.header.pinned.delete('[aria-expanded="true"]');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '0px', 'closing header menu resets --ov-live-top to 0px');
+
+  // Keyboard focus into #header and #tab-index-left (focusin/focusout + F6/Escape)
+  d.doc.activeElement = d.helpBtn;
+  win.fire('focusin', { target: d.helpBtn });
+  assert.strictEqual(liveTop(), '72px', 'focusin inside #header in tabs-top Zen sets --ov-live-top to 72px');
+  // Moving focus from #header to #tab-index-left keeps --ov-live-top active without dropping to 0px
+  d.doc.activeElement = topTabBtn;
+  win.fire('focusout', { target: d.helpBtn, relatedTarget: topTabBtn });
+  assert.strictEqual(liveTop(), '72px', 'focus moving from #header to #tab-index-left keeps --ov-live-top at 72px');
+  // Focusing back to editor resets --ov-live-top to 0px
+  d.doc.activeElement = d.editor;
+  win.fire('focusout', { target: topTabBtn, relatedTarget: d.editor });
+  assert.strictEqual(liveTop(), '0px', 'focus leaving top chrome to editor resets --ov-live-top to 0px');
+
+  // Side-tab Zen: focusing #tab-index-left (left strip, not top chrome) keeps --ov-live-top at 0px; focusing #header sets 38px
+  d.doc.body.classList.remove('tabs-top');
+  d.observers[0].cb([]);
+  d.doc.activeElement = topTabBtn;
+  win.fire('focusin', { target: topTabBtn });
+  assert.strictEqual(liveTop(), '0px', 'side-tab Zen focus in left tab strip keeps --ov-live-top at 0px');
+  d.doc.activeElement = d.editor;
+  assert.strictEqual(c.focusBar(1), 'header');
+  assert.strictEqual(liveTop(), '38px', 'F6 into #header in side-tab Zen sets --ov-live-top to 38px');
+  assert.strictEqual(c.leaveBar(), true);
+  assert.strictEqual(liveTop(), '0px', 'Escape (leaveBar) resets --ov-live-top to 0px');
+
+  // Exiting Zen mode while peeked resets --ov-live-top to 0px and removes window listeners
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '72px');
+  c.setZen(false);
+  assert.strictEqual(liveTop(), '0px', 'leaving Zen mode resets --ov-live-top to 0px');
+  assert.strictEqual(win.listenerCount(), 0, 'leaving Zen mode removes all window listeners');
+  console.log('PASS: Zen --ov-live-top tracks hover-peek, menu-pin, focus-within/F6/Escape, tabs-top toggle, resize, and Zen exit.');
+}
+
 // ============================================================================================================================
 // Bottom-edge overlay layout registry tests
 // ============================================================================================================================
@@ -1224,6 +1373,198 @@ function makeLayoutEl(id, rect, hidden) {
   assert.strictEqual(observers[0].disconnected, true, 'stop() disconnects modal class observer');
   assert.strictEqual(observers[1].disconnected, true, 'stop() disconnects body dialog observer');
   console.log('PASS: bottomLayout top-anchors #floating-toast above open modals, reserves safe clearance on short viewports, and reacts to modal open/close transitions.');
+}
+
+// 6. Compact viewports (960x640, 800x500, 640x480): body.tabs-top topSafe clearance, clamp-aware stacking above bottom-docked bars, and #status-ai-pop maxHeight reset on hide
+{
+  const viewports = [
+    { width: 960, height: 640 },
+    { width: 800, height: 500 },
+    { width: 640, height: 480 }
+  ];
+
+  // 6a. body.tabs-top includes visible #tab-index-left (34px) in topSafe (38 + 34 + 8 = 80px) for both recalculate() and computeFloatingToastBottom()
+  {
+    const vh = 500;
+    const vw = 800;
+    const statusBar = makeLayoutEl('status-bar', { left: 0, right: vw, top: vh - 24, bottom: vh, width: vw, height: 24 }, false);
+    const header = makeLayoutEl('header', { left: 0, right: vw, top: 0, bottom: 38, width: vw, height: 38 }, false);
+    const tabIndexLeft = makeLayoutEl('tab-index-left', { left: 0, right: vw, top: 38, bottom: 72, width: vw, height: 34 }, false);
+    const tasksPanel = makeLayoutEl('running-tasks-panel', { left: vw - 396, right: vw - 16, top: vh - 30 - 463, bottom: vh - 30, width: 380, height: 463 }, false);
+    const toast = makeLayoutEl('floating-toast', { left: 300, right: 500, top: vh - 36 - 34, bottom: vh - 36, width: 200, height: 34 }, true);
+    const body = { classList: createMockClassList(['tabs-top']) };
+    const els = {
+      'status-bar': statusBar,
+      header,
+      'tab-index-left': tabIndexLeft,
+      'running-tasks-panel': tasksPanel,
+      'floating-toast': toast
+    };
+    const doc = {
+      body,
+      documentElement: { style: { setProperty() {} } },
+      getElementById(id) { return els[id] || null; }
+    };
+    const win = { innerWidth: vw, innerHeight: vh };
+    const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null });
+
+    bl.recalculate();
+    // baseBottom = 24 + 6 = 30; topSafe = 38 + 34 + 8 = 80 -> maxHeight = 500 - 30 - 80 = 390px
+    assert.strictEqual(tasksPanel.style.maxHeight, '390px', 'tabs-top topSafe resolves to 80px (72 + 8) in recalculate()');
+
+    // Verify computeFloatingToastBottom() also respects 80px topSafe when a tall obstacle pushes toast toward the top
+    tasksPanel.setRect({ left: 300, right: 680, top: 80, bottom: 470, width: 380, height: 390 });
+    toast.classList.remove('hidden');
+    const toastBottomTabsTop = bl.computeFloatingToastBottom(toast);
+    // maxBottom = floor(500 - 80 - 34) = 386
+    assert.strictEqual(toastBottomTabsTop, 386, 'computeFloatingToastBottom() respects 80px topSafe in body.tabs-top');
+    assert.ok(vh - toastBottomTabsTop - 34 >= 80, 'toast top clears #tab-index-left by at least 8px');
+
+    // When #tab-index-left is hidden, topSafe falls back to 46px (38 + 8)
+    toast.classList.add('hidden');
+    tabIndexLeft.classList.add('hidden');
+    bl.recalculate();
+    assert.strictEqual(tasksPanel.style.maxHeight, '424px', 'hidden #tab-index-left falls back to 46px topSafe (500 - 30 - 46)');
+
+    // When body.tabs-top is removed (vertical side strip), #tab-index-left is ignored
+    tabIndexLeft.classList.remove('hidden');
+    tabIndexLeft.setRect({ left: 0, right: 32, top: 38, bottom: 476, width: 32, height: 438 });
+    body.classList.remove('tabs-top');
+    bl.recalculate();
+    assert.strictEqual(tasksPanel.style.maxHeight, '424px', 'side-strip #tab-index-left is ignored when body.tabs-top is inactive');
+  }
+
+  // 6b. Tall #running-tasks-panel (463px) and #status-ai-pop above bottom-docked #inline-prompt-bar (86px) and #cli-filter-bar at 960x640, 800x500, and 640x480
+  for (const vp of viewports) {
+    const vh = vp.height;
+    const vw = vp.width;
+    const statusBar = makeLayoutEl('status-bar', { left: 0, right: vw, top: vh - 24, bottom: vh, width: vw, height: 24 }, false);
+    const header = makeLayoutEl('header', { left: 0, right: vw, top: 0, bottom: 38, width: vw, height: 38 }, false);
+    const tabIndexLeft = makeLayoutEl('tab-index-left', { left: 0, right: vw, top: 38, bottom: 72, width: vw, height: 34 }, false);
+    const inlineBarWidth = Math.min(560, vw - 32);
+    const inlineBarLeft = Math.floor((vw - inlineBarWidth) / 2);
+    const inlineBarTop = vh - 40 - 86;
+    const inlineBar = makeLayoutEl('inline-prompt-bar', {
+      left: inlineBarLeft,
+      right: inlineBarLeft + inlineBarWidth,
+      top: inlineBarTop,
+      bottom: vh - 40,
+      width: inlineBarWidth,
+      height: 86
+    }, false);
+    inlineBar.classList.add('panel-dock-bottom');
+
+    const cliBarTop = vh - 40 - 64;
+    const cliBar = makeLayoutEl('cli-filter-bar', {
+      left: inlineBarLeft,
+      right: inlineBarLeft + inlineBarWidth,
+      top: cliBarTop,
+      bottom: vh - 40,
+      width: inlineBarWidth,
+      height: 64
+    }, true);
+    cliBar.classList.add('panel-dock-bottom');
+
+    const tasksPanel = makeLayoutEl('running-tasks-panel', {
+      left: vw - 396,
+      right: vw - 16,
+      top: vh - 30 - 463,
+      bottom: vh - 30,
+      width: 380,
+      height: 463
+    }, false);
+    const aiPop = makeLayoutEl('status-ai-pop', {
+      left: vw - 336,
+      right: vw - 16,
+      top: vh - 30 - 380,
+      bottom: vh - 30,
+      width: 320,
+      height: 380
+    }, true);
+    const rescuePill = makeLayoutEl('voice-rescue-pill', {
+      left: vw - 316,
+      right: vw - 16,
+      top: vh - 36 - 44,
+      bottom: vh - 36,
+      width: 300,
+      height: 44
+    }, true);
+    const toast = makeLayoutEl('floating-toast', {
+      left: Math.floor((vw - 200) / 2),
+      right: Math.floor((vw - 200) / 2) + 200,
+      top: vh - 36 - 34,
+      bottom: vh - 36,
+      width: 200,
+      height: 34
+    }, true);
+
+    const body = { classList: createMockClassList(['tabs-top']) };
+    const els = {
+      'status-bar': statusBar,
+      header,
+      'tab-index-left': tabIndexLeft,
+      'inline-prompt-bar': inlineBar,
+      'cli-filter-bar': cliBar,
+      'running-tasks-panel': tasksPanel,
+      'status-ai-pop': aiPop,
+      'voice-rescue-pill': rescuePill,
+      'floating-toast': toast
+    };
+    const doc = {
+      body,
+      documentElement: { style: { setProperty() {} } },
+      getElementById(id) { return els[id] || null; }
+    };
+    const win = { innerWidth: vw, innerHeight: vh };
+    const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null });
+
+    // Running tasks panel (463px) above bottom-docked #inline-prompt-bar (86px)
+    bl.recalculate();
+    const expectedTasksBottom = (vh - inlineBarTop) + 8; // 134px
+    const expectedTasksMaxH = Math.min(480, Math.max(120, Math.floor(vh - expectedTasksBottom - 80)));
+    assert.strictEqual(tasksPanel.style.bottom, expectedTasksBottom + 'px', `${vw}x${vh}: running-tasks-panel clears #inline-prompt-bar by 8px`);
+    assert.strictEqual(tasksPanel.style.maxHeight, expectedTasksMaxH + 'px', `${vw}x${vh}: running-tasks-panel clamps maxHeight to fit below #tab-index-left`);
+    const tasksTop = vh - expectedTasksBottom - Math.min(463, expectedTasksMaxH);
+    const tasksBottomEdge = vh - expectedTasksBottom;
+    assert.ok(inlineBarTop - tasksBottomEdge >= 8, `${vw}x${vh}: running-tasks-panel clears #inline-prompt-bar by >= 8px`);
+    assert.ok(tasksTop - 72 >= 8, `${vw}x${vh}: running-tasks-panel top (${tasksTop}px) clears #tab-index-left (72px) by >= 8px`);
+
+    // With .voice-rescue-pill and #floating-toast visible, finalRect uses clamped height so both stack cleanly above the clamped popover
+    rescuePill.classList.remove('hidden');
+    toast.classList.remove('hidden');
+    bl.recalculate();
+    const clampedWithReserve = parseInt(tasksPanel.style.maxHeight, 10);
+    const rescueBottom = parseInt(rescuePill.style.bottom, 10);
+    const toastBottom = parseInt(toast.style.bottom, 10);
+    assert.strictEqual(rescueBottom, expectedTasksBottom + clampedWithReserve + 8, `${vw}x${vh}: rescue pill stacks directly above clamped running-tasks-panel`);
+    assert.ok(toastBottom >= rescueBottom + 44 + 10 || vh - toastBottom - 34 >= 80, `${vw}x${vh}: floating toast stacks cleanly above clamped popover and stays below #tab-index-left`);
+    assert.ok(vh - rescueBottom - 44 >= 80, `${vw}x${vh}: rescue pill stays below #tab-index-left`);
+
+    // Switch to bottom-docked #cli-filter-bar and tall #status-ai-pop
+    rescuePill.classList.add('hidden');
+    toast.classList.add('hidden');
+    inlineBar.classList.add('hidden');
+    tasksPanel.classList.add('hidden');
+    cliBar.classList.remove('hidden');
+    aiPop.classList.remove('hidden');
+    bl.recalculate();
+
+    assert.strictEqual(tasksPanel.style.maxHeight, '', `${vw}x${vh}: hidden running-tasks-panel clears inline maxHeight`);
+    const expectedAiBottom = (vh - cliBarTop) + 8; // 112px
+    const expectedAiMaxH = Math.min(480, Math.max(120, Math.floor(vh - expectedAiBottom - 80)));
+    assert.strictEqual(aiPop.style.bottom, expectedAiBottom + 'px', `${vw}x${vh}: status-ai-pop clears #cli-filter-bar by 8px`);
+    assert.strictEqual(aiPop.style.maxHeight, expectedAiMaxH + 'px', `${vw}x${vh}: status-ai-pop clamps maxHeight to fit below #tab-index-left`);
+    const aiTop = vh - expectedAiBottom - Math.min(380, expectedAiMaxH);
+    assert.ok(cliBarTop - (vh - expectedAiBottom) >= 8, `${vw}x${vh}: status-ai-pop clears #cli-filter-bar by >= 8px`);
+    assert.ok(aiTop - 72 >= 8, `${vw}x${vh}: status-ai-pop top (${aiTop}px) clears #tab-index-left (72px) by >= 8px`);
+
+    // Hiding #status-ai-pop and calling recalculate() resets style.maxHeight to ''
+    aiPop.classList.add('hidden');
+    bl.recalculate();
+    assert.strictEqual(aiPop.style.maxHeight, '', `${vw}x${vh}: hidden status-ai-pop resets inline maxHeight to ''`);
+  }
+
+  console.log('PASS: compact viewports (960x640, 800x500, 640x480) respect tabs-top topSafe, clamp-aware stacking above docked bars, and status-ai-pop maxHeight reset on hide.');
 }
 
 // 19. F6 / Shift+F6 visits interactive #floating-toast when visible and skips it when hidden or non-interactive

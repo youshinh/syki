@@ -31,23 +31,33 @@ function createHarness(opts) {
   let nextTimerId = 1;
   let clearedTimers = 0;
 
+  let setItemCalls = 0;
   const localStorageMock = {
     getItem(k) { return storage.has(k) ? storage.get(k) : null; },
-    setItem(k, v) { storage.set(k, String(v)); },
+    setItem(k, v) {
+      setItemCalls++;
+      const str = String(v);
+      if (options.localStorageQuotaBytes && str.length > options.localStorageQuotaBytes) {
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      storage.set(k, str);
+    },
     removeItem(k) { storage.delete(k); }
   };
 
   const backend = {
-    async saveSessionDelta(json) {
-      deltaCalls.push(json);
+    async saveSessionDelta(payload) {
+      deltaCalls.push(payload);
       if (options.failNextDelta) {
         options.failNextDelta = false;
         throw new Error('simulated delta failure');
       }
       return true;
     },
-    saveSessionDeltaSync(json) {
-      deltaSyncCalls.push(json);
+    saveSessionDeltaSync(payload) {
+      deltaSyncCalls.push(payload);
       return true;
     },
     async readFileByPath(filePath) {
@@ -189,9 +199,11 @@ function createHarness(opts) {
     sessionBlockSrc,
     reconcileSrc,
     `this.__exports = {
+      LOCAL_SESSION_CONTENT_MAX_BYTES,
       persistedContent,
       buildLocalSessionJson,
       buildSessionDeltaPayload,
+      writeLocalSessionCache,
       saveSessionDebounced,
       savePersistentSession,
       flushSessionSaveSync,
@@ -215,9 +227,13 @@ function createHarness(opts) {
     deltaSyncCalls,
     readCalls,
     timers,
+    getSetItemCalls: () => setItemCalls,
     getClearedTimers: () => clearedTimers,
     fireBeforeUnload() {
       for (const fn of winListeners.get('beforeunload') || []) fn();
+    },
+    fireBlur() {
+      for (const fn of winListeners.get('blur') || []) fn();
     },
     fireVisibilityHidden() {
       docObj.visibilityState = 'hidden';
@@ -227,7 +243,8 @@ function createHarness(opts) {
 }
 
 async function run() {
-  // 1. Regression test: unchanged background tabs are NEVER included in delta IPC or localStorage
+  // 1. Regression test: unchanged background tabs are NEVER included in delta IPC or localStorage,
+  //    periodic autosaves pass structured objects and skip localStorage writes.
   {
     const h = createHarness();
     const bgDirtyBody = 'B'.repeat(20000);
@@ -242,17 +259,21 @@ async function run() {
     h.ctx.activeTabId = 'tab-active';
     h.ctx.editorEl.value = activeBody;
 
-    // First save sends both dirty/untitled tabs (tab-active, tab-bg-dirty) and omits clean file-backed tab.
+    // First periodic save sends structured object with both dirty/untitled tabs and omits clean file-backed tab.
     await h.api.savePersistentSession();
     assert.strictEqual(h.deltaCalls.length, 1);
-    const d1 = JSON.parse(h.deltaCalls[0]);
+    assert.strictEqual(typeof h.deltaCalls[0], 'object', 'saveSessionDelta must receive a structured object');
+    assert.strictEqual(h.getSetItemCalls(), 0, 'periodic savePersistentSession must not call localStorage.setItem');
+    const d1 = h.deltaCalls[0];
     assert.strictEqual(d1.manifest.version, 2);
     assert.strictEqual(d1.buffers['tab-active'], activeBody);
     assert.strictEqual(d1.buffers['tab-bg-dirty'], bgDirtyBody);
     assert.strictEqual(d1.buffers['tab-bg-clean'], undefined, 'clean file-backed tab must be omitted from delta buffers');
     assert.strictEqual(d1.manifest.tabs[2].hasBuffer, false);
 
-    // localStorage MUST contain active tab content, MUST NOT contain any background tab content.
+    // Triggering blur writes compact localStorage snapshot: active tab content included, background tabs omitted.
+    h.fireBlur();
+    assert.strictEqual(h.getSetItemCalls(), 1);
     const local1 = JSON.parse(h.storage.get('syki_session_v1'));
     assert.strictEqual(local1.tabs[0].content, activeBody);
     assert.strictEqual(local1.tabs[1].content, undefined, 'background dirty tab content must not be written to localStorage');
@@ -264,12 +285,13 @@ async function run() {
     h.ctx.editorEl.value = activeBody + ' updated!';
     await h.api.savePersistentSession();
     assert.strictEqual(h.deltaCalls.length, 2);
-    const d2 = JSON.parse(h.deltaCalls[1]);
+    assert.strictEqual(h.getSetItemCalls(), 1, 'periodic savePersistentSession must still skip localStorage.setItem');
+    const d2 = h.deltaCalls[1];
     assert.deepStrictEqual(Object.keys(d2.buffers), ['tab-active']);
     assert.strictEqual(d2.buffers['tab-active'], activeBody + ' updated!');
     assert.strictEqual(d2.buffers['tab-bg-dirty'], undefined, 'unchanged background tab must not be resent in delta IPC');
-    assert.ok(!h.deltaCalls[1].includes(bgDirtyBody));
-    assert.ok(!h.deltaCalls[1].includes(bgCleanBody));
+    assert.ok(!JSON.stringify(d2).includes(bgDirtyBody));
+    assert.ok(!JSON.stringify(d2).includes(bgCleanBody));
 
     // Marking tab-bg-dirty clean (saved to a file) and closing tab-active emits both in removeBuffers.
     h.ctx.tabs[1].path = 'C:\\notes\\saved.md';
@@ -278,11 +300,11 @@ async function run() {
     h.ctx.activeTabId = 'tab-bg-dirty';
     h.ctx.editorEl.value = bgDirtyBody;
     await h.api.savePersistentSession();
-    const d3 = JSON.parse(h.deltaCalls[2]);
-    assert.deepStrictEqual(d3.removeBuffers.sort(), ['tab-active', 'tab-bg-dirty']);
+    const d3 = h.deltaCalls[2];
+    assert.deepStrictEqual(Array.from(d3.removeBuffers).sort(), ['tab-active', 'tab-bg-dirty']);
   }
 
-  // 2. Split mode includes secondary tab content in localStorage but still omits other background tabs
+  // 2. Split mode includes secondary tab content in localStorage on sync flush/blur but still omits other background tabs
   {
     const h = createHarness();
     h.ctx.tabs = [
@@ -297,7 +319,7 @@ async function run() {
     h.ctx.editorEl.value = 'primary text';
     h.ctx.editorSecondary.value = 'secondary text';
 
-    await h.api.savePersistentSession();
+    await h.api.flushSessionSaveSync();
     const local = JSON.parse(h.storage.get('syki_session_v1'));
     assert.strictEqual(local.tabs[0].content, 'primary text');
     assert.strictEqual(local.tabs[1].content, 'secondary text');
@@ -318,16 +340,16 @@ async function run() {
       persistRestore: 'original'
     });
 
-    await h.api.savePersistentSession();
-    const d = JSON.parse(h.deltaCalls[0]);
+    await h.api.flushSessionSaveSync();
+    const d = h.deltaSyncCalls[0];
     const local = JSON.parse(h.storage.get('syki_session_v1'));
     assert.strictEqual(d.buffers['t1'], 'Hello original world');
     assert.strictEqual(local.tabs[0].content, 'Hello original world');
-    assert.ok(!h.deltaCalls[0].includes('[AI Correcting...]'));
+    assert.ok(!JSON.stringify(d).includes('[AI Correcting...]'));
     assert.ok(!h.storage.get('syki_session_v1').includes('[AI Correcting...]'));
   }
 
-  // 4. beforeunload and visibilitychange cancel debounce timer and flush pending delta immediately
+  // 4. beforeunload and visibilitychange cancel debounce timer, write localStorage cache, and flush pending delta immediately
   {
     const h = createHarness();
     h.ctx.tabs = [
@@ -339,22 +361,26 @@ async function run() {
     h.api.saveSessionDebounced();
     assert.strictEqual(h.timers.size, 1);
 
-    // visibilitychange(hidden) cancels debounce timer and flushes immediately via saveSessionDelta
+    // visibilitychange(hidden) cancels debounce timer, writes localStorage cache, and flushes immediately via saveSessionDelta
     h.fireVisibilityHidden();
     assert.strictEqual(h.timers.size, 0);
+    assert.strictEqual(h.getSetItemCalls(), 1);
     assert.strictEqual(h.deltaCalls.length, 1);
-    assert.strictEqual(JSON.parse(h.deltaCalls[0]).buffers['t1'], 'v1');
+    assert.strictEqual(h.deltaCalls[0].buffers['t1'], 'v1');
+    assert.strictEqual(JSON.parse(h.storage.get('syki_session_v1')).tabs[0].content, 'v1');
     // Let the single-flight visibility save settle before beforeunload.
     await new Promise((r) => setImmediate(r));
 
-    // Edit again, arm debounce, then fire beforeunload -> cancels timer and calls saveSessionDeltaSync
+    // Edit again, arm debounce, then fire beforeunload -> cancels timer, writes localStorage cache, and calls saveSessionDeltaSync
     h.ctx.editorEl.value = 'v2-before-close';
     h.api.saveSessionDebounced();
     assert.strictEqual(h.timers.size, 1);
     h.fireBeforeUnload();
     assert.strictEqual(h.timers.size, 0);
+    assert.strictEqual(h.getSetItemCalls(), 2);
     assert.strictEqual(h.deltaSyncCalls.length, 1);
-    assert.strictEqual(JSON.parse(h.deltaSyncCalls[0]).buffers['t1'], 'v2-before-close');
+    assert.strictEqual(h.deltaSyncCalls[0].buffers['t1'], 'v2-before-close');
+    assert.strictEqual(JSON.parse(h.storage.get('syki_session_v1')).tabs[0].content, 'v2-before-close');
 
     // Discard-on-close path in app.js calls savePersistentSession() immediately after removeTab(..., { discarded: true })
     assert.ok(
@@ -417,8 +443,8 @@ async function run() {
     const order = [];
     let releaseFirst;
     let releaseSecond;
-    h.ctx.window.backend.saveSessionDelta = (json) => {
-      order.push(['async-start', JSON.parse(json)]);
+    h.ctx.window.backend.saveSessionDelta = (delta) => {
+      order.push(['async-start', delta]);
       return new Promise((resolve) => {
         releaseFirst = () => {
           order.push(['async-end']);
@@ -426,8 +452,8 @@ async function run() {
         };
       });
     };
-    h.ctx.window.backend.saveSessionDeltaSync = (json) => {
-      order.push(['sync-start', JSON.parse(json)]);
+    h.ctx.window.backend.saveSessionDeltaSync = (delta) => {
+      order.push(['sync-start', delta]);
       return new Promise((resolve) => {
         releaseSecond = () => {
           order.push(['sync-end']);
@@ -477,8 +503,8 @@ async function run() {
     const h = createHarness();
     let shouldFailSync = true;
     const seenSync = [];
-    h.ctx.window.backend.saveSessionDeltaSync = async (json) => {
-      seenSync.push(JSON.parse(json));
+    h.ctx.window.backend.saveSessionDeltaSync = async (delta) => {
+      seenSync.push(delta);
       if (shouldFailSync) {
         shouldFailSync = false;
         throw new Error('simulated sync rpc failure');
@@ -508,7 +534,93 @@ async function run() {
     assert.strictEqual(seenSync[2].buffers['t1'], undefined);
   }
 
-  console.log('PASS: session_delta_test (all delta IPC, localStorage, anchor stripping, flush, single-flight, and hydration checks)');
+  // 8. buildLocalSessionJson enforces 256 KiB cap per active pane and never throws QuotaExceededError on 6 MB notes
+  {
+    const quotaBytes = 5 * 1024 * 1024;
+    const h = createHarness({ localStorageQuotaBytes: quotaBytes });
+    const sixMbBody = 'L'.repeat(6 * 1024 * 1024);
+    const smallBody = 'small secondary note';
+
+    h.ctx.tabs = [
+      { id: 't-big', title: 'huge.md', path: '', content: sixMbBody, isDirty: true, encoding: 'UTF-8', cursorPos: 42000, contentRev: 5 },
+      { id: 't-small', title: 'small.md', path: '', content: smallBody, isDirty: true, encoding: 'UTF-8', cursorPos: 5, contentRev: 1 }
+    ];
+    h.ctx.activeTabId = 't-big';
+    h.ctx.isSplitMode = true;
+    h.ctx.secondaryTabId = 't-small';
+    h.ctx.secondaryViewMode = 'editor';
+    h.ctx.editorEl.value = sixMbBody;
+    h.ctx.editorEl.selectionStart = 42000;
+    h.ctx.editorSecondary.value = smallBody;
+    h.ctx.editorSecondary.selectionStart = 5;
+
+    // Periodic autosave skips localStorage completely and sends structured delta with full 6 MB buffer to backend
+    await h.api.savePersistentSession();
+    assert.strictEqual(h.getSetItemCalls(), 0);
+    assert.strictEqual(h.deltaCalls.length, 1);
+    assert.strictEqual(h.deltaCalls[0].buffers['t-big'].length, 6 * 1024 * 1024);
+
+    // Sync flush writes capped localStorage snapshot: 6 MB active tab omits content while small secondary tab keeps content
+    await h.api.flushSessionSaveSync();
+    assert.strictEqual(h.getSetItemCalls(), 1);
+    const rawLocal = h.storage.get('syki_session_v1');
+    assert.ok(rawLocal && rawLocal.length < 4096, 'capped localStorage snapshot must remain tiny even with 6 MB active tab');
+    const localParsed = JSON.parse(rawLocal);
+    assert.strictEqual(localParsed.tabs[0].content, undefined, 'over-cap active tab must omit content from localStorage');
+    assert.strictEqual(localParsed.tabs[0].hasBuffer, true);
+    assert.strictEqual(localParsed.tabs[0].contentRev, 5);
+    assert.strictEqual(localParsed.tabs[0].cursorPos, 42000);
+    assert.strictEqual(localParsed.tabs[1].content, smallBody, 'under-cap secondary tab must still embed content');
+  }
+
+  // 9. Reopening after editing a large note restores full buffer, contentRev, and cursorPos from backend without clobbering
+  {
+    const h = createHarness();
+    const largeContent = 'A'.repeat(300 * 1024) + '\n# End of large note';
+    const localOmitted = {
+      version: 2,
+      activeTabId: 't-large',
+      tabCounter: 2,
+      tabs: [
+        { id: 't-large', title: 'large.md', path: '', isDirty: true, encoding: 'UTF-8', cursorPos: 12345, contentRev: 7, hasBuffer: true }
+      ]
+    };
+    const backendFull = {
+      version: 2,
+      activeTabId: 't-large',
+      tabCounter: 2,
+      tabs: [
+        { id: 't-large', title: 'large.md', path: '', content: largeContent, isDirty: true, encoding: 'UTF-8', cursorPos: 12345, contentRev: 7, hasBuffer: true }
+      ]
+    };
+
+    h.storage.set('syki_session_v1', JSON.stringify(localOmitted));
+    assert.strictEqual(h.api.loadLocalSessionSync(), true);
+    assert.strictEqual(h.ctx.tabs.length, 1);
+    assert.strictEqual(h.ctx.tabs[0].needsBackendHydration, true);
+    assert.strictEqual(h.ctx.tabs[0].cursorPos, 12345, 'cursorPos must be preserved while awaiting backend hydration');
+
+    // Premature autosave before backend getSession must NOT send empty buffer to overwrite disk
+    await h.api.savePersistentSession();
+    assert.strictEqual(h.deltaCalls[0].buffers['t-large'], undefined, 'unhydrated tab must not overwrite backend buffer with empty string');
+    assert.deepStrictEqual(Array.from(h.deltaCalls[0].removeBuffers), []);
+
+    // isEquivalentSession must detect omitted localStorage content vs hydrated backend payload
+    assert.strictEqual(h.api.isEquivalentSession(backendFull, localOmitted), false);
+
+    // Backend getSession arrives -> restoreSessionFromData must hydrate full content, contentRev, and cursorPos
+    // without selectTab() clobbering the new tab with the empty editorEl.value from first paint.
+    assert.strictEqual(h.api.restoreSessionFromData(backendFull), true);
+    h.api.seedAcknowledgedBuffersFromBackend(backendFull);
+    assert.strictEqual(h.ctx.tabs[0].needsBackendHydration, undefined);
+    assert.strictEqual(h.ctx.tabs[0].content, largeContent);
+    assert.strictEqual(h.ctx.tabs[0].contentRev, 7);
+    assert.strictEqual(h.ctx.tabs[0].cursorPos, 12345);
+    assert.strictEqual(h.ctx.editorEl.value, largeContent);
+    assert.strictEqual(h.ctx.editorEl.selectionStart, 12345);
+  }
+
+  console.log('PASS: session_delta_test (all delta IPC, localStorage cap, deferred cache, anchor stripping, flush, single-flight, and hydration checks)');
 }
 
 run().catch((err) => {
