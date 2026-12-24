@@ -1855,9 +1855,17 @@ function parseTranslate3d(transformStr) {
   ve._getLineWrapSlices('eviction trigger line', 200);
   assert.ok(ve._wrapSliceCache.has(hotKey), 'Recently queried line must be retained by LRU');
 
-  // Text edit clears wrap-slice cache
+  // Single-line edit evicts only the edited line from wrap-slice cache while preserving other cached lines
+  const editedLineText = 'unique line 26 with enough text';
+  ve.buffer.setValue(editedLineText);
+  assert.ok(ve._wrapSliceCache.has(editedLineText));
   ve.applyTransaction(0, 0, 'x', { dispatchInput: false });
-  assert.equal(ve._wrapSliceCache.size, 0, 'applyTransaction must clear wrap-slice cache');
+  assert.equal(ve._wrapSliceCache.has(editedLineText), false, 'single-line edit must evict the edited line from wrap-slice cache');
+  assert.ok(ve._wrapSliceCache.has(hotKey), 'single-line edit must preserve unrelated cached lines');
+
+  // Multi-line edit clears wrap-slice cache
+  ve.applyTransaction(0, 0, 'a\nb', { dispatchInput: false });
+  assert.equal(ve._wrapSliceCache.size, 0, 'multi-line applyTransaction must clear wrap-slice cache');
 
   // Metric invalidation clears wrap-slice cache
   ve._getLineWrapSlices('repopulated line', 200);
@@ -2312,6 +2320,127 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve.getRenderedLineEl(70), null, 'destroy() must clear ViewportRenderer active lines');
   assert.equal(ve.findOverlay.matches.length, 0, 'destroy() must clear FindOverlay matches');
   assert.equal(ve.inputSink.inputEl, null, 'destroy() must release InputSink reference');
+}
+
+// 28. Buffer-aware incremental row layout contract: 0 LineBuffer.getValue() joins across wrapped/newline/tab/CJK/over-150k edits
+{
+  const LineGutterReal = require('./line_gutter.js');
+  const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 240, clientHeight: 224 });
+  const prevLineGutter = global.LineGutter;
+  const prevDoc = global.document;
+  const prevGcs = global.getComputedStyle;
+  const prevHTMLCanvas = global.HTMLCanvasElement;
+  const prevSharedCanvas = global.__sykiMeasureCanvas;
+
+  const monoCtx = {
+    font: '',
+    measureText(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) >= 0x3000 ? 14 : 8.4;
+      return { width: w };
+    }
+  };
+  global.LineGutter = LineGutterReal;
+  global.document = env.doc;
+  global.getComputedStyle = env.win.getComputedStyle;
+  global.HTMLCanvasElement = function FakeCanvas() {};
+  global.__sykiMeasureCanvas = { doc: env.doc, ctx: monoCtx };
+
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    ed.clientWidth = 240;
+    ed.clientHeight = 224;
+    ve.invalidateMetrics();
+
+    const baseLines = [
+      'short header',
+      'wrapped line: ' + 'word '.repeat(14),
+      '\t\tindented_call(arg1, arg2, arg3);',
+      '日本語の折り返し確認テスト文章です。'.repeat(2),
+      'tail line'
+    ];
+    ed.value = baseLines.join('\n');
+    env.flushRaf();
+
+    let getValueCalls = 0;
+    const origGetValue = ve.buffer.getValue.bind(ve.buffer);
+    ve.buffer.getValue = function () {
+      getValueCalls++;
+      return origGetValue();
+    };
+
+    function assertOffsetsMatchRows(label) {
+      assert.ok(ve._rows && ve._rowOffsets, `${label}: _rows and _rowOffsets must exist`);
+      let acc = 0;
+      for (let i = 0; i < ve._rows.length; i++) {
+        assert.equal(ve._rowOffsets[i], acc, `${label}: _rowOffsets[${i}] mismatch`);
+        acc += ve._rows[i] || 1;
+      }
+      assert.equal(ve._totalRows, acc, `${label}: _totalRows mismatch`);
+    }
+
+    assertOffsetsMatchRows('initial');
+
+    // Wrapped ASCII edit
+    const posWrap = ve.buffer.lineColToOffset(1, 20);
+    ve.applyTransaction(posWrap, posWrap, 'extra text here ', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('wrapped edit');
+
+    // Newline insert & delete
+    const posNl = ve.buffer.lineColToOffset(2, 5);
+    ve.applyTransaction(posNl, posNl, '\n', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('newline insert');
+    ve.applyTransaction(posNl, posNl + 1, '', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('newline delete');
+
+    // Tab-indented edit
+    const posTab = ve.buffer.lineColToOffset(2, 10);
+    ve.applyTransaction(posTab, posTab, 'more_args, ', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('tab edit');
+
+    // Wrapped CJK edit
+    const posCjk = ve.buffer.lineColToOffset(3, 10);
+    ve.applyTransaction(posCjk, posCjk, '漢字追加', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('cjk edit');
+
+    // Coalesced multi-edits in one frame fall back to full buffer scan without getValue()
+    const p1 = ve.buffer.lineColToOffset(1, 5);
+    const p2 = ve.buffer.lineColToOffset(3, 5);
+    ve.applyTransaction(p1, p1, 'A', { dispatchInput: false });
+    ve.applyTransaction(p2 + 1, p2 + 1, 'あ', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('coalesced edits');
+
+    assert.equal(getValueCalls, 0, 'All <=150k incremental and coalesced edits must make 0 LineBuffer.getValue() calls');
+
+    // Transition above 150,000 characters resets LineGutter without calling getValue()
+    const bigChunk = '\n' + 'x'.repeat(160000);
+    const endOff = ve.buffer.totalLength;
+    ve.applyTransaction(endOff, endOff, bigChunk, { dispatchInput: false });
+    env.flushRaf();
+    assert.ok(ve.buffer.totalLength > 150000);
+    assert.equal(LineGutterReal.rowsFor(ed, 150000), null, 'Over-cap note must return null from LineGutter.rowsFor');
+
+    // Subsequent edits above 150k stay on incremental fast estimator with 0 getValue() calls
+    const midOff = ve.buffer.lineColToOffset(1, 5);
+    ve.applyTransaction(midOff, midOff, 'Z', { dispatchInput: false });
+    env.flushRaf();
+    assert.equal(getValueCalls, 0, 'Over-150k transition and edits must make 0 LineBuffer.getValue() calls');
+
+    ve.destroy();
+  } finally {
+    global.LineGutter = prevLineGutter;
+    global.document = prevDoc;
+    global.getComputedStyle = prevGcs;
+    global.HTMLCanvasElement = prevHTMLCanvas;
+    global.__sykiMeasureCanvas = prevSharedCanvas;
+  }
 }
 
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');

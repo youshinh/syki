@@ -310,6 +310,35 @@ const PP = require('./print_panel.js');
     assert.strictEqual(systemPrintCalls, 1, 'clicking #print-system after prepare() settles invokes systemPrint');
     byIdMap.get('print-cancel').onclick();
 
+    // 7. save() closes #print-modal before calling host.showMessage() so desktop confirmations route to #status-bar
+    shouldReject = false;
+    const saveOrder = [];
+    let modalHiddenDuringShowMessage = null;
+    const saveHost = {
+      ...host,
+      backend: {
+        ...host.backend,
+        printPickPdfPath: async () => '/tmp/out.pdf',
+        printSavePdf: async (asked, path) => ({ path })
+      },
+      onClose: () => { saveOrder.push('onClose'); },
+      showMessage: (msg, ms) => {
+        modalHiddenDuringShowMessage = byIdMap.get('print-modal').classList.contains('hidden');
+        saveOrder.push({ type: 'showMessage', msg, ms });
+      }
+    };
+    await PP.open(saveHost);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(byIdMap.get('print-modal').classList.contains('hidden'), false, 'print-modal is open before save');
+    assert.strictEqual(byIdMap.get('print-save').disabled, false, 'print-save is enabled after preview');
+    await byIdMap.get('print-save').onclick();
+    assert.strictEqual(modalHiddenDuringShowMessage, true, '#print-modal must be hidden before host.showMessage is called');
+    assert.strictEqual(saveOrder.length, 2);
+    assert.strictEqual(saveOrder[0], 'onClose', 'close() must complete before host.showMessage()');
+    assert.strictEqual(saveOrder[1].type, 'showMessage');
+    assert.strictEqual(saveOrder[1].msg, 'printSaved');
+    assert.strictEqual(saveOrder[1].ms, 6000);
+
     console.log('print_panel tests passed');
   } finally {
     global.document = prevDoc;

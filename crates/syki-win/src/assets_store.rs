@@ -56,14 +56,25 @@ pub fn decode_capped_base64(input: &str, cap_bytes: usize) -> Result<Vec<u8>, St
             s = &s[idx + 1..];
         }
     }
-    let cleaned: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let max_encoded_len = cap_bytes.div_ceil(3) * 4 + 8;
-    if cleaned.len() > max_encoded_len {
-        return Err("asset payload exceeds maximum size".to_string());
-    }
-    let bytes = STANDARD
-        .decode(cleaned.as_bytes())
-        .map_err(|e| format!("base64 decode failed: {e}"))?;
+    let max_encoded_len = cap_bytes.div_ceil(3).saturating_mul(4).saturating_add(8);
+    let bytes = if s.bytes().any(|b| b.is_ascii_whitespace()) {
+        let non_ws_len = s.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+        if non_ws_len > max_encoded_len {
+            return Err("asset payload exceeds maximum size".to_string());
+        }
+        let mut cleaned = Vec::with_capacity(non_ws_len);
+        cleaned.extend(s.bytes().filter(|b| !b.is_ascii_whitespace()));
+        STANDARD
+            .decode(&cleaned)
+            .map_err(|e| format!("base64 decode failed: {e}"))?
+    } else {
+        if s.len() > max_encoded_len {
+            return Err("asset payload exceeds maximum size".to_string());
+        }
+        STANDARD
+            .decode(s.as_bytes())
+            .map_err(|e| format!("base64 decode failed: {e}"))?
+    };
     if bytes.len() > cap_bytes {
         return Err("asset payload exceeds maximum size".to_string());
     }
@@ -1122,10 +1133,61 @@ mod tests {
 
     #[test]
     fn decode_capped_base64_enforces_cap_and_strips_data_url() {
+        // Whitespace-free data URL and raw base64 fast path.
         let data_url = format!("data:image/png;base64,{}", STANDARD.encode(b"abc"));
         assert_eq!(decode_capped_base64(&data_url, 1024).unwrap(), b"abc");
+        assert_eq!(
+            decode_capped_base64(&STANDARD.encode(b"hello world"), 1024).unwrap(),
+            b"hello world"
+        );
+
+        // Embedded newlines, carriage returns, spaces, and tabs.
+        let encoded = STANDARD.encode(b"hello world");
+        let with_ws = format!(
+            "data:image/png;base64, {}\r\n\t{} \n{}",
+            &encoded[..4],
+            &encoded[4..8],
+            &encoded[8..]
+        );
+        assert_eq!(
+            decode_capped_base64(&with_ws, 1024).unwrap(),
+            b"hello world"
+        );
+
+        // Exact cap_bytes boundaries (both multiple-of-3 and non-multiple-of-3,
+        // exercising the post-decode bytes.len() > cap_bytes check despite the 8-byte margin).
+        let three_bytes = STANDARD.encode(b"abc");
+        assert_eq!(decode_capped_base64(&three_bytes, 3).unwrap(), b"abc");
+        let four_bytes = STANDARD.encode(b"abcd");
+        assert_eq!(decode_capped_base64(&four_bytes, 4).unwrap(), b"abcd");
+        assert_eq!(
+            decode_capped_base64(&four_bytes, 3).unwrap_err(),
+            "asset payload exceeds maximum size"
+        );
+        let five_bytes_ws = format!(
+            "{} \n {}",
+            &STANDARD.encode(b"abcde")[..4],
+            &STANDARD.encode(b"abcde")[4..]
+        );
+        assert_eq!(decode_capped_base64(&five_bytes_ws, 5).unwrap(), b"abcde");
+        assert_eq!(
+            decode_capped_base64(&five_bytes_ws, 4).unwrap_err(),
+            "asset payload exceeds maximum size"
+        );
+
+        // Oversized whitespace-free payload rejected before allocation.
         let oversized = "A".repeat(((MAX_ASSET_BYTES + 10) / 3) * 4 + 16);
-        assert!(decode_capped_base64(&oversized, MAX_ASSET_BYTES).is_err());
+        assert_eq!(
+            decode_capped_base64(&oversized, MAX_ASSET_BYTES).unwrap_err(),
+            "asset payload exceeds maximum size"
+        );
+
+        // Oversized whitespace-padded payload rejected before allocation.
+        let oversized_ws = format!("AAAA\r\n{}", "A".repeat(128));
+        assert_eq!(
+            decode_capped_base64(&oversized_ws, 16).unwrap_err(),
+            "asset payload exceeds maximum size"
+        );
     }
 
     #[test]
