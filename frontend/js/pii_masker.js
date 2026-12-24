@@ -368,13 +368,9 @@
   }
 
   function indexToLabel(index) {
-    let n = index;
-    let label = '';
-    while (n >= 0) {
-      label = String.fromCharCode(65 + (n % 26)) + label;
-      n = Math.floor(n / 26) - 1;
-    }
-    return label;
+    const plat = (global && global.SykiPlatform)
+      || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
+    return plat && typeof plat.toBase26Label === 'function' ? plat.toBase26Label(index) : '';
   }
 
   function escapeRegExp(str) {
