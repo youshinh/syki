@@ -20993,6 +20993,8 @@
     printPanelOpen: _gs(() => printPanelOpen),
     rpcPrintBusy: _gs(() => rpcPrintBusy, (v) => { rpcPrintBusy = v; }),
     currentFontSize: _gs(() => currentFontSize),
+    platformCapabilities: _gs(() => platformCapabilities),
+    hasPersistedImeGuardianSetting: _gs(() => hasPersistedImeGuardianSetting),
     appearancePreviewing: _gs(() => appearancePreviewing, (v) => { appearancePreviewing = v; }),
     shortcutsTableDirty: _gs(() => shortcutsTableDirty, (v) => { shortcutsTableDirty = v; }),
     helpMenu: _gs(() => helpMenu, (v) => { helpMenu = v; }),
