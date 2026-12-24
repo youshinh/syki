@@ -5,6 +5,7 @@ const SykiSettingsModal = require('./settings_modal.js');
 const {
   createMockClassList: makeClassList,
   createMockControl: makeEl,
+  createMockNode,
   createSettingsControlHarness,
 } = require('../../tests/helpers/mock_dom.js');
 const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
@@ -1306,5 +1307,173 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(appliedCount, 1, 'Cancel reapplies restored chrome layout');
   }
 
-  console.log('settings_modal_test: 24 passed');
+  // 25. Layout reorder clicks via ChromeLayout.renderEditor() and cloudConsent resets sync #settings-dirty-indicator & #settings-discard-bar
+  {
+    require('./chrome_layout.js');
+    const CL = globalThis.ChromeLayout;
+    for (const k of ['toolbar', 'context']) {
+      Object.assign(CL._state[k], { defaults: null, applied: null, dirty: false, visible: null });
+    }
+
+    const byId = new Map();
+    const doc = {
+      activeElement: null,
+      getElementById: (id) => byId.get(id) || null,
+      createElement: (tag) => makeNode(tag),
+    };
+    function makeNode(tag, id = '', opts = {}) {
+      const node = createMockNode(tag, doc, {
+        id,
+        textContent: opts.text || '',
+        attrs: opts.title ? { title: opts.title } : undefined,
+        clearChildrenOnTextContent: true,
+      });
+      if (opts.classes) {
+        opts.classes.forEach((c) => node.classList.add(c));
+      }
+      node.cloneNode = () => makeNode(node.tagName.toLowerCase(), '', { classes: Array.from(node.classList) });
+      if (id) byId.set(id, node);
+      return node;
+    }
+
+    const settingsModal = makeNode('div', 'settings-modal', { classes: ['hidden'] });
+    const footerDefault = makeNode('div', 'settings-footer-default');
+    const dirtyIndicator = makeNode('span', 'settings-dirty-indicator', { classes: ['hidden'] });
+    const discardBar = makeNode('div', 'settings-discard-bar', { classes: ['hidden'] });
+    const keepBtn = makeNode('button', 'btn-keep-editing-settings');
+    const saveBtn = makeNode('button', 'btn-save-settings');
+    const toolbarHost = makeNode('div', 'layout-toolbar-host');
+    const contextHost = makeNode('div', 'layout-context-host');
+
+    // Build toolbar and context menu containers for ChromeLayout.renderEditor()
+    const toolbar = makeNode('div', 'header-actions');
+    const mkToolbarBtn = (id, title) => {
+      const b = makeNode('button', id, { title });
+      b.appendChild(makeNode('svg'));
+      toolbar.appendChild(b);
+      return b;
+    };
+    mkToolbarBtn('btn-open', 'Open File');
+    mkToolbarBtn('btn-save', 'Save File');
+    mkToolbarBtn('btn-settings', 'Settings');
+
+    const menu = makeNode('div', 'context-menu');
+    const mkCtxItem = (id, text) => {
+      const item = makeNode('div', id, { classes: ['menu-item'] });
+      item.appendChild(makeNode('svg'));
+      item.appendChild(makeNode('span', '', { classes: ['menu-label'], text }));
+      menu.appendChild(item);
+      return item;
+    };
+    mkCtxItem('ctx-undo', 'Undo');
+    mkCtxItem('ctx-redo', 'Redo');
+
+    const config = {
+      general: {
+        toolbarLayout: { order: ['btn-open', 'btn-save', 'btn-settings'], hidden: [] },
+        contextMenuLayout: { order: ['ctx-undo', 'ctx-redo'], hidden: [] },
+        cloudConsent: { 'api.openai.com': '2026-01-01' },
+      },
+      text: {},
+      vision: {},
+    };
+    let snapshot = null;
+
+    const modal = SykiSettingsModal.create({
+      document: doc,
+      window: {},
+      getConfig: () => config,
+      getSnapshot: () => snapshot,
+      setSnapshot: (s) => { snapshot = s; },
+      getElements: () => ({ settingsModal }),
+    });
+
+    const renderEditors = () => {
+      const opts = {
+        doc,
+        onChange: () => modal.notifyUserEdit(),
+      };
+      CL.renderEditor('toolbar', toolbarHost, CL.ensureLayout(config, 'toolbar'), opts);
+      CL.renderEditor('context', contextHost, CL.ensureLayout(config, 'context'), opts);
+    };
+
+    const getMoveButtons = (host, rowIndex) => {
+      const rows = host.querySelectorAll('.layout-row');
+      return rows[rowIndex].querySelectorAll('.layout-move');
+    };
+
+    modal.open();
+    renderEditors();
+    assert.strictEqual(modal.isDirty(), false, 'clean after open and initial layout render');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, 'dirty indicator hidden initially');
+
+    // Click Move Down on first toolbar row -> marks dirty and shows #settings-dirty-indicator
+    const firstRowMoves = getMoveButtons(toolbarHost, 0);
+    firstRowMoves[1].dispatch('click', { target: firstRowMoves[1] });
+    assert.strictEqual(modal.isDirty(), true, 'reordering toolbar item marks modal dirty');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, '#settings-dirty-indicator shown after toolbar reorder');
+
+    // requestCancel opens #settings-discard-bar; reordering context item while discard bar is open hides it without stealing focus
+    assert.strictEqual(modal.requestCancel(), false, 'requestCancel opens discard bar after layout reorder');
+    assert.strictEqual(discardBar.classList.contains('hidden'), false, '#settings-discard-bar visible');
+    assert.strictEqual(footerDefault.classList.contains('hidden'), true, 'default footer hidden while discard bar shown');
+    assert.strictEqual(doc.activeElement, keepBtn, 'Keep editing focused on discard bar open');
+
+    const ctxFirstMoves = getMoveButtons(contextHost, 0);
+    ctxFirstMoves[1].dispatch('click', { target: ctxFirstMoves[1] });
+    assert.strictEqual(discardBar.classList.contains('hidden'), true, 'context reorder hides open #settings-discard-bar');
+    assert.strictEqual(footerDefault.classList.contains('hidden'), false, 'default footer restored');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, '#settings-dirty-indicator remains visible');
+    assert.notStrictEqual(doc.activeElement, saveBtn, 'hiding discard bar on reorder does not steal focus to Save');
+
+    // Move both items back to their original positions -> dirty indicator hides automatically
+    const toolbarSecondMoves = getMoveButtons(toolbarHost, 1);
+    toolbarSecondMoves[0].dispatch('click', { target: toolbarSecondMoves[0] });
+    const ctxSecondMoves = getMoveButtons(contextHost, 1);
+    ctxSecondMoves[0].dispatch('click', { target: ctxSecondMoves[0] });
+    assert.strictEqual(modal.isDirty(), false, 'moving layout items back to initial order restores clean state');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, '#settings-dirty-indicator hidden after reverting layout order');
+
+    // Clearing non-empty cloudConsent marks dirty and updates #settings-dirty-indicator
+    config.general.cloudConsent = {};
+    assert.strictEqual(modal.notifyUserEdit(), true, 'forgetting non-empty cloudConsent marks modal dirty');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, '#settings-dirty-indicator shown after forgetting cloudConsent');
+    assert.strictEqual(modal.requestCancel(), false, 'requestCancel opens discard bar after forgetting cloudConsent');
+    assert.strictEqual(discardBar.classList.contains('hidden'), false, '#settings-discard-bar visible after forgetting cloudConsent');
+
+    // Restoring cloudConsent to snapshot value clears dirty state and hides discard bar
+    config.general.cloudConsent = { 'api.openai.com': '2026-01-01' };
+    assert.strictEqual(modal.notifyUserEdit(), false, 'restoring cloudConsent clears dirty state');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, '#settings-dirty-indicator hidden after cloudConsent revert');
+    assert.strictEqual(discardBar.classList.contains('hidden'), true, '#settings-discard-bar hidden after cloudConsent revert');
+
+    // Forgetting an already-empty cloudConsent keeps modal clean and indicator hidden
+    modal.close();
+    config.general.cloudConsent = {};
+    modal.open();
+    assert.strictEqual(modal.isDirty(), false, 'clean when cloudConsent starts empty');
+    config.general.cloudConsent = {};
+    assert.strictEqual(modal.notifyUserEdit(), false, 'forgetting already-empty cloudConsent stays clean');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, '#settings-dirty-indicator stays hidden for empty cloudConsent');
+
+    // Source wiring checks: renderLayoutEditors() passes onChange -> notifyUserEdit(), and #btn-forget-cloud-consent calls notifyUserEdit()
+    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+    const renderLayoutStart = appSrc.indexOf('function renderLayoutEditors()');
+    const renderLayoutEnd = appSrc.indexOf('\n  }\n', renderLayoutStart) + 4;
+    assert.ok(renderLayoutStart > 0 && renderLayoutEnd > renderLayoutStart, 'renderLayoutEditors found in app.js');
+    const renderLayoutBody = appSrc.slice(renderLayoutStart, renderLayoutEnd);
+    assert.ok(renderLayoutBody.includes('onChange:'), 'renderLayoutEditors passes opts.onChange');
+    assert.ok(renderLayoutBody.includes('ensureSettingsModal()'), 'renderLayoutEditors resolves settings modal controller');
+    assert.ok(renderLayoutBody.includes('ctrl.notifyUserEdit()'), 'renderLayoutEditors onChange calls ctrl.notifyUserEdit()');
+
+    const settingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8').replace(/\r\n/g, '\n');
+    const forgetStart = settingsSrc.indexOf('const btnForgetCloudConsent = getBtnForgetCloudConsent();');
+    const forgetEnd = settingsSrc.indexOf('const btnLayoutReset = getBtnLayoutReset();', forgetStart);
+    assert.ok(forgetStart > 0 && forgetEnd > forgetStart, 'btnForgetCloudConsent wiring found in deferred_settings_help.js');
+    const forgetBlock = settingsSrc.slice(forgetStart, forgetEnd);
+    assert.ok(forgetBlock.includes('ensureSettingsModal()'), '#btn-forget-cloud-consent resolves settings modal controller');
+    assert.ok(forgetBlock.includes('ctrl.notifyUserEdit()'), '#btn-forget-cloud-consent calls ctrl.notifyUserEdit()');
+  }
+
+  console.log('settings_modal_test: 25 passed');
 })();

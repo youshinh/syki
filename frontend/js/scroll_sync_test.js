@@ -3,8 +3,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
 const PI = require('./preview_incremental.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
+const { createSandbox } = require('../../tests/helpers/vm_harness.js');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const startMarker = '// Smart Section-Anchor Scroll Synchronization';
@@ -13,16 +14,6 @@ const startIdx = appSrc.indexOf(startMarker);
 const endIdx = appSrc.indexOf(endMarker, startIdx);
 assert.ok(startIdx !== -1 && endIdx !== -1, 'Could not locate scroll sync block in app.js');
 const scrollSyncCode = appSrc.slice(startIdx, endIdx);
-
-function makeClassList(initial) {
-  const set = new Set(initial || []);
-  return {
-    add: (c) => set.add(c),
-    remove: (c) => set.delete(c),
-    contains: (c) => set.has(c),
-    toggle: (c, force) => (force === undefined ? (set.has(c) ? (set.delete(c), false) : (set.add(c), true)) : (force ? (set.add(c), true) : (set.delete(c), false))),
-  };
-}
 
 function makeEventTarget() {
   const listeners = new Map();
@@ -63,7 +54,7 @@ function createHarness(opts) {
   });
 
   const sections = (options.sections || []).map((s) => ({
-    classList: makeClassList(['md-section']),
+    classList: createMockClassList(['md-section']),
     getAttribute: (name) => (name === 'data-source-line' ? String(s.startLine) : null),
     getBoundingClientRect: () => {
       rectMeasureCalls++;
@@ -74,7 +65,7 @@ function createHarness(opts) {
   let htmlFrame = options.htmlFrame || null;
 
   const secondaryPreviewPane = Object.assign(previewEvents, {
-    classList: makeClassList(options.previewClasses || []),
+    classList: createMockClassList(options.previewClasses || []),
     scrollTop: 0,
     scrollHeight: 1600, // maxPreviewScroll = 1200
     clientHeight: 400,
@@ -85,7 +76,7 @@ function createHarness(opts) {
     getBoundingClientRect: () => ({ top: 0 }),
   });
 
-  const sandbox = {
+  const sandbox = createSandbox({
     isSplitMode: options.isSplitMode !== undefined ? options.isSplitMode : true,
     secondaryViewMode: options.secondaryViewMode || 'preview',
     syncScrollEnabled: options.syncScrollEnabled !== undefined ? options.syncScrollEnabled : true,
@@ -124,10 +115,7 @@ function createHarness(opts) {
     Math,
     parseInt,
     parseFloat,
-  };
-
-  vm.createContext(sandbox);
-  vm.runInContext(scrollSyncCode, sandbox);
+  }, scrollSyncCode);
 
   return {
     sandbox,
@@ -273,6 +261,62 @@ function createHarness(opts) {
     source: secondaryWin,
   });
   assert.strictEqual(h.editorEl.scrollTop, 900, 'Ratio > 1 should clamp to maxEditorScroll');
+})();
+
+// 4. VirtualEditor wrapped line offsets & layout revision cache invalidation
+(function testVirtualEditorWrappedOffsetsAndLayoutRevisionCache() {
+  const h = createHarness({
+    sections: [
+      { startLine: 0, previewY: 0 },
+      { startLine: 2, previewY: 40 },
+      { startLine: 4, previewY: 500 },
+      { startLine: 10, previewY: 1250 }, // tail-viewport anchor past maxPreviewScroll (1200)
+    ],
+  });
+
+  // Simulate soft-wrapped editor where lines 2..3 wrap heavily so line 4 is at 360px (not 4 * 20 = 80px)
+  let layoutRev = '0:1:1:20:500';
+  let lineTopMap = { 0: 0, 2: 40, 4: 360, 10: 760 };
+  let lineTopCalls = 0;
+  h.editorEl.__sykiVirtualEditor = {
+    getLineTopPx(lineIndex) {
+      lineTopCalls++;
+      return lineTopMap[lineIndex] !== undefined ? lineTopMap[lineIndex] : lineIndex * 20;
+    },
+    getLayoutRevision() {
+      return layoutRev;
+    },
+  };
+
+  // Editor scrolls to wrapped line 4 (360px) -> preview aligns to 500px
+  h.editorEl.scrollTop = 360;
+  h.editorEl.dispatch('scroll', {});
+  h.flushRaf();
+  assert.strictEqual(h.secondaryPreviewPane.scrollTop, 500, 'Wrapped line 4 (360px) must align preview to 500px');
+  const initialMeasureCount = h.getRectMeasureCalls();
+  const initialLineTopCalls = lineTopCalls;
+  assert.strictEqual(initialMeasureCount, 4);
+  assert.strictEqual(initialLineTopCalls, 4);
+
+  // Scrolling to tail-viewport anchor (editorY = 760) clamps preview to maxPreviewScroll (1200) with cache hit
+  h.flushTimers();
+  h.editorEl.scrollTop = 760;
+  h.editorEl.dispatch('scroll', {});
+  h.flushRaf();
+  assert.strictEqual(h.secondaryPreviewPane.scrollTop, 1200, 'Tail-viewport anchor at 760px must map to 1200px');
+  assert.strictEqual(h.getRectMeasureCalls(), initialMeasureCount, 'Unchanged layout revision must hit cache');
+  assert.strictEqual(lineTopCalls, initialLineTopCalls, 'Unchanged layout revision must not re-query VirtualEditor');
+
+  // Simulate font-size or wrap-width change (eClientW unchanged, only VirtualEditor layout revision changes)
+  layoutRev = '1:2:1:24:500';
+  lineTopMap = { 0: 0, 2: 48, 4: 480, 10: 840 };
+  h.flushTimers();
+  h.editorEl.scrollTop = 480;
+  h.editorEl.dispatch('scroll', {});
+  h.flushRaf();
+  assert.strictEqual(h.secondaryPreviewPane.scrollTop, 500, 'Updated layout revision must recompute wrapped anchor for line 4 -> 500px');
+  assert.strictEqual(h.getRectMeasureCalls(), initialMeasureCount + 4, 'Layout revision change must invalidate anchor cache');
+  assert.strictEqual(lineTopCalls, initialLineTopCalls + 4, 'Layout revision change must re-query VirtualEditor line tops');
 })();
 
 console.log('scroll_sync tests passed');

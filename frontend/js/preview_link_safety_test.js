@@ -878,6 +878,162 @@ function buildHarness(options = {}) {
     }
   }
 
+  // 9. Side-preview same-note and cross-note heading link clicks align editorEl while
+  // suppressing scroll sync, preserving preview target focus, and clearing stale bottom scroll.
+  {
+    const listeners = new Map();
+    const suppressCalls = [];
+    const scrollGutterCalls = [];
+    const focusEvents = [];
+    const rafQueue = [];
+
+    function makeHeadingNode(id, sourceLine) {
+      const section = {
+        getAttribute: (name) => (name === 'data-source-line' ? String(sourceLine) : null),
+        parentElement: null
+      };
+      return {
+        id,
+        parentElement: section,
+        getAttribute: () => null,
+        focus: (opts) => { focusEvents.push({ id, opts }); }
+      };
+    }
+
+    let currentTargets = new Map([
+      ['wrapped-sec', makeHeadingNode('wrapped-sec', 4)]
+    ]);
+
+    const previewPane = {
+      id: 'preview-pane',
+      scrollTop: 0,
+      addEventListener(type, fn) { listeners.set('preview-pane:' + type, fn); }
+    };
+    const secondaryPreviewPane = {
+      id: 'secondary-preview-pane',
+      scrollTop: 0,
+      addEventListener(type, fn) { listeners.set('secondary-preview-pane:' + type, fn); }
+    };
+
+    const noteA = '# Intro\n' + 'wrap '.repeat(40) + '\n\n## Wrapped Sec\nbody';
+    const noteB = '# Other\nline1\nline2\n## Target Section\n' + 'tail\n'.repeat(20);
+    const tabs = [
+      { id: 'tab-a', title: 'a.md', path: 'C:\\notes\\a.md', content: noteA, cursorPos: 0 }
+    ];
+
+    let editorFocused = 0;
+    const editorEl = {
+      value: noteA,
+      scrollTop: 0,
+      scrollHeight: 1600,
+      clientHeight: 400,
+      selectionStart: 0,
+      selectionEnd: 0,
+      focus() { editorFocused++; },
+      setSelectionRange(s, e) {
+        this.selectionStart = s;
+        this.selectionEnd = e;
+      },
+      __sykiVirtualEditor: {
+        getLineTopPx(line) {
+          return line === 4 ? 320 : (line === 3 ? 210 : line * 20);
+        },
+        buffer: {
+          getLineStart(line) {
+            const parts = editorEl.value.split('\n');
+            let off = 0;
+            for (let i = 0; i < line && i < parts.length; i++) off += parts[i].length + 1;
+            return off;
+          }
+        }
+      }
+    };
+
+    const ctx = vm.createContext({
+      window: {
+        FileAnchor: global.FileAnchor,
+        backend: {
+          readFileByPath: async (p) => ({ title: 'b.md', content: noteB, path: p, encoding: 'UTF-8' })
+        }
+      },
+      previewPane,
+      secondaryPreviewPane,
+      editorEl,
+      isSplitMode: true,
+      secondaryViewMode: 'preview',
+      activeTabId: 'tab-a',
+      secondaryTabId: 'tab-a',
+      lastSecondaryPreviewRenderPromise: Promise.resolve(),
+      getTab: (id) => tabs.find((t) => t.id === id) || null,
+      getActiveTab: () => tabs.find((t) => t.id === ctx.activeTabId) || null,
+      createTab: (title, content, filePath, encoding) => {
+        const tab = { id: 'tab-b', title, content, path: filePath, encoding, cursorPos: content.length };
+        tabs.push(tab);
+        ctx.activeTabId = tab.id;
+        ctx.secondaryTabId = tab.id;
+        editorEl.value = content;
+        editorEl.selectionStart = content.length;
+        editorEl.selectionEnd = content.length;
+        editorEl.scrollTop = 1200; // simulate stale bottom scroll on newly opened tab
+        currentTargets = new Map([
+          ['target-section', makeHeadingNode('target-section', 3)]
+        ]);
+        return tab;
+      },
+      findAnchorElementInPane: (pane, id) => (pane === secondaryPreviewPane ? (currentTargets.get(id) || null) : null),
+      scrollPreviewToAnchor: (pane, id, opts) => {
+        const target = currentTargets.get(id);
+        if (!target) return false;
+        if (opts && opts.focusTarget) target.focus({ preventScroll: true });
+        return true;
+      },
+      suppressPreviewScrollSync: (ms) => { suppressCalls.push(ms); },
+      scrollEditorAndSyncGutter: (ed, top) => {
+        scrollGutterCalls.push(top);
+        ed.scrollTop = top;
+      },
+      requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length; },
+      showMessage: () => {},
+      console
+    });
+
+    vm.runInContext(handlerBlock, ctx, { filename: 'app.js (side preview heading editor sync)' });
+
+    async function clickSecondary(href) {
+      const handler = listeners.get('secondary-preview-pane:click');
+      const linkEl = { href, getAttribute: (name) => (name === 'href' ? href : null) };
+      await handler({ preventDefault() {}, target: { closest: (sel) => (sel === 'a' ? linkEl : null) } });
+    }
+
+    // 9a. Same-note #wrapped-sec aligns editorEl to wrapped line 4 (320px), suppresses scroll sync, and keeps preview focus
+    await clickSecondary('#wrapped-sec');
+    assert.strictEqual(editorEl.scrollTop, 320, 'same-note heading click must align editorEl to wrapped line top');
+    assert.ok(suppressCalls.length >= 1, 'scroll sync must be suppressed during heading jump');
+    assert.strictEqual(editorFocused, 0, 'editorEl.focus() must not steal focus from preview heading');
+    assert.deepStrictEqual(focusEvents, [{ id: 'wrapped-sec', opts: { preventScroll: true } }]);
+
+    // 9b. Cross-note b.md#target-section aligns editorEl & tab.cursorPos instead of leaving editorEl at bottom (1200px)
+    focusEvents.length = 0;
+    suppressCalls.length = 0;
+    await clickSecondary('b.md#target-section');
+    assert.strictEqual(editorEl.scrollTop, 210, 'cross-note heading click must align editorEl to target heading line');
+    const tabB = tabs.find((t) => t.id === 'tab-b');
+    assert.ok(tabB.cursorPos < noteB.length, 'cross-note heading click must clear stale end-of-file cursorPos');
+    assert.strictEqual(editorEl.selectionStart, tabB.cursorPos);
+    assert.strictEqual(editorFocused, 0, 'cross-note heading click must keep focus on preview target heading');
+    assert.deepStrictEqual(focusEvents, [{ id: 'target-section', opts: { preventScroll: true } }]);
+
+    // Flush rAF follow-up (e.g. if layout shifted after tab open)
+    editorEl.scrollTop = 1200;
+    while (rafQueue.length > 0) rafQueue.shift()();
+    assert.strictEqual(editorEl.scrollTop, 210, 'rAF follow-up must keep editorEl aligned to target heading');
+
+    // 9c. Missing cross-note heading resets editorEl to top (0) and cursorPos to 0
+    await clickSecondary('b.md#does-not-exist');
+    assert.strictEqual(editorEl.scrollTop, 0, 'missing cross-note heading must reset editorEl to top');
+    assert.strictEqual(editorEl.selectionStart, 0);
+  }
+
   console.log('preview_link_safety_test.js: all assertions passed');
 })().catch((err) => {
   console.error(err);
