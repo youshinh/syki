@@ -196,6 +196,47 @@ mod tests {
     }
 
     #[test]
+    fn close_handshake_repeated_cmd_q_and_window_close_are_idempotent() {
+        let hs = CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS);
+
+        // Cmd+Q triggers WindowAction::Close -> starts flush.
+        assert_eq!(hs.begin(true), CloseDecision::StartFlush);
+        // Repeated Cmd+Q and WindowEvent::CloseRequested during the flush window are ignored.
+        assert_eq!(hs.begin(true), CloseDecision::AlreadyClosing);
+        assert_eq!(hs.begin(true), CloseDecision::AlreadyClosing);
+        assert_eq!(hs.begin(false), CloseDecision::AlreadyClosing);
+
+        // Normal completion runs once; subsequent LoopDestroyed force_complete is a no-op.
+        assert!(hs.complete());
+        assert!(!hs.force_complete());
+        assert!(!hs.complete());
+    }
+
+    #[test]
+    fn close_handshake_force_complete_handles_external_termination_once() {
+        // Case 1: External termination (e.g. Dock Quit / logout) without begin().
+        let external = CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS);
+        assert!(!external.is_closing());
+        assert!(external.force_complete());
+        assert!(external.is_closing());
+        assert!(!external.force_complete());
+        assert!(!external.complete());
+        assert_eq!(external.begin(true), CloseDecision::AlreadyClosing);
+
+        // Case 2: LoopDestroyed fires while flush is still in flight.
+        let in_flight = CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS);
+        assert_eq!(in_flight.begin(true), CloseDecision::StartFlush);
+        assert!(in_flight.force_complete());
+        assert!(!in_flight.complete());
+        assert!(!in_flight.force_complete());
+
+        // Case 3: Immediate completion without webview does not re-run on LoopDestroyed.
+        let no_webview = CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS);
+        assert_eq!(no_webview.begin(false), CloseDecision::CompleteNow);
+        assert!(!no_webview.force_complete());
+    }
+
+    #[test]
     fn is_close_ack_value_matches_only_true_boolean() {
         assert!(is_close_ack_value(&json!({ "__host_close_ack": true })));
         assert!(!is_close_ack_value(&json!({ "__host_close_ack": false })));

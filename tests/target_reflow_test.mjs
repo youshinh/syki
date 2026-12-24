@@ -70,8 +70,8 @@ assert.match(
 );
 assert.match(
   cleanStyle,
-  /body\.tabs-pinned\s+\.tab-index\s+\.tab-index-btn\s*\{[^}]*width:\s*calc\(100%\s*\/\s*3\)/s,
-  'pinned .tab-index must size .tab-index-btn to calc(100% / 3)'
+  /body\.tabs-pinned:not\(\.tabs-top\)\s+\.tab-index\s+\.tab-index-btn\s*\{[^}]*width:\s*calc\(100%\s*\/\s*3\)/s,
+  'pinned .tab-index must size .tab-index-btn to calc(100% / 3) when not in top tab mode'
 );
 assert.match(
   cleanStyle,
@@ -223,13 +223,13 @@ assert.ok(
 // 9. Pinned split-view secondary pane header clearance (WCAG 2.2 SC 2.4.11 Focus Not Obscured)
 assert.match(
   cleanChrome,
-  /body\.tabs-pinned\[data-view="pair"\]\s+\.pane-header\s*\{[^}]*right:\s*calc\(max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\s*\+\s*var\(--tab-open-w\)\s*\+\s*var\(--tab-strip-w\)\)/s,
-  'chrome.css must offset .pane-header left of #tab-index-right using var(--tab-open-w) when tabs are pinned in split view'
+  /body\.tabs-pinned:not\(\.tabs-top\)\[data-view="pair"\]\s+\.pane-header\s*\{[^}]*right:\s*calc\(max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\s*\+\s*var\(--tab-open-w\)\s*\+\s*var\(--tab-strip-w\)\)/s,
+  'chrome.css must offset .pane-header left of #tab-index-right using var(--tab-open-w) when tabs are pinned in split view (guarded by :not(.tabs-top))'
 );
 assert.match(
   cleanChrome,
-  /body\.tabs-pinned\[data-view="pair"\]\s+\.pane-header\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\s*-\s*var\(--tab-open-w\)\s*-\s*var\(--tab-strip-w\)\s*-\s*var\(--pad-x\)\)/s,
-  'chrome.css must constrain .pane-header max-width using var(--tab-open-w) when tabs are pinned in split view'
+  /body\.tabs-pinned:not\(\.tabs-top\)\[data-view="pair"\]\s+\.pane-header\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\s*-\s*var\(--tab-open-w\)\s*-\s*var\(--tab-strip-w\)\s*-\s*var\(--pad-x\)\)/s,
+  'chrome.css must constrain .pane-header max-width using var(--tab-open-w) when tabs are pinned in split view (guarded by :not(.tabs-top))'
 );
 
 // 10. Voice recovery button target sizes (WCAG 2.2 SC 2.5.8 / C42)
@@ -567,28 +567,54 @@ assert.match(
 // 21. Pinned-tab horizontal clearance and wrapping for floating bars (.find-replace-bar and .inline-prompt-bar)
 assert.match(
   cleanPanels,
-  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*40px\)/s,
-  'panels.css must constrain .find-replace-bar max-width by var(--tab-open-w) when tabs are pinned'
+  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*40px\)/s,
+  'panels.css must constrain .find-replace-bar max-width by var(--tab-open-w) when tabs are pinned (guarded by :not(.tabs-top))'
 );
 assert.match(
   cleanPanels,
-  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.find-row,\s*body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.replace-row\s*\{[^}]*flex-wrap:\s*wrap/s,
-  'panels.css must enable flex-wrap: wrap on .find-row and .replace-row when tabs are pinned'
+  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.find-row,\s*body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.replace-row\s*\{[^}]*flex-wrap:\s*wrap/s,
+  'panels.css must enable flex-wrap: wrap on .find-row and .replace-row when tabs are pinned (guarded by :not(.tabs-top))'
 );
 assert.match(
   cleanPanels,
-  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.find-input-wrap\s*\{[^}]*min-width:\s*0/s,
-  'panels.css must set min-width: 0 on .find-input-wrap when tabs are pinned'
+  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.find-input-wrap\s*\{[^}]*min-width:\s*0/s,
+  'panels.css must set min-width: 0 on .find-input-wrap when tabs are pinned (guarded by :not(.tabs-top))'
 );
 assert.match(
   cleanPanels,
-  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*left:\s*calc\(var\(--tab-open-w\)\s*\+\s*8px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*16px\)/s,
-  'panels.css must offset .find-replace-bar by var(--tab-open-w) below 520px when tabs are pinned'
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*left:\s*calc\(var\(--tab-open-w\)\s*\+\s*8px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*16px\)/s,
+  'panels.css must offset .find-replace-bar by var(--tab-open-w) below 520px when tabs are pinned (guarded by :not(.tabs-top))'
 );
 assert.match(
   cleanPanels,
-  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.inline-prompt-bar\s*\{[^}]*left:\s*var\(--tab-open-w\)[^}]*right:\s*0[^}]*width:\s*min\(var\(--panel-width,\s*560px\),\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*32px\)\)/s,
-  'panels.css must offset and constrain .inline-prompt-bar by var(--tab-open-w) when tabs are pinned'
+  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.inline-prompt-bar\s*\{[^}]*left:\s*var\(--tab-open-w\)[^}]*right:\s*0[^}]*width:\s*min\(var\(--panel-width,\s*560px\),\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*32px\)\)/s,
+  'panels.css must offset and constrain .inline-prompt-bar by var(--tab-open-w) when tabs are pinned (guarded by :not(.tabs-top))'
+);
+
+// 22. Top tab mode (body.tabs-top) must never inherit side-rail body.tabs-pinned CSS or DOM state
+for (const [name, content] of [
+  ['style.css', cleanStyle],
+  ['chrome.css', cleanChrome],
+  ['panels.css', cleanPanels],
+  ['agent.css', cleanAgent],
+]) {
+  const unguarded = content.match(/body\.tabs-pinned(?!:not\(\.tabs-top\))/g);
+  assert.strictEqual(
+    unguarded,
+    null,
+    `${name} must guard all body.tabs-pinned selectors with :not(.tabs-top) (found ${unguarded ? unguarded.length : 0} unguarded)`
+  );
+}
+const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
+assert.match(
+  appJs,
+  /function applyTabBarTop\(\)\s*\{[\s\S]*?document\.body\.classList\.toggle\('tabs-top',\s*on\);[\s\S]*?document\.body\.classList\.toggle\('tabs-pinned',\s*isTabsPinned\s*&&\s*!on\);/,
+  'applyTabBarTop() must suppress body.tabs-pinned when top tab mode is active'
+);
+assert.match(
+  appJs,
+  /function setPinTabs\(pinned\)\s*\{[\s\S]*?const isTopBar\s*=\s*!!\(config\.general\s*&&\s*config\.general\.tabBarTop\);[\s\S]*?document\.body\.classList\.toggle\('tabs-pinned',\s*isTabsPinned\s*&&\s*!isTopBar\);/,
+  'setPinTabs() must suppress body.tabs-pinned when top tab mode is active'
 );
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

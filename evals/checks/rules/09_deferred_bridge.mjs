@@ -83,23 +83,53 @@ function splitTopLevelObjectEntries(body) {
 }
 
 function parseDeferredHostState(appSrc) {
-  const body = extractObjectLiteralBody(appSrc, /\b(?:const|let|var)\s+deferredHostState\s*=\s*\{/);
+  let body = extractObjectLiteralBody(appSrc, /\b(?:const|let|var)\s+deferredHostState\s*=\s*\{/);
+  let isDefineProperties = false;
+  if (body === null) {
+    body = extractObjectLiteralBody(
+      appSrc,
+      /\b(?:const|let|var)\s+deferredHostState\s*=\s*Object\.defineProperties\s*\(\s*\{\s*\}\s*,\s*\{/
+    );
+    isDefineProperties = body !== null;
+  }
   if (body === null) return null;
 
   const props = new Map();
   for (const entry of splitTopLevelObjectEntries(body)) {
-    const gm = /^get\s+([A-Za-z_$][\w$]*)\s*\(/.exec(entry);
-    if (gm) {
-      const rec = props.get(gm[1]) || { hasGetter: false, hasSetter: false };
-      rec.hasGetter = true;
-      props.set(gm[1], rec);
+    if (!isDefineProperties) {
+      const gm = /^get\s+([A-Za-z_$][\w$]*)\s*\(/.exec(entry);
+      if (gm) {
+        const rec = props.get(gm[1]) || { hasGetter: false, hasSetter: false };
+        rec.hasGetter = true;
+        props.set(gm[1], rec);
+        continue;
+      }
+      const sm = /^set\s+([A-Za-z_$][\w$]*)\s*\(/.exec(entry);
+      if (sm) {
+        const rec = props.get(sm[1]) || { hasGetter: false, hasSetter: false };
+        rec.hasSetter = true;
+        props.set(sm[1], rec);
+      }
       continue;
     }
-    const sm = /^set\s+([A-Za-z_$][\w$]*)\s*\(/.exec(entry);
-    if (sm) {
-      const rec = props.get(sm[1]) || { hasGetter: false, hasSetter: false };
-      rec.hasSetter = true;
-      props.set(sm[1], rec);
+
+    const pm = /^([A-Za-z_$][\w$]*)\s*:\s*([\s\S]+)$/.exec(entry);
+    if (!pm) continue;
+    const name = pm[1];
+    const rhs = pm[2].trim();
+    const callMatch = /^[A-Za-z_$][\w$]*\s*\(([\s\S]*)\)$/.exec(rhs);
+    if (callMatch) {
+      const args = splitTopLevelObjectEntries(callMatch[1]);
+      const hasGetter = args.length >= 1 && args[0] !== 'undefined' && args[0] !== 'null';
+      const hasSetter = args.length >= 2 && args[1] !== 'undefined' && args[1] !== 'null';
+      props.set(name, { hasGetter, hasSetter });
+      continue;
+    }
+    if (rhs.startsWith('{') && rhs.endsWith('}')) {
+      const descEntries = splitTopLevelObjectEntries(rhs.slice(1, -1));
+      const hasGetter = descEntries.some((d) => /^(?:get\s*:|get\s*\()/.test(d));
+      const hasSetter = descEntries.some((d) => /^(?:set\s*:|set\s*\()/.test(d));
+      props.set(name, { hasGetter, hasSetter });
     }
   }
   return props;

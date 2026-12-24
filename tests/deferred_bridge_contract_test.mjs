@@ -168,4 +168,45 @@ function makeTempRepo(appJs, deferredFiles) {
   }
 }
 
+// 6. Object.defineProperties({}, { prop: _gs(...) }) form distinguishes read-only vs write-unused setter
+{
+  const dir = makeTempRepo(
+    `
+    const _gs = (get, set) => ({ get, set, enumerable: true, configurable: true });
+    const deferredHostState = Object.defineProperties({}, {
+      ro: _gs(() => ro),
+      rw: _gs(() => rw, (v) => { rw = v; }),
+      unusedSetter: _gs(() => unusedSetter, (v) => { unusedSetter = v; }),
+    });
+    var deferredHost = {
+      state: deferredHostState,
+      m: Object.create(null),
+      register(name, factory) { return factory(deferredHost); },
+      helper,
+    };
+    `,
+    {
+      'deferred_sample.js': `
+      function initDeferredSample(H) {
+        const S = H.state;
+        const { helper } = H;
+        S.rw = S.ro + S.unusedSetter;
+        helper(S.rw);
+      }
+      `,
+    }
+  );
+  try {
+    const res = checkDeferredBridgeContract(dir);
+    assert.equal(res.ok, false, 'write-unused _gs setter must fail');
+    assert.ok(
+      res.detail.includes('write-unused deferredHostState setters (1): unusedSetter'),
+      `expected unusedSetter failure in detail: ${res.detail}`
+    );
+    console.log('PASS: Object.defineProperties(_gs) distinguishes read-only vs write-unused setter');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 console.log('All deferred_bridge_contract tests passed.');
