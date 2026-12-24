@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const proxyMod = require('./backend_proxy.js');
-const { createPostMessageBackendProxy, KEPT_METHODS } = proxyMod;
+const { createPostMessageBackendProxy, KEPT_METHODS, DEFAULT_METHOD_TIMEOUTS } = proxyMod;
 
 function makeMockWebView() {
   const sent = [];
@@ -681,6 +681,195 @@ async function run() {
     wvNull.emit({ id: '1', ok: true, result: '{"activeTabId":"t3","tabs":[]}' });
     assert.strictEqual(await deferredPromise, '{"activeTabId":"t3","tabs":[]}');
     backendNull.__dispose();
+  }
+
+  // 16. Per-method timeout policy: untimed native OS dialogs, extended blocking methods, default timeout, and __dispose cleanup
+  {
+    const untimedDialogMethods = [
+      'saveFileAs',
+      'exportPlainTextAs',
+      'openFile',
+      'openFolder',
+      'pickFilePath',
+      'ptyPickFolder',
+      'printPickPdfPath',
+      'printSystem'
+    ];
+    const extendedBlockingMethods = [
+      'printPreview',
+      'printSavePdf',
+      'semanticUpdate',
+      'transcribeVoiceCache'
+    ];
+
+    // Policy map matches expected tiers and only references KEPT_METHODS.
+    for (const m of untimedDialogMethods) {
+      assert.ok(KEPT_METHODS.includes(m), `untimed dialog method must be in KEPT_METHODS: ${m}`);
+      assert.strictEqual(DEFAULT_METHOD_TIMEOUTS[m], 0, `${m} must have timeout disabled (0)`);
+    }
+    for (const m of extendedBlockingMethods) {
+      assert.ok(KEPT_METHODS.includes(m), `extended blocking method must be in KEPT_METHODS: ${m}`);
+      assert.strictEqual(DEFAULT_METHOD_TIMEOUTS[m], 300000, `${m} must have 300000ms extended timeout`);
+    }
+    for (const m of Object.keys(DEFAULT_METHOD_TIMEOUTS)) {
+      assert.ok(KEPT_METHODS.includes(m), `DEFAULT_METHOD_TIMEOUTS key must be in KEPT_METHODS: ${m}`);
+    }
+
+    // Native dialog RPCs do not time out when proxy default timeoutMs elapses, and resolve on late replies.
+    const wvDialog = makeMockWebView();
+    const dialogProxy = createPostMessageBackendProxy({
+      webview: wvDialog,
+      targetWindow: {},
+      timeoutMs: 20
+    });
+    const saveAsPromise = dialogProxy.saveFileAs('hello', 'note.md');
+    const openFilePromise = dialogProxy.openFile();
+    let saveAsSettled = false;
+    let openFileSettled = false;
+    saveAsPromise.then(() => { saveAsSettled = true; }, () => { saveAsSettled = true; });
+    openFilePromise.then(() => { openFileSettled = true; }, () => { openFileSettled = true; });
+
+    // Wait well past default timeoutMs (20ms).
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(saveAsSettled, false, 'saveFileAs must remain pending past default timeoutMs');
+    assert.strictEqual(openFileSettled, false, 'openFile must remain pending past default timeoutMs');
+
+    wvDialog.emit({ id: wvDialog.sent[0].id, ok: true, result: { path: 'C:\\notes\\saved.md' } });
+    wvDialog.emit({ id: wvDialog.sent[1].id, ok: true, result: { path: 'C:\\notes\\opened.md' } });
+    assert.deepStrictEqual(await saveAsPromise, { path: 'C:\\notes\\saved.md' });
+    assert.deepStrictEqual(await openFilePromise, { path: 'C:\\notes\\opened.md' });
+    dialogProxy.__dispose();
+
+    // Extended blocking RPCs wait past default timeoutMs and reject only if they exceed their extended budget.
+    const wvExtended = makeMockWebView();
+    const extendedProxy = createPostMessageBackendProxy({
+      webview: wvExtended,
+      targetWindow: {},
+      timeoutMs: 20,
+      methodTimeouts: {
+        printSavePdf: 70,
+        semanticUpdate: 70
+      }
+    });
+    const pdfPromise = extendedProxy.printSavePdf('C:\\notes\\out.pdf');
+    let pdfSettled = false;
+    pdfPromise.then(() => { pdfSettled = true; }, () => { pdfSettled = true; });
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(pdfSettled, false, 'printSavePdf must remain pending past default timeoutMs');
+    wvExtended.emit({ id: wvExtended.sent[0].id, ok: true, result: { saved: true } });
+    assert.deepStrictEqual(await pdfPromise, { saved: true });
+
+    // When no reply arrives before the extended budget, it rejects with the extended timeout message.
+    const semPromise = extendedProxy.semanticUpdate();
+    await assert.rejects(semPromise, /RPC timeout after 70ms: semanticUpdate/);
+
+    // Standard RPCs still reject at the default timeoutMs.
+    await assert.rejects(extendedProxy.getConfig(), /RPC timeout after 20ms: getConfig/);
+    await assert.rejects(
+      extendedProxy.saveFileChecked('C:\\notes\\a.md', 'x', 'UTF-8', 'sig'),
+      /RPC timeout after 20ms: saveFileChecked/
+    );
+    extendedProxy.__dispose();
+
+    // methodTimeouts: null also disables timeout cleanly.
+    const wvNullTimeout = makeMockWebView();
+    const nullTimeoutProxy = createPostMessageBackendProxy({
+      webview: wvNullTimeout,
+      targetWindow: {},
+      timeoutMs: 20,
+      methodTimeouts: { getConfig: null }
+    });
+    const cfgPromise = nullTimeoutProxy.getConfig();
+    let cfgSettled = false;
+    cfgPromise.then(() => { cfgSettled = true; }, () => { cfgSettled = true; });
+    await new Promise((r) => setTimeout(r, 45));
+    assert.strictEqual(cfgSettled, false, 'methodTimeouts: null must disable timeout');
+    wvNullTimeout.emit({ id: wvNullTimeout.sent[0].id, ok: true, result: '{}' });
+    assert.strictEqual(await cfgPromise, '{}');
+    nullTimeoutProxy.__dispose();
+
+    // __dispose() rejects in-flight untimed dialog promises and cancels extended-timeout timers cleanly.
+    const wvDispose = makeMockWebView();
+    const disposeProxy = createPostMessageBackendProxy({
+      webview: wvDispose,
+      targetWindow: {},
+      timeoutMs: 20
+    });
+    const inflightDialog = disposeProxy.saveFileAs('unsaved', 'draft.md');
+    const inflightExtended = disposeProxy.printSavePdf('C:\\notes\\draft.pdf');
+    disposeProxy.__dispose();
+    assert.strictEqual(wvDispose.listenerCount(), 0);
+    await assert.rejects(inflightDialog, /backend proxy disposed/);
+    await assert.rejects(inflightExtended, /backend proxy disposed/);
+  }
+
+  // 17. Per-call RPC timeout override: transcribeVoiceCache honors configured timeout + margin while other RPCs keep default
+  {
+    const { resolveCallTimeoutMs } = proxyMod;
+    assert.strictEqual(resolveCallTimeoutMs('getConfig', [], 30000), 30000);
+    assert.strictEqual(
+      resolveCallTimeoutMs('transcribeVoiceCache', ['meeting.wav', JSON.stringify({ timeout: 300 })], 30000),
+      330000
+    );
+    assert.strictEqual(
+      resolveCallTimeoutMs('transcribeVoiceCache', ['meeting.wav', JSON.stringify({ timeout: 600 })], 30000),
+      630000
+    );
+    assert.strictEqual(
+      resolveCallTimeoutMs('transcribeVoiceCache', ['voice.wav', JSON.stringify({ timeout: 0 })], 30000),
+      330000
+    );
+    assert.strictEqual(
+      resolveCallTimeoutMs('transcribeVoiceCache', ['voice.wav', '{invalid'], 30000),
+      330000
+    );
+
+    // With a short default timeout (20ms), normal RPCs time out at 20ms,
+    // while transcribeVoiceCache waits beyond 20ms and resolves a delayed response.
+    const wv = makeMockWebView();
+    const backend = createPostMessageBackendProxy({ webview: wv, targetWindow: {}, timeoutMs: 20 });
+    await assert.rejects(backend.getConfig(), /RPC timeout after 20ms: getConfig/);
+
+    const transcribePromise = backend.transcribeVoiceCache(
+      'meeting.wav',
+      JSON.stringify({ timeout: 300, engine: 'whisper-local' })
+    );
+    const sentReq = wv.sent[wv.sent.length - 1];
+    assert.strictEqual(sentReq.method, 'transcribeVoiceCache');
+    await new Promise((r) => setTimeout(r, 45));
+    wv.emit({
+      id: sentReq.id,
+      ok: true,
+      result: {
+        text: 'recovered meeting transcript',
+        partial: false,
+        noSpeech: false,
+        error: '',
+        errorCode: '',
+        failedChunks: [],
+        cachePath: 'meeting.wav'
+      }
+    });
+    const outcome = await transcribePromise;
+    assert.strictEqual(outcome.text, 'recovered meeting transcript');
+    assert.strictEqual(outcome.partial, false);
+    assert.strictEqual(outcome.noSpeech, false);
+    backend.__dispose();
+
+    // Custom resolveTimeoutMs override rejects at the overridden per-call timeout.
+    const wvCustom = makeMockWebView();
+    const backendCustom = createPostMessageBackendProxy({
+      webview: wvCustom,
+      targetWindow: {},
+      timeoutMs: 200,
+      resolveTimeoutMs: (method) => (method === 'transcribeVoiceCache' ? 25 : null)
+    });
+    await assert.rejects(
+      backendCustom.transcribeVoiceCache('short.wav', '{}'),
+      /RPC timeout after 25ms: transcribeVoiceCache/
+    );
+    backendCustom.__dispose();
   }
 
 }

@@ -470,6 +470,47 @@ pub fn build_voice_result_payload(
     payload
 }
 
+/// Builds a structured, redacted JSON outcome payload for `transcribeVoiceCache`.
+///
+/// Always includes `text`, `partial`, `noSpeech`, `error`, `errorCode`, `failedChunks`,
+/// and `cachePath` so callers can branch cleanly on full success, partial chunk recovery,
+/// silent (`noSpeech`) recordings, and hard failures without deleting the cache prematurely.
+pub fn build_voice_cache_outcome_payload(
+    text: &str,
+    error: &str,
+    error_code: Option<&str>,
+    no_speech: bool,
+    cache_path: &str,
+    failed_chunks: Option<&[usize]>,
+) -> Value {
+    let sanitized_error = sanitize_error_line(error, DEFAULT_ERROR_MAX_CHARS);
+    let effective_no_speech = (no_speech || is_no_speech_error(error)) && text.trim().is_empty();
+    let failed: Vec<usize> = failed_chunks.map(|s| s.to_vec()).unwrap_or_default();
+    let partial = !effective_no_speech
+        && !text.trim().is_empty()
+        && (!sanitized_error.is_empty() || !failed.is_empty());
+
+    let effective_error_code = if effective_no_speech {
+        SPEECH_NO_SPEECH
+    } else if let Some(code) = error_code.filter(|s| !s.is_empty()) {
+        code
+    } else if !sanitized_error.is_empty() {
+        classify_speech_error(error)
+    } else {
+        ""
+    };
+
+    json!({
+        "text": text,
+        "partial": partial,
+        "noSpeech": effective_no_speech,
+        "error": sanitized_error,
+        "errorCode": effective_error_code,
+        "failedChunks": failed,
+        "cachePath": cache_path,
+    })
+}
+
 /// Builds a backward-compatible, redacted `meeting:fault` JSON payload with a structured `errorCode`.
 pub fn build_meeting_fault_payload(
     stream: &str,
@@ -785,5 +826,85 @@ mod tests {
         assert_eq!(stopped["errorCode"], MEETING_STREAM_STOPPED);
         assert_eq!(stopped["degraded"], json!(false));
         assert_eq!(stopped["stopped"], json!(true));
+    }
+
+    #[test]
+    fn build_voice_cache_outcome_payload_covers_success_partial_nospeech_and_failure() {
+        let ok = build_voice_cache_outcome_payload(
+            "hello world",
+            "",
+            None,
+            false,
+            "/tmp/voice-cache/a.wav",
+            None,
+        );
+        assert_eq!(
+            ok,
+            json!({
+                "text": "hello world",
+                "partial": false,
+                "noSpeech": false,
+                "error": "",
+                "errorCode": "",
+                "failedChunks": [],
+                "cachePath": "/tmp/voice-cache/a.wav",
+            })
+        );
+
+        let partial = build_voice_cache_outcome_payload(
+            "chunk 1 ok",
+            "Gemini APIエラー (429): RESOURCE_EXHAUSTED AIzaSyAbCdEfGhIjKlMnOpQrStUv1234",
+            None,
+            false,
+            "/tmp/voice-cache/b.wav",
+            Some(&[1, 3]),
+        );
+        assert_eq!(partial["text"], "chunk 1 ok");
+        assert_eq!(partial["partial"], json!(true));
+        assert_eq!(partial["noSpeech"], json!(false));
+        assert_eq!(partial["errorCode"], SPEECH_CLOUD_RATE_LIMIT);
+        assert_eq!(partial["failedChunks"], json!([1, 3]));
+        assert_eq!(partial["cachePath"], "/tmp/voice-cache/b.wav");
+        assert!(!partial["error"]
+            .as_str()
+            .unwrap()
+            .contains("AIzaSyAbCdEfGhIjKlMnOpQrStUv1234"));
+
+        let silent = build_voice_cache_outcome_payload(
+            "",
+            NO_SPEECH_ERROR_MSG,
+            None,
+            true,
+            "/tmp/voice-cache/c.wav",
+            None,
+        );
+        assert_eq!(
+            silent,
+            json!({
+                "text": "",
+                "partial": false,
+                "noSpeech": true,
+                "error": NO_SPEECH_ERROR_MSG,
+                "errorCode": SPEECH_NO_SPEECH,
+                "failedChunks": [],
+                "cachePath": "/tmp/voice-cache/c.wav",
+            })
+        );
+
+        // Empty text with failed chunk is a hard failure, not partial.
+        let hard_fail = build_voice_cache_outcome_payload(
+            "",
+            "Gemini接続エラー: timeout",
+            None,
+            false,
+            "/tmp/voice-cache/d.wav",
+            Some(&[0]),
+        );
+        assert_eq!(hard_fail["text"], "");
+        assert_eq!(hard_fail["partial"], json!(false));
+        assert_eq!(hard_fail["noSpeech"], json!(false));
+        assert_eq!(hard_fail["errorCode"], SPEECH_CLOUD_TRANSPORT);
+        assert_eq!(hard_fail["failedChunks"], json!([0]));
+        assert_eq!(hard_fail["cachePath"], "/tmp/voice-cache/d.wav");
     }
 }

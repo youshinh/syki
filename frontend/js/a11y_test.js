@@ -3103,11 +3103,15 @@ console.log('a11y_test: all assertions passed');
         assert.strictEqual(surface.listenerCount('focusout'), 0);
       }
 
-      // 21c. Extracted #voice-inline-banner and #voice-recovery-bar behavior from app.js
+      // 21c. Extracted #voice-inline-banner (app.js) and #voice-recovery-bar (deferred_settings_help.js)
+      const deferredSettingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
       const voiceStart = appSrc.indexOf('  // Non-modal Inline Voice Setup / Warning Banner');
-      const voiceEnd = appSrc.indexOf('\n  function isNewerVersion(', voiceStart);
-      assert.ok(voiceStart > 0 && voiceEnd > voiceStart, 'should locate voice banner and recovery bar in app.js');
-      const voiceRecoverySrc = appSrc.slice(voiceStart, voiceEnd);
+      const voiceEnd = appSrc.indexOf('\n  // Pending Voice Recovery Banner (AAA)', voiceStart);
+      assert.ok(voiceStart > 0 && voiceEnd > voiceStart, 'should locate voice banner in app.js');
+      const recStart = deferredSettingsSrc.indexOf('  // Pending Voice Recovery Banner (AAA)');
+      const recEnd = deferredSettingsSrc.indexOf('\n\n    return {', recStart);
+      assert.ok(recStart > 0 && recEnd > recStart, 'should locate checkPendingVoiceCaches in deferred_settings_help.js');
+      const voiceRecoverySrc = appSrc.slice(voiceStart, voiceEnd) + '\n' + deferredSettingsSrc.slice(recStart, recEnd);
 
       function createRecoveryHarness(opts) {
         const o = opts || {};
@@ -3148,14 +3152,15 @@ console.log('a11y_test: all assertions passed');
         const sandbox = {
           document: dom.doc,
           window: fakeWindow,
+          S: { config: {} },
           config: {},
           t: (k) => k,
           setTimeout: o.setTimeout || setTimeout,
           showMessage: () => {},
           customConfirm: async () => true,
-          createTab: () => ({}),
-          armAutoSave: () => {},
-          renderTabs: () => {},
+          createTab: o.createTab || (() => ({})),
+          armAutoSave: o.armAutoSave || (() => {}),
+          renderTabs: o.renderTabs || (() => {}),
           openSettings: async (tab) => {
             settingsCalls.push(tab);
             dom.settingsInput.focus();
@@ -3311,6 +3316,116 @@ console.log('a11y_test: all assertions passed');
         h.bar.dispatch('keydown', { key: 'Escape' });
         assert.ok(h.bar.classList.contains('hidden'));
         assert.strictEqual(h.dom.doc.activeElement, h.dom.openerBtn, 'Escape on recovery bar restores focus to opener');
+      }
+
+      // Voice recovery bar: structured outcomes (full success, partial, noSpeech, hard failure) + legacy string compatibility
+      {
+        const events = [];
+        const createdTabs = [];
+        const discardedPaths = [];
+        const h = createRecoveryHarness({
+          createTab: (title, body) => {
+            events.push('createTab');
+            const tab = { title, body };
+            createdTabs.push(tab);
+            return tab;
+          },
+          armAutoSave: () => {
+            events.push('armAutoSave');
+          },
+          renderTabs: () => {
+            events.push('renderTabs');
+          },
+          backend: {
+            listVoiceCaches: async () => [
+              { path: 'full.wav', timestamp: '10:00', sizeStr: '1MB', kind: 'meeting' },
+              { path: 'partial.wav', timestamp: '10:05', sizeStr: '2MB', kind: 'meeting' },
+              { path: 'silent.wav', timestamp: '10:10', sizeStr: '100KB', kind: 'voice' },
+              { path: 'fail.wav', timestamp: '10:15', sizeStr: '500KB', kind: 'voice' },
+              { path: 'legacy.wav', timestamp: '10:20', sizeStr: '300KB', kind: 'voice' }
+            ],
+            transcribeVoiceCache: async (cachePath) => {
+              if (cachePath === 'full.wav') {
+                return {
+                  text: 'Full meeting transcript',
+                  partial: false,
+                  noSpeech: false,
+                  error: '',
+                  errorCode: '',
+                  failedChunks: [],
+                  cachePath
+                };
+              }
+              if (cachePath === 'partial.wav') {
+                return {
+                  text: 'Recovered chunk one',
+                  partial: true,
+                  noSpeech: false,
+                  error: 'chunk 2 timed out',
+                  errorCode: 'SPEECH_CLOUD_TRANSPORT',
+                  failedChunks: [1],
+                  cachePath
+                };
+              }
+              if (cachePath === 'silent.wav') {
+                return {
+                  text: '',
+                  partial: false,
+                  noSpeech: true,
+                  error: 'no speech detected',
+                  errorCode: 'SPEECH_NO_SPEECH',
+                  failedChunks: [],
+                  cachePath
+                };
+              }
+              if (cachePath === 'fail.wav') {
+                return {
+                  text: '',
+                  partial: false,
+                  noSpeech: false,
+                  error: 'API error',
+                  errorCode: 'SPEECH_CLOUD_API_ERROR',
+                  failedChunks: [],
+                  cachePath
+                };
+              }
+              // Legacy string response compatibility
+              return 'Legacy string transcript';
+            },
+            discardVoiceCache: async (cachePath) => {
+              events.push(`discard:${cachePath}`);
+              discardedPaths.push(cachePath);
+            }
+          }
+        });
+
+        await h.sandbox.checkPendingVoiceCaches();
+        await h.btnTranscribe.onclick();
+
+        assert.strictEqual(createdTabs.length, 1, 'recovery tab should be created for recovered items');
+        const body = createdTabs[0].body;
+        assert.ok(body.includes('Full meeting transcript'), 'full success text must be in recovery tab');
+        assert.ok(body.includes('Recovered chunk one'), 'partial transcript text must be preserved in recovery tab');
+        assert.ok(body.includes('> voiceRecoveryEmpty'), 'noSpeech item must render voiceRecoveryEmpty note');
+        assert.ok(body.includes('Legacy string transcript'), 'legacy string response must still be supported');
+
+        // Only full success, noSpeech, and legacy success caches are discarded; partial and hard-failure caches stay on disk.
+        assert.deepStrictEqual(
+          discardedPaths.slice().sort(),
+          ['full.wav', 'legacy.wav', 'silent.wav'],
+          'only full-success and noSpeech caches should be discarded'
+        );
+
+        // discardVoiceCache must happen strictly after createTab and armAutoSave.
+        const tabIdx = events.indexOf('createTab');
+        const autoSaveIdx = events.indexOf('armAutoSave');
+        const firstDiscardIdx = events.findIndex((e) => e.startsWith('discard:'));
+        assert.ok(tabIdx >= 0 && autoSaveIdx > tabIdx && firstDiscardIdx > autoSaveIdx,
+          `expected createTab -> armAutoSave -> discard ordering, got: ${JSON.stringify(events)}`);
+
+        // Partial and hard-failure items remain for retry, keeping the bar in failed mode.
+        assert.ok(!h.bar.classList.contains('hidden'), 'bar should stay visible for partial/failed retry');
+        assert.ok(!h.btnRetry.classList.contains('hidden'), 'Retry button should be visible for partial/failed items');
       }
 
       console.log('PASS: bindRecoverySurface, #voice-inline-banner announcements, and #voice-recovery-bar focus handoff verified.');
@@ -3711,6 +3826,482 @@ console.log('a11y_test: all assertions passed');
         cliSandbox.closeCliFilterBar();
         assert.strictEqual(cliFilterPreview.classList.contains('hidden'), true, 'closeCliFilterBar() hides #cli-filter-preview');
         assert.strictEqual(btnCliFilterExpand.getAttribute('aria-expanded'), 'false', 'closeCliFilterBar() sets aria-expanded="false"');
+      }
+
+      // 25c. Shared floatingBarCoordinator: Find/Ask/Command suspension, restoration, mutual exclusion, and background completion
+      {
+        const llmBarsSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'deferred_llm_bars.js'), 'utf8');
+
+        const reopenErrStart = appSrc.indexOf('  function reopenCliFilterAfterError(verdict, cmdStr) {');
+        const reopenErrEnd = appSrc.indexOf('  function scrollEditorAndSyncGutter(', reopenErrStart);
+        assert.ok(reopenErrStart !== -1 && reopenErrEnd !== -1, 'should locate reopenCliFilterAfterError in app.js');
+
+        const openFindStart = appSrc.indexOf('  function syncReplaceRowExpanded() {');
+        const openFindEnd = appSrc.indexOf('  function clearFindCountError() {', openFindStart);
+        const closeFindStart = appSrc.indexOf('  function closeFindBar() {');
+        const closeFindEnd = appSrc.indexOf('  async function toggleReplaceRow() {', closeFindStart);
+
+        const isAskOpenStart = llmBarsSrc.indexOf('  function isAskBarOpen() {');
+        const isAskOpenEnd = llmBarsSrc.indexOf('  function makeAskBarFade() {', isAskOpenStart);
+        const openAskStart = llmBarsSrc.indexOf('  function openInlinePromptBarSync(opts) {');
+        const openAskEnd = llmBarsSrc.indexOf('  function syncInlinePromptBadgeA11y() {', openAskStart);
+        const activeWorkStart = llmBarsSrc.indexOf('  function cliBarHasActiveWork() {');
+        const activeWorkEnd = llmBarsSrc.indexOf('  function askDestination() {', activeWorkStart);
+        const closeAskStart = llmBarsSrc.indexOf('  function closeInlinePromptBar() {');
+        const closeAskEnd = llmBarsSrc.indexOf('  async function executeInlinePromptQuery(', closeAskStart);
+        const cliSyncStart = llmBarsSrc.indexOf('  function syncCliFilterPreviewExpanded() {');
+        const cliSyncEnd = llmBarsSrc.indexOf('  function positionCliBar(editor) {', cliSyncStart);
+        const openCmdStart = llmBarsSrc.indexOf('  function openCommandBar(mode) {');
+        const openCmdEnd = llmBarsSrc.indexOf('  let activeCliReqId = null;', openCmdStart);
+        const resetCliStart = llmBarsSrc.indexOf('  function resetCliFilterUI() {');
+        const resetCliEnd = llmBarsSrc.indexOf('  makeCliBarFade();', resetCliStart);
+        const closeCliStart = llmBarsSrc.indexOf('  function closeCliFilterBar() {');
+        const closeCliEnd = llmBarsSrc.indexOf('  // An API key belongs to the provider', closeCliStart);
+        const genAiStart = llmBarsSrc.indexOf('  async function generateAiCliCommand() {');
+        const genAiEnd = llmBarsSrc.indexOf('  function bindCliFilterInputListeners() {', genAiStart);
+        const regHooksStart = llmBarsSrc.indexOf('  function createFloatingBarCoordinator() {');
+        const regHooksEnd = llmBarsSrc.indexOf('\n  return {', regHooksStart);
+
+        assert.ok(
+          isAskOpenStart !== -1 && openAskStart !== -1 && activeWorkStart !== -1 &&
+          closeAskStart !== -1 && resetCliStart !== -1 && genAiStart !== -1 && regHooksStart !== -1 && regHooksEnd !== -1,
+          'should locate all floating-bar coordinator slices in deferred_llm_bars.js'
+        );
+
+        function makeCoordinatorHarness() {
+          const findBar = makeSimpleEl('find-replace-bar', ['hidden']);
+          const replaceRow = makeSimpleEl('replace-row', ['hidden']);
+          const btnToggleReplace = makeSimpleEl('btn-toggle-replace', [], { 'aria-expanded': 'false', 'aria-controls': 'replace-row' });
+          const findInput = makeSimpleEl('find-input');
+          const replaceInput = makeSimpleEl('replace-input');
+          const askBar = makeSimpleEl('inline-prompt-bar', ['hidden']);
+          const askInput = makeSimpleEl('inline-prompt-input');
+          const cliBar = makeSimpleEl('cli-filter-bar', ['hidden']);
+          const cliInput = makeSimpleEl('cli-filter-input');
+          const cliPreview = makeSimpleEl('cli-filter-preview', ['hidden']);
+          const btnCliExpand = makeSimpleEl('btn-cli-filter-expand', [], { 'aria-expanded': 'false', 'aria-controls': 'cli-filter-preview' });
+          const editor = makeSimpleEl('editor');
+          editor.value = 'hello world';
+          editor.selectionStart = 0;
+          editor.selectionEnd = 5;
+          editor.setSelectionRange = (s, e) => { editor.selectionStart = s; editor.selectionEnd = e; };
+          findBar.contains = (el) => el === findInput || el === replaceInput || el === findBar;
+
+          const focusLog = [];
+          const doc = { activeElement: editor };
+          const trackFocus = (el, name) => {
+            el.focus = function () {
+              this.focused = true;
+              doc.activeElement = el;
+              focusLog.push(name);
+            };
+          };
+          trackFocus(findInput, 'findInput');
+          trackFocus(replaceInput, 'replaceInput');
+          trackFocus(askInput, 'askInput');
+          trackFocus(cliInput, 'cliInput');
+          trackFocus(editor, 'editor');
+
+          const bottomLayoutEvents = [];
+          const messages = [];
+          const cancelCalls = [];
+          const cliCallbacks = new Map();
+          const aiCliCallbacks = new Map();
+          let followAskCalls = 0;
+          let positionCliCalls = 0;
+          let voiceBusyAsk = false;
+          let voiceBusyCmd = false;
+          let voiceCancelCalls = [];
+          let cliFadeCancelCalls = 0;
+          let askFadeCancelCalls = 0;
+          let pendingCliResolve = null;
+          let pendingAiCliResolve = null;
+
+          const win = {
+            FindReplaceEngine: {},
+            ScrapQuote: {},
+            ChromeOverlay: {
+              bottomLayout: {
+                notifyClose: (id) => bottomLayoutEvents.push(['notifyClose', id]),
+                recalculate: () => bottomLayoutEvents.push(['recalculate'])
+              }
+            },
+            __cliCallbacks: cliCallbacks,
+            __aiCliGenCallbacks: aiCliCallbacks,
+            backend: {
+              cancelCommandFilter: (id) => cancelCalls.push(id),
+              runCommandFilterAsync: (id) => {
+                pendingCliResolve = (res, err) => {
+                  const cb = cliCallbacks.get(id);
+                  cliCallbacks.delete(id);
+                  if (cb) cb(res, err);
+                };
+                return Promise.resolve({ allowed: true });
+              },
+              generateCliCommandAsync: (id) => {
+                pendingAiCliResolve = (cmd, err, val) => {
+                  const cb = aiCliCallbacks.get(id);
+                  aiCliCallbacks.delete(id);
+                  if (cb) cb(cmd, err, val);
+                };
+              }
+            }
+          };
+
+          const sandbox = {
+            window: win,
+            document: doc,
+            localStorage: { getItem: () => null, setItem: () => {} },
+            Date,
+            findBarEpoch: 0,
+            suspendedAskBarForFind: false,
+            findReplaceBar: findBar,
+            replaceRow,
+            btnToggleReplace,
+            findInput,
+            replaceInput,
+            previewPane: makeSimpleEl('preview-pane', ['hidden']),
+            inlinePromptBar: askBar,
+            inlinePromptInput: askInput,
+            inlinePromptTarget: makeSimpleEl('inline-prompt-target'),
+            inlinePromptHint: makeSimpleEl('inline-prompt-hint'),
+            inlinePromptDiagramSetup: makeSimpleEl('inline-prompt-diagram-setup', ['hidden']),
+            inlinePromptDiagramScope: makeSimpleEl('inline-prompt-diagram-scope', ['hidden']),
+            inlinePromptBarBound: true,
+            inlinePromptBarA11y: null,
+            currentInlinePromptContext: null,
+            askErrorShown: false,
+            askConsentShown: false,
+            askDraft: null,
+            ASK_DRAFT_MS: 600000,
+            askBarFade: {
+              isTyped: () => String(askInput.value || '').trim() !== '',
+              reset: () => {},
+              cancel: () => { askFadeCancelCalls++; },
+              markTyped: () => {}
+            },
+            cliFilterBar: cliBar,
+            cliFilterInput: cliInput,
+            cliFilterPreview: cliPreview,
+            btnCliFilterExpand: btnCliExpand,
+            cliFilterBarBound: true,
+            cliFilterBarA11y: null,
+            cliBadgeVerdict: '',
+            isAiCliMode: false,
+            isCliFilterRunning: false,
+            isAiCliGenerating: false,
+            activeCliReqId: null,
+            activeAiCliGenReqId: null,
+            cliBarFade: {
+              isTyped: () => String(cliInput.value || '').trim() !== '',
+              reset: () => {},
+              cancel: () => { cliFadeCancelCalls++; },
+              markTyped: () => {}
+            },
+            barVoice: {
+              busy: (kind) => (kind === 'ask' ? voiceBusyAsk : voiceBusyCmd),
+              refresh: () => {},
+              cancel: (kind) => { voiceCancelCalls.push(kind); }
+            },
+            config: {
+              general: { language: 'en' },
+              text: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' },
+              cli: { openResultInNewTab: false, resultPlacement: 'replace', openErrorInNewTab: false }
+            },
+            liteDownloading: false,
+            diagramModelInstalled: true,
+            isPreviewMode: false,
+            findMatches: [],
+            findSearchedText: null,
+            currentMatchIndex: -1,
+            ensureFeature: async () => {},
+            ensureModalHydrated: async () => findBar,
+            bindFindReplaceBarOnce: () => {},
+            ensureCliFilterBarHydrated: async () => cliBar,
+            getSearchSeed: () => '',
+            togglePreview: async () => {},
+            syncFindScopeIndicator: () => {},
+            searchMatches: () => {},
+            cancelPendingSearch: () => {},
+            hideFindMark: () => {},
+            clearEditorFindHighlights: () => {},
+            clearPreviewFindHighlights: () => {},
+            clearFindCountError: () => {},
+            isPreviewFindActive: () => false,
+            getActiveEditor: () => editor,
+            getActiveTab: () => ({ id: 'tab-1', path: 'notes/demo.md', content: editor.value }),
+            getTab: () => ({ id: 'tab-1', path: 'notes/demo.md', content: editor.value }),
+            getTabIdForEditor: () => 'tab-1',
+            editorForTab: () => editor,
+            followAskBarToActiveTab: () => { followAskCalls++; },
+            positionCliBar: () => { positionCliCalls++; win.ChromeOverlay.bottomLayout.recalculate(); },
+            dockPanelBar: () => { win.ChromeOverlay.bottomLayout.recalculate(); },
+            clearGhostText: () => {},
+            syncInlineDiagramToggleUi: () => {},
+            syncInlinePromptBadgeA11y: () => {},
+            syncInlinePromptDiagramState: () => {},
+            setInlineLiteInstallUi: () => {},
+            setInlinePromptError: () => {},
+            setInlinePromptConsent: () => {},
+            refreshInlinePromptSuggestions: () => {},
+            isLlmConfigured: () => true,
+            resolveAskTarget: (text, s, e) => ({ kind: 'selection', text: text.slice(s, e), start: s, end: e }),
+            askInsertPos: (_t, _target, e) => e,
+            askTargetLabel: () => 'selection',
+            askBarOutdated: () => false,
+            readCommandBarMode: () => 'cli',
+            setCliMode: (wantAi) => { sandbox.isAiCliMode = !!wantAi; },
+            refreshCommandPresets: () => {},
+            updateCliFilterBarModeUI: () => {},
+            updateCliFilterPreview: (overrideText) => {
+              cliPreview.textContent = overrideText !== undefined ? overrideText : cliInput.value;
+            },
+            genReqId: (p) => p + '1',
+            borrowedApiKey: () => '',
+            preparePromptWithPiiMaskAsync: async (p) => ({ prompt: p, mappings: [], cancelled: false }),
+            insertTextWithUndo: (text, targetEd) => {
+              const ed = targetEd || editor;
+              // Mirror app.js insertTextWithUndo focusing editor during execCommand
+              ed.focus();
+              ed.value = ed.value.slice(0, ed.selectionStart) + text + ed.value.slice(ed.selectionEnd);
+            },
+            flashGhostDiff: () => {},
+            onEditorInput: () => {},
+            getFormattedDateTime: () => '2026-12-23',
+            createTab: (title, content) => ({ id: 'tab-new', title, content }),
+            selectTab: () => {},
+            showMessage: (msg) => messages.push(msg),
+            t: (k) => k,
+            goErr: (e) => String(e || '')
+          };
+          sandbox.S = sandbox;
+
+          const code = [
+            appSrc.slice(reopenErrStart, reopenErrEnd),
+            appSrc.slice(openFindStart, openFindEnd),
+            appSrc.slice(closeFindStart, closeFindEnd),
+            llmBarsSrc.slice(isAskOpenStart, isAskOpenEnd),
+            llmBarsSrc.slice(openAskStart, openAskEnd),
+            llmBarsSrc.slice(activeWorkStart, activeWorkEnd),
+            llmBarsSrc.slice(closeAskStart, closeAskEnd),
+            llmBarsSrc.slice(cliSyncStart, cliSyncEnd),
+            llmBarsSrc.slice(openCmdStart, openCmdEnd),
+            llmBarsSrc.slice(resetCliStart, resetCliEnd),
+            llmBarsSrc.slice(closeCliStart, closeCliEnd),
+            llmBarsSrc.slice(genAiStart, genAiEnd),
+            llmBarsSrc.slice(regHooksStart, regHooksEnd),
+            'this.floatingBarCoordinator = floatingBarCoordinator;',
+            'this.openFindBar = openFindBar;',
+            'this.closeFindBar = closeFindBar;',
+            'this.openInlinePromptBarSync = openInlinePromptBarSync;',
+            'this.closeInlinePromptBar = closeInlinePromptBar;',
+            'this.openCommandBar = openCommandBar;',
+            'this.closeCliFilterBar = closeCliFilterBar;',
+            'this.generateAiCliCommand = generateAiCliCommand;',
+            'this.executeCliFilter = executeCliFilter;',
+            'this.reopenCliFilterAfterError = reopenCliFilterAfterError;',
+            'this.setCliRunning = (v, id) => { isCliFilterRunning = !!v; activeCliReqId = id || null; };',
+            'this.setAiGenerating = (v, id) => { isAiCliGenerating = !!v; activeAiCliGenReqId = id || null; };',
+            'this.getCliRunning = () => isCliFilterRunning;',
+            'this.getAiGenerating = () => isAiCliGenerating;',
+            'this.setAskErrorShown = (v) => { askErrorShown = !!v; };',
+            'this.setAskConsentShown = (v) => { askConsentShown = !!v; };'
+          ].join('\n');
+          vm.runInNewContext(code, sandbox);
+
+          return {
+            sandbox, findBar, findInput, askBar, askInput, cliBar, cliInput, cliPreview, editor,
+            doc, focusLog, bottomLayoutEvents, messages, cancelCalls, voiceCancelCalls,
+            cliCallbacks, aiCliCallbacks,
+            getFollowAskCalls: () => followAskCalls,
+            getPositionCliCalls: () => positionCliCalls,
+            getCliFadeCancelCalls: () => cliFadeCancelCalls,
+            getAskFadeCancelCalls: () => askFadeCancelCalls,
+            setVoiceBusyAsk: (v) => { voiceBusyAsk = !!v; },
+            setVoiceBusyCmd: (v) => { voiceBusyCmd = !!v; },
+            resolveCli: (res, err) => pendingCliResolve && pendingCliResolve(res, err),
+            resolveAiCli: (cmd, err, val) => pendingAiCliResolve && pendingAiCliResolve(cmd, err, val)
+          };
+        }
+
+        // 1. Opening Find while Command Bar has typed text suspends it and closing Find restores text, preview, bottomLayout, and focus
+        {
+          const h = makeCoordinatorHarness();
+          await h.sandbox.openCommandBar('cli');
+          h.cliInput.value = 'sort -u';
+          h.cliPreview.textContent = 'sort -u';
+          h.cliPreview.classList.remove('hidden');
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Find hides drafted Command Bar');
+          assert.strictEqual(h.findBar.classList.contains('hidden'), false, 'Find is visible');
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('cmd'), true, 'Command Bar is marked suspended');
+          assert.strictEqual(h.cliInput.value, 'sort -u', 'Drafted Command Bar input preserved while suspended');
+          assert.strictEqual(h.cliPreview.textContent, 'sort -u', 'Command Bar preview preserved while suspended');
+          assert.strictEqual(h.cancelCalls.length, 0, 'Suspending Command Bar never calls cancelCommandFilter');
+          assert.ok(h.bottomLayoutEvents.some(([ev, id]) => ev === 'notifyClose' && id === 'cli-filter-bar'), 'Suspending Command Bar notifies bottomLayout');
+
+          h.sandbox.closeFindBar();
+          assert.strictEqual(h.findBar.classList.contains('hidden'), true, 'Find is hidden on close');
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), false, 'Suspended Command Bar restored on closeFindBar');
+          assert.strictEqual(h.cliInput.value, 'sort -u', 'Restored Command Bar retains text');
+          assert.strictEqual(h.cliPreview.classList.contains('hidden'), false, 'Restored Command Bar retains preview visibility');
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('cmd'), false, 'Suspended slot cleared after restore');
+          assert.ok(h.getPositionCliCalls() >= 2, 'Restored Command Bar repositions and syncs bottomLayout');
+          assert.strictEqual(h.focusLog[h.focusLog.length - 1], 'cliInput', 'Restored Command Bar focuses input');
+        }
+
+        // 2. Opening Find while Command Bar has active voice dictation suspends without cancelling barVoice
+        {
+          const h = makeCoordinatorHarness();
+          await h.sandbox.openCommandBar('ai');
+          h.setVoiceBusyCmd(true);
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('cmd'), true, 'Voice-active Command Bar is suspended on Find');
+          assert.strictEqual(h.voiceCancelCalls.length, 0, 'Suspending voice-active Command Bar does not cancel barVoice');
+          h.sandbox.closeFindBar();
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), false, 'Voice-active Command Bar restores on closeFindBar');
+        }
+
+        // 3. Opening Ask while Command Bar is running or generating blocks Ask (zero overlap)
+        {
+          const h = makeCoordinatorHarness();
+          await h.sandbox.openCommandBar('cli');
+          h.cliInput.value = 'sleep 5';
+          h.cliInput.disabled = true;
+          h.sandbox.setCliRunning(true, 'cli_run_1');
+          h.sandbox.openInlinePromptBarSync();
+          assert.strictEqual(h.askBar.classList.contains('hidden'), true, 'Ask bar does not open over running Command Bar');
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), false, 'Running Command Bar stays visible');
+          assert.strictEqual(h.messages[h.messages.length - 1], 'commandBarHasText', 'Running Command Bar shows commandBarHasText notice');
+
+          h.sandbox.setCliRunning(false, null);
+          h.sandbox.setAiGenerating(true, 'aicli_1');
+          h.sandbox.openInlinePromptBarSync();
+          assert.strictEqual(h.askBar.classList.contains('hidden'), true, 'Ask bar does not open over AI-generating Command Bar');
+        }
+
+        // 4. Opening Command Bar while Ask draft is suspended behind Find preserves Ask draft and context
+        {
+          const h = makeCoordinatorHarness();
+          h.sandbox.openInlinePromptBarSync();
+          h.askInput.value = 'summarize this section';
+          const origCtx = h.sandbox.currentInlinePromptContext;
+          assert.ok(origCtx, 'Ask context created');
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('ask'), true, 'Ask draft suspended behind Find');
+          assert.strictEqual(h.sandbox.suspendedAskBarForFind, true, 'Legacy suspendedAskBarForFind kept in sync');
+
+          await h.sandbox.openCommandBar('cli');
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Command Bar blocked while Ask draft is suspended behind Find');
+          assert.strictEqual(h.messages[h.messages.length - 1], 'askBarHasText', 'Blocked Command Bar shows askBarHasText notice');
+          assert.strictEqual(h.sandbox.currentInlinePromptContext, origCtx, 'currentInlinePromptContext preserved');
+          assert.strictEqual(h.askInput.value, 'summarize this section', 'Suspended Ask draft text preserved');
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('ask'), true, 'Ask remains suspended behind Find');
+
+          h.sandbox.closeFindBar();
+          assert.strictEqual(h.askBar.classList.contains('hidden'), false, 'Ask draft restores when Find closes');
+          assert.strictEqual(h.askInput.value, 'summarize this section', 'Restored Ask draft retains text');
+          assert.ok(h.getFollowAskCalls() >= 1, 'followAskBarToActiveTab runs on Ask restore');
+        }
+
+        // 5. Reopening Command Bar while it is suspended behind Find closes Find and preserves input and running state
+        {
+          const h = makeCoordinatorHarness();
+          await h.sandbox.openCommandBar('cli');
+          h.cliInput.value = 'jq .items';
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.findBar.classList.contains('hidden'), false, 'Find open over suspended Command Bar');
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('cmd'), true);
+
+          await h.sandbox.openCommandBar('cli');
+          assert.strictEqual(h.findBar.classList.contains('hidden'), true, 'Reopening Command Bar closes Find');
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), false, 'Reopening Command Bar restores suspended Command Bar');
+          assert.strictEqual(h.cliInput.value, 'jq .items', 'Reopening suspended Command Bar preserves existing input');
+          assert.strictEqual(h.focusLog[h.focusLog.length - 1], 'cliInput', 'Reopened Command Bar receives focus');
+        }
+
+        // 6. Background CLI run finishing while Find is open applies output, keeps focus in Find, and clears suspended slot
+        {
+          const h = makeCoordinatorHarness();
+          await h.sandbox.openCommandBar('cli');
+          h.cliInput.value = 'tr a-z A-Z';
+          const execPromise = h.sandbox.executeCliFilter();
+          await Promise.resolve();
+          assert.strictEqual(h.sandbox.getCliRunning(), true, 'CLI filter is running');
+
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.cancelCalls.length, 0, 'Opening Find does not cancel running CLI filter');
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('cmd'), true, 'Running Command Bar suspended behind Find');
+          assert.strictEqual(h.doc.activeElement, h.findInput, 'Focus is in Find input');
+
+          h.resolveCli({ exitCode: 0, output: 'HELLO' }, '');
+          await execPromise;
+          assert.strictEqual(h.editor.value, 'HELLO world', 'Background CLI filter applied result to editor');
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('cmd'), false, 'Completed background CLI run clears suspended slot');
+          assert.strictEqual(h.doc.activeElement, h.findInput, 'Background CLI completion keeps focus in Find');
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Completed Command Bar stays hidden');
+
+          h.sandbox.closeFindBar();
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Closing Find does not reopen already-completed Command Bar');
+          assert.strictEqual(h.doc.activeElement, h.editor, 'Closing Find focuses editor when suspended Command Bar already finished');
+        }
+
+        // 7. Background AI-CLI generation finishing while Find is open updates suspended bar without stealing focus, then appears ready on closeFindBar
+        {
+          const h = makeCoordinatorHarness();
+          await h.sandbox.openCommandBar('ai');
+          h.cliInput.value = 'sort unique lines';
+          const genPromise = h.sandbox.generateAiCliCommand();
+          await Promise.resolve();
+          await Promise.resolve();
+          assert.strictEqual(h.sandbox.getAiGenerating(), true, 'AI CLI generation is in flight');
+
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('cmd'), true, 'AI-generating Command Bar suspended behind Find');
+          assert.strictEqual(h.aiCliCallbacks.size, 1, 'Suspending Command Bar does not delete __aiCliGenCallbacks');
+          assert.strictEqual(h.doc.activeElement, h.findInput, 'Focus is in Find input');
+
+          h.resolveAiCli('sort -u', '', { isSafe: true });
+          await genPromise;
+          assert.strictEqual(h.sandbox.getAiGenerating(), false, 'AI generation completed');
+          assert.strictEqual(h.cliInput.value, 'sort -u', 'Generated command populated into suspended Command Bar');
+          assert.strictEqual(h.sandbox.isAiCliMode, false, 'Mode switched to CLI after generation');
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Suspended Command Bar stays hidden while Find is open');
+          assert.strictEqual(h.doc.activeElement, h.findInput, 'Background AI generation does not steal focus from Find');
+
+          h.sandbox.closeFindBar();
+          assert.strictEqual(h.cliBar.classList.contains('hidden'), false, 'Command Bar appears ready when Find closes');
+          assert.strictEqual(h.cliInput.value, 'sort -u', 'Restored Command Bar shows generated command');
+          assert.strictEqual(h.doc.activeElement, h.cliInput, 'Restored Command Bar focuses input');
+        }
+
+        // 8. Ask active work includes askErrorShown, askConsentShown, and barVoice.busy('ask')
+        {
+          const h = makeCoordinatorHarness();
+          h.sandbox.openInlinePromptBarSync();
+          h.sandbox.setAskErrorShown(true);
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('ask'), true, 'Ask bar with askErrorShown suspends on Find');
+          h.sandbox.closeFindBar();
+          assert.strictEqual(h.askBar.classList.contains('hidden'), false, 'Ask bar with askErrorShown restores on closeFindBar');
+
+          h.sandbox.setAskErrorShown(false);
+          h.sandbox.setAskConsentShown(true);
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('ask'), true, 'Ask bar with askConsentShown suspends on Find');
+          h.sandbox.closeFindBar();
+          assert.strictEqual(h.askBar.classList.contains('hidden'), false, 'Ask bar with askConsentShown restores on closeFindBar');
+
+          h.sandbox.setAskConsentShown(false);
+          h.setVoiceBusyAsk(true);
+          await h.sandbox.openFindBar(false);
+          assert.strictEqual(h.sandbox.floatingBarCoordinator.isSuspended('ask'), true, 'Ask bar with active voice suspends on Find');
+          assert.strictEqual(h.voiceCancelCalls.length, 0, 'Suspending Ask bar with active voice does not cancel barVoice');
+          h.sandbox.closeFindBar();
+          assert.strictEqual(h.askBar.classList.contains('hidden'), false, 'Ask bar with active voice restores on closeFindBar');
+        }
+
+        console.log('PASS: shared floatingBarCoordinator lifecycle verified for Find, Ask, and Command bars.');
       }
 
       console.log('PASS: disclosure aria-expanded behavior verified for #btn-toggle-replace and #btn-cli-filter-expand.');

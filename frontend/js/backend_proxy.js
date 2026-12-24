@@ -1,360 +1,176 @@
 // Single WebView2 PostWebMessageAsJson bridge shim for syki (#04).
-// Exposes Promise-based window.backend.<method>(...) over window.chrome.webview.postMessage
-// and routes incoming RpcEvent topics to registered listeners and global host callbacks.
 (function (global) {
   'use strict';
 
-  // Kept syki backend methods across F01/F02/F04/F05/F06/F07/F08/F10a/F10b/F11/F12/F13/F18/F21/F22/F23(AI-OCR).
-  // Deliberately omits all 13 pruned features (MobileDrop, CFBridge, Inbox, GitSync, ConfigPack, TagEdit,
-  // DeepSearch, JEV/AutoSelector, SlotAgent, Lessons, OllamaOps, WinRT OCR, NewWindow).
   const KEPT_METHODS = Object.freeze([
-    // Lifecycle, config, session & Win32 window/shell integration
-    'getAppVersion',
-    'getAppInfo',
-    'getPlatformCapabilities',
-    'getConfig',
-    'saveConfig',
-    'getSession',
-    'saveSessionDelta',
-    'saveSessionDeltaSync',
-    'getStartupFile',
-    'trimMemory',
-    'closeWindow',
-    'minimizeWindow',
-    'toggleMaximize',
-    'toggleFullscreen',
-    'forceQuit',
-    'openQuickCapture',
-    'updateGlobalShortcut',
-    'updateQuickCaptureShortcut',
-    'isSendToShortcutInstalled',
-    'installSendToShortcut',
-    'uninstallSendToShortcut',
-
-    // F01 Editor files, watch & dialogs
-    'openFile',
-    'openFolder',
-    'scanFolderFiles',
-    'readFileByPath',
-    'checkFilesDiskSig',
-    'saveFile',
-    'saveFileAs',
-    'saveFileChecked',
-    'saveFileCheckedAsync',
-    'appendEditLedger',
-    'getNerveState',
-    'saveNerveState',
-    'createNoteInFolder',
-    'exportPlainTextAs',
-    'resolveDroppedFile',
-    'resolveDroppedFilePaths',
-    'watchActiveFile',
-    'unwatchActiveFile',
-    'openExternal',
-    'openPath',
-    'revealPath',
-    'showInFileExplorer',
-
-    // F02 & F13 Daily scraps, full-text search & semantic index
-    'getScrapDir',
-    'searchScraps',
-    'searchScrapsSemantic',
-    'scrapFilterOptions',
-    'semanticStatus',
-    'semanticUpdate',
-    'cancelSemanticUpdate',
-
-    // F04/F05/F11/F12/F23(AI-OCR) Inference, assets & CLI shell pipe
-    'detectLLMProvider',
-    'fetchModels',
-    'queryLLMAsync',
-    'queryDecisionAsync',
-    'cancelLLMRequest',
-    'autocompleteAsync',
-    'getGhostStatus',
-    'installGhostAsync',
-    'cancelGhostInstall',
-    'removeGhost',
-    'getDecisionStatus',
-    'installDecisionAsync',
-    'cancelDecisionInstall',
-    'removeDecision',
-    'getLiteStatus',
-    'installLiteAsync',
-    'cancelLiteInstall',
-    'removeLite',
-    'removeDiagram',
-    'queryVisionAsync',
-    'generateImageAsync',
-    'processDroppedMedia',
-    'checkAppUpdate',
-    'saveAsset',
-    'importAssetFile',
-    'copyPNGToClipboard',
-    'loadImageDrawing',
-    'saveImageDrawing',
-    'runCommandFilter',
-    'runCommandFilterAsync',
-    'cancelCommandFilter',
-    'generateCliCommandAsync',
-    'getAvailableSkillsJSON',
-    'getSkillInstruction',
-    'getPiiModelStatus',
-    'installPiiFilterAsync',
-    'cancelPiiFilterInstall',
-    'removePiiFilter',
-    'extractPiiSpans',
-
-    // F07 IME & F08 Printing
-    'setIMEMode',
-    'retypeWithImeAsync',
-    'printPreview',
-    'printPickPdfPath',
-    'printSavePdf',
-    'printPreviewClose',
-    'printSystem',
-
-    // F18 Embedded PTY
-    'approvePty',
-    'ptyAvailablePresets',
-    'ptyClose',
-    'ptyDetectGate',
-    'ptyPickFolder',
-    'ptyPrepareWorktree',
-    'ptyRecentSessions',
-    'ptyRename',
-    'ptyResize',
-    'ptySleep',
-    'ptyStart',
-    'ptyStartWithOptions',
-    'ptySuggestDirs',
-    'ptyWrite',
-
-    // F21 Local STT (Haas-ja / speech.cpp) & F22 WASAPI Meeting audio
-    'getSpeechStatus',
-    'prefetchSpeechModel',
-    'installSpeechPartAsync',
-    'cancelSpeechInstall',
-    'removeSpeechPart',
-    'pickFilePath',
-    'validateWhisperModelFile',
-    'transcribeAudioAsync',
-    'transcribeVoiceCache',
-    'retryVoiceCacheAsync',
-    'listVoiceCaches',
-    'keepVoiceCache',
-    'discardVoiceCache',
-    'discardAllVoiceCaches',
-    'meetingRecordingSupported',
-    'checkMeetingAudioAsync',
-    'startMeetingRecording',
-    'stopMeetingRecordingAsync',
-    'splitMeetingRecordingAsync',
-    'abortMeetingRecording',
-
-    // Extension platform: PolicyDecisionEngine, Program Allowlist, QcTheme cache
-    'listPlugins',
-    'openPluginsFolder',
-    'evaluatePluginLoad',
-    'approvePlugin',
-    'revokePlugin',
-    'setPluginDevMode',
-    'approveProgram',
-    'saveQcThemeCache',
-
-    // Host, CLI, and E2E contract methods (reserved for Rust host/CLI/plugin/E2E callers; not invoked directly by core UI)
-    'uiReady',
-    'ptyHistory',
-    'runProgramAsync',
-    'getPolicyAuditLog'
+    'getAppVersion','getAppInfo','getPlatformCapabilities','getConfig','saveConfig','getSession',
+    'saveSessionDelta','saveSessionDeltaSync','getStartupFile','trimMemory','closeWindow',
+    'minimizeWindow','toggleMaximize','toggleFullscreen','forceQuit','openQuickCapture',
+    'updateGlobalShortcut','updateQuickCaptureShortcut','isSendToShortcutInstalled',
+    'installSendToShortcut','uninstallSendToShortcut',
+    'openFile','openFolder','scanFolderFiles','readFileByPath','checkFilesDiskSig','saveFile',
+    'saveFileAs','saveFileChecked','saveFileCheckedAsync','appendEditLedger','getNerveState',
+    'saveNerveState','createNoteInFolder','exportPlainTextAs','resolveDroppedFile',
+    'resolveDroppedFilePaths','watchActiveFile','unwatchActiveFile','openExternal','openPath',
+    'revealPath','showInFileExplorer',
+    'getScrapDir','searchScraps','searchScrapsSemantic','scrapFilterOptions','semanticStatus',
+    'semanticUpdate','cancelSemanticUpdate',
+    'detectLLMProvider','fetchModels','queryLLMAsync','queryDecisionAsync','cancelLLMRequest',
+    'autocompleteAsync','getGhostStatus','installGhostAsync','cancelGhostInstall','removeGhost',
+    'getDecisionStatus','installDecisionAsync','cancelDecisionInstall','removeDecision',
+    'getLiteStatus','installLiteAsync','cancelLiteInstall','removeLite','removeDiagram',
+    'queryVisionAsync','generateImageAsync','processDroppedMedia','checkAppUpdate','saveAsset',
+    'importAssetFile','copyPNGToClipboard','loadImageDrawing','saveImageDrawing',
+    'runCommandFilter','runCommandFilterAsync','cancelCommandFilter','generateCliCommandAsync',
+    'getAvailableSkillsJSON','getSkillInstruction','getPiiModelStatus','installPiiFilterAsync',
+    'cancelPiiFilterInstall','removePiiFilter','extractPiiSpans',
+    'setIMEMode','retypeWithImeAsync','printPreview','printPickPdfPath','printSavePdf',
+    'printPreviewClose','printSystem',
+    'approvePty','ptyAvailablePresets','ptyClose','ptyDetectGate','ptyPickFolder',
+    'ptyPrepareWorktree','ptyRecentSessions','ptyRename','ptyResize','ptySleep','ptyStart',
+    'ptyStartWithOptions','ptySuggestDirs','ptyWrite',
+    'getSpeechStatus','prefetchSpeechModel','installSpeechPartAsync','cancelSpeechInstall',
+    'removeSpeechPart','pickFilePath','validateWhisperModelFile','transcribeAudioAsync',
+    'transcribeVoiceCache','retryVoiceCacheAsync','listVoiceCaches','keepVoiceCache',
+    'discardVoiceCache','discardAllVoiceCaches','meetingRecordingSupported',
+    'checkMeetingAudioAsync','startMeetingRecording','stopMeetingRecordingAsync',
+    'splitMeetingRecordingAsync','abortMeetingRecording',
+    'listPlugins','openPluginsFolder','evaluatePluginLoad','approvePlugin','revokePlugin',
+    'setPluginDevMode','approveProgram','saveQcThemeCache',
+    'uiReady','ptyHistory','runProgramAsync','getPolicyAuditLog'
   ]);
+
+  const DEFAULT_TIMEOUT_MS = 30000, EXT = 300000;
+  const DEFAULT_METHOD_TIMEOUTS = Object.freeze({
+    saveFileAs: 0, exportPlainTextAs: 0, openFile: 0, openFolder: 0,
+    pickFilePath: 0, ptyPickFolder: 0, printPickPdfPath: 0, printSystem: 0,
+    printPreview: EXT, printSavePdf: EXT, semanticUpdate: EXT, transcribeVoiceCache: EXT
+  });
+
+  const hasOwn = Object.prototype.hasOwnProperty;
+  const isFn = (v) => typeof v === 'function';
+  const isObj = (v) => !!(v && typeof v === 'object');
+  const INSTALL_FIELDS = ' reqId stage state done total message';
+  const TOPIC_ARGS = {
+    'llm:result': '__onLLMResult reqId result error',
+    'llm:decisionResult': '__onLLMDecisionResult reqId choiceId reason by ok',
+    'autocomplete:result': '__onAutocompleteResult reqId suggestion error',
+    'ghost:install': '__onGhostInstall' + INSTALL_FIELDS,
+    'decision:install': '__onDecisionInstall' + INSTALL_FIELDS,
+    'lite:install': '__onLiteInstall' + INSTALL_FIELDS,
+    'pii:install': '__onPiiInstall' + INSTALL_FIELDS,
+    'cli:result': '__onCliFilterResult reqId result error',
+    'cli:command': '__onCliCommandGenerated reqId command error validation',
+    'semantic:progress': '__semanticProgress filesDone filesTotal chunksDone chunksTotal',
+    'ime:retype': '__onImeRetypeResult reqId error',
+    'meeting:check': '__onMeetingAudioCheck reqId json',
+    'media:dropped': '__onDroppedMedia reqId text error',
+    'speech:install': '__onSpeechInstall reqId state done total message code',
+    'window:restored': '__onWindowRestored',
+    'pty:data': '__onPtyData id b64',
+    'pty:exit': '__onPtyExit id code error'
+  };
+  const TOPIC_PAYLOAD = {
+    'meeting:fault': '__onMeetingFault',
+    'scrap:appended': 'onScrapAppended',
+    'config:changed': '__onConfigChanged'
+  };
 
   function parseIncomingMessage(raw) {
     if (typeof raw === 'string') {
-      try {
-        raw = JSON.parse(raw);
-      } catch (_) {
-        return null;
-      }
+      try { raw = JSON.parse(raw); } catch (_) { return null; }
     }
-    return raw && typeof raw === 'object' ? raw : null;
+    return isObj(raw) ? raw : null;
   }
 
   function dispatchBuiltinTopic(win, topic, payload, webview) {
     if (!win) return;
-    const p = payload && typeof payload === 'object' ? payload : {};
+    const p = isObj(payload) ? payload : {};
+    if (hasOwn.call(TOPIC_ARGS, topic)) {
+      const [fnName, ...fields] = TOPIC_ARGS[topic].split(' ');
+      if (isFn(win[fnName])) win[fnName].apply(win, fields.map((k) => p[k]));
+      return;
+    }
+    if (hasOwn.call(TOPIC_PAYLOAD, topic)) {
+      const fn = win[TOPIC_PAYLOAD[topic]];
+      if (isFn(fn)) fn.call(win, p);
+      return;
+    }
+    const post = (m) => { try { (webview || win.chrome?.webview)?.postMessage(m); } catch (_) {} };
     switch (topic) {
       case 'file:changed':
-        if (typeof win.__onDiskTextSeen === 'function') win.__onDiskTextSeen(p.path, p);
+        if (isFn(win.__onDiskTextSeen)) win.__onDiskTextSeen(p.path, p);
         break;
       case 'host:openFile':
-        if (typeof win.__onHostOpenFile === 'function') win.__onHostOpenFile(p);
-        else if (typeof win.onScrapAppended === 'function') {
-          win.onScrapAppended({
-            filePath: p.filePath || p.path || '',
-            fileName: p.fileName || p.title || '',
-            ...p,
-          });
+        if (isFn(win.__onHostOpenFile)) win.__onHostOpenFile(p);
+        else if (isFn(win.onScrapAppended)) {
+          win.onScrapAppended({ filePath: p.filePath || p.path || '', fileName: p.fileName || p.title || '', ...p });
         }
         break;
       case 'host:flushSession': {
-        const isClose = !!(p && p.close === true);
-        const hideToken =
-          !isClose && p && p.hide === true && Number.isSafeInteger(p.token) && p.token > 0
-            ? p.token
-            : 0;
-        const isHide = hideToken > 0;
-        const sendAck = () => {
-          if (!isClose && !isHide) return;
-          const wv = webview || (win && win.chrome && win.chrome.webview);
-          if (wv && typeof wv.postMessage === 'function') {
-            try {
-              if (isClose) {
-                wv.postMessage({ __host_close_ack: true });
-              } else if (isHide) {
-                wv.postMessage({ __host_hide_ack: true, token: hideToken });
-              }
-            } catch (_) {}
-          }
-        };
-        if (typeof win.__sykiBeforeQuit === 'function') {
+        const isClose = p.close === true;
+        const hideToken = !isClose && p.hide === true && Number.isSafeInteger(p.token) && p.token > 0 ? p.token : 0;
+        const sendAck = () => { if (isClose || hideToken) post(isClose ? { __host_close_ack: true } : { __host_hide_ack: true, token: hideToken }); };
+        if (isFn(win.__sykiBeforeQuit)) {
           let res;
-          try {
-            res = win.__sykiBeforeQuit(p);
-          } catch (_) {
-            sendAck();
-            break;
-          }
-          if (isClose || isHide) {
-            Promise.resolve(res).then(sendAck, sendAck);
-          }
-        } else {
-          sendAck();
-        }
+          try { res = win.__sykiBeforeQuit(p); } catch (_) { sendAck(); break; }
+          if (isClose || hideToken) Promise.resolve(res).then(sendAck, sendAck);
+        } else sendAck();
         break;
       }
       case 'host:trimMemory': {
         const tok = Number.isSafeInteger(p.token) && p.token > 0 ? p.token : 0;
-        const ack = () => {
-          try { (webview || win.chrome?.webview)?.postMessage(tok ? { __host_trim_ack: true, token: tok } : { __host_trim_ack: true }); } catch (_) {}
-        };
+        const ack = () => post(tok ? { __host_trim_ack: true, token: tok } : { __host_trim_ack: true });
         const trimBackend = () => {
-          if (typeof win.backend?.trimMemory === 'function') {
+          if (isFn(win.backend?.trimMemory)) {
             try { return Promise.resolve(win.backend.trimMemory()).then(ack, ack); } catch (_) {}
           }
           ack();
         };
-        if (typeof win.__sykiTrimMemory === 'function') {
+        if (isFn(win.__sykiTrimMemory)) {
           let r;
           try { r = win.__sykiTrimMemory(p); } catch (_) { trimBackend(); break; }
           r?.then ? r.then(trimBackend, trimBackend) : trimBackend();
         } else trimBackend();
         break;
       }
-      case 'llm:result':
-        if (typeof win.__onLLMResult === 'function') win.__onLLMResult(p.reqId, p.result, p.error);
-        break;
-      case 'llm:decisionResult':
-        if (typeof win.__onLLMDecisionResult === 'function') {
-          win.__onLLMDecisionResult(p.reqId, p.choiceId, p.reason, p.by, p.ok);
-        }
-        break;
-      case 'autocomplete:result':
-        if (typeof win.__onAutocompleteResult === 'function') win.__onAutocompleteResult(p.reqId, p.suggestion, p.error);
-        break;
-      case 'ghost:install':
-        if (typeof win.__onGhostInstall === 'function') {
-          win.__onGhostInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
-        }
-        break;
-      case 'decision:install':
-        if (typeof win.__onDecisionInstall === 'function') {
-          win.__onDecisionInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
-        }
-        break;
-      case 'lite:install':
-        if (typeof win.__onLiteInstall === 'function') {
-          win.__onLiteInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
-        }
-        break;
-      case 'cli:result':
-        if (typeof win.__onCliFilterResult === 'function') win.__onCliFilterResult(p.reqId, p.result, p.error);
-        break;
-      case 'cli:command':
-        if (typeof win.__onCliCommandGenerated === 'function') win.__onCliCommandGenerated(p.reqId, p.command, p.error, p.validation);
-        break;
-      case 'semantic:progress':
-        if (typeof win.__semanticProgress === 'function') win.__semanticProgress(p.filesDone, p.filesTotal, p.chunksDone, p.chunksTotal);
-        break;
       case 'semantic:idleProgress':
-        if (typeof win.__onSemanticIdleProgress === 'function') {
-          win.__onSemanticIdleProgress({
-            running: !!p.running,
-            filesDone: p.filesDone || 0,
-            filesTotal: p.filesTotal || 0,
-            updated: p.updated === true,
-            cancelled: !!p.cancelled,
-            completed: p.completed === true || p.running === false
-          });
-        }
-        break;
       case 'semantic:idleComplete':
-        if (typeof win.__onSemanticIdleProgress === 'function') {
+        if (isFn(win.__onSemanticIdleProgress)) {
+          const done = topic === 'semantic:idleComplete';
           win.__onSemanticIdleProgress({
-            running: false,
-            filesDone: p.filesDone || p.files || 0,
-            filesTotal: p.filesTotal || p.files || 0,
-            updated: p.updated !== false,
+            running: done ? false : !!p.running,
+            filesDone: p.filesDone || (done ? p.files : 0) || 0,
+            filesTotal: p.filesTotal || (done ? p.files : 0) || 0,
+            updated: done ? p.updated !== false : p.updated === true,
             cancelled: !!p.cancelled,
-            completed: true
+            completed: done || p.completed === true || p.running === false
           });
         }
-        break;
-      case 'ime:retype':
-        if (typeof win.__onImeRetypeResult === 'function') win.__onImeRetypeResult(p.reqId, p.error);
-        break;
-      case 'meeting:check':
-        if (typeof win.__onMeetingAudioCheck === 'function') win.__onMeetingAudioCheck(p.reqId, p.json);
-        break;
-      case 'meeting:fault':
-        if (typeof win.__onMeetingFault === 'function') win.__onMeetingFault(p);
-        break;
-      case 'media:dropped':
-        if (typeof win.__onDroppedMedia === 'function') win.__onDroppedMedia(p.reqId, p.text, p.error);
         break;
       case 'voice:result':
-        if (typeof win.__onVoiceResult === 'function') {
+        if (isFn(win.__onVoiceResult)) {
           win.__onVoiceResult(p.reqId, p.text, p.error, p.cachePath, p.refineErr, {
-            noSpeech: !!p.noSpeech,
-            errorCode: p.errorCode || '',
-            refineErrorCode: p.refineErrorCode || ''
+            noSpeech: !!p.noSpeech, errorCode: p.errorCode || '', refineErrorCode: p.refineErrorCode || ''
           });
         }
         break;
-      case 'speech:install':
-        if (typeof win.__onSpeechInstall === 'function') win.__onSpeechInstall(p.reqId, p.state, p.done, p.total, p.message, p.code);
-        break;
-      case 'pii:install':
-        if (typeof win.__onPiiInstall === 'function') win.__onPiiInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
-        break;
-      case 'scrap:appended':
-        if (typeof win.onScrapAppended === 'function') win.onScrapAppended(p);
-        break;
-      case 'config:changed':
-        if (typeof win.__onConfigChanged === 'function') win.__onConfigChanged(p);
-        break;
-      case 'window:restored':
-        if (typeof win.__onWindowRestored === 'function') win.__onWindowRestored();
-        break;
-      case 'pty:data':
-        if (typeof win.__onPtyData === 'function') win.__onPtyData(p.id, p.b64);
-        break;
-      case 'pty:exit':
-        if (typeof win.__onPtyExit === 'function') win.__onPtyExit(p.id, p.code, p.error);
-        break;
-      default:
-        break;
     }
+  }
+
+  function resolveCallTimeoutMs(method, args, defaultTimeoutMs, customResolver) {
+    if (typeof customResolver === 'function') {
+      const custom = Number(customResolver(method, args, defaultTimeoutMs));
+      if (Number.isFinite(custom) && custom > 0) return custom;
+    }
+    if (method !== 'transcribeVoiceCache') return defaultTimeoutMs;
+    let cfg = args && args.length > 1 ? args[1] : null;
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch (_) { cfg = null; }
+    }
+    const n = cfg && typeof cfg === 'object' ? Number(cfg.timeout) : 0;
+    const baseSec = Number.isFinite(n) && n > 0 ? n : 300;
+    return Math.max(defaultTimeoutMs, Math.ceil(baseSec * 1000) + 30000);
   }
 
   function createPostMessageBackendProxy(options) {
@@ -362,10 +178,19 @@
     const targetWindow = opts.targetWindow !== undefined
       ? opts.targetWindow
       : (typeof global !== 'undefined' && global.window ? global.window : global);
-    const webview = opts.webview !== undefined
-      ? opts.webview
-      : (targetWindow && targetWindow.chrome ? targetWindow.chrome.webview : null);
-    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 30000;
+    const webview = opts.webview !== undefined ? opts.webview : (targetWindow?.chrome?.webview || null);
+    const rawDefault = Number(opts.timeoutMs);
+    const defaultTimeoutMs = Number.isFinite(rawDefault) && rawDefault > 0 ? rawDefault : DEFAULT_TIMEOUT_MS;
+    const customTimeouts = isObj(opts.methodTimeouts) ? opts.methodTimeouts : null;
+
+    function resolveMethodTimeoutMs(method) {
+      const raw = customTimeouts && hasOwn.call(customTimeouts, method) && customTimeouts[method] !== undefined
+        ? customTimeouts[method]
+        : (hasOwn.call(DEFAULT_METHOD_TIMEOUTS, method) ? DEFAULT_METHOD_TIMEOUTS[method] : defaultTimeoutMs);
+      if (raw === null) return 0;
+      const num = Number(raw);
+      return Number.isFinite(num) ? (num > 0 ? num : 0) : defaultTimeoutMs;
+    }
 
     let nextSeq = 1;
     let disposed = false;
@@ -379,14 +204,12 @@
       if (entry.timer) clearTimeout(entry.timer);
       if (msg.ok === false) {
         const err = new Error(msg.error || 'RPC error');
-        if (msg.result && typeof msg.result === 'object') {
+        if (isObj(msg.result)) {
           err.detail = msg.result;
           if (msg.result.code !== undefined) err.code = msg.result.code;
         }
         entry.reject(err);
-      } else {
-        entry.resolve(msg.result);
-      }
+      } else entry.resolve(msg.result);
     }
 
     function handleEvent(topic, payload) {
@@ -394,12 +217,8 @@
       const set = listeners.get(topic);
       if (!set || set.size === 0) return;
       for (const fn of Array.from(set)) {
-        try {
-          fn(payload);
-        } catch (err) {
-          if (typeof console !== 'undefined' && console.error) {
-            console.error('[backend_proxy] event listener failed for ' + topic + ':', err);
-          }
+        try { fn(payload); } catch (err) {
+          if (typeof console !== 'undefined' && console.error) console.error('[backend_proxy] event listener failed for ' + topic + ':', err);
         }
       }
     }
@@ -408,65 +227,49 @@
       if (disposed) return;
       const msg = parseIncomingMessage(ev && ev.data);
       if (!msg) return;
-      if (msg.id !== undefined && msg.id !== null) {
-        settlePending(String(msg.id), msg);
-        return;
-      }
-      if (typeof msg.topic === 'string') {
-        handleEvent(msg.topic, msg.payload);
-      }
+      if (msg.id !== undefined && msg.id !== null) return settlePending(String(msg.id), msg);
+      if (typeof msg.topic === 'string') handleEvent(msg.topic, msg.payload);
     }
 
-    if (webview && typeof webview.addEventListener === 'function') {
-      webview.addEventListener('message', onMessage);
-    }
+    if (isFn(webview?.addEventListener)) webview.addEventListener('message', onMessage);
 
     function callMethod(method, args) {
       if (disposed) return Promise.reject(new Error('backend proxy disposed'));
-      const preload = targetWindow && targetWindow.__sykiPreload;
+      const preload = targetWindow?.__sykiPreload;
       if (preload && args.length === 0) {
         if (method === 'getConfig' && typeof preload.config === 'string') {
-          const v = preload.config;
-          preload.config = null;
-          return Promise.resolve(v);
+          const v = preload.config; preload.config = null; return Promise.resolve(v);
         }
-        if (
-          method === 'getSession' &&
-          (typeof preload.session === 'string' ||
-            (preload.session && typeof preload.session === 'object'))
-        ) {
-          const v = preload.session;
-          preload.session = null;
-          return Promise.resolve(v);
+        if (method === 'getSession' && (typeof preload.session === 'string' || isObj(preload.session))) {
+          const v = preload.session; preload.session = null; return Promise.resolve(v);
         }
-        if (method === 'getPlatformCapabilities' && preload.caps && typeof preload.caps === 'object') {
-          const v = preload.caps;
-          preload.caps = null;
-          return Promise.resolve(v);
+        if (method === 'getPlatformCapabilities' && isObj(preload.caps)) {
+          const v = preload.caps; preload.caps = null; return Promise.resolve(v);
         }
       }
-      if (!webview || typeof webview.postMessage !== 'function') {
+      if (!isFn(webview?.postMessage)) {
         return Promise.reject(new Error('WebView2 postMessage bridge unavailable'));
       }
-      const params = args.length === 0 ? {} : Array.prototype.slice.call(args);
-      return sendRpc(method, (id) => webview.postMessage({ id, method, params }));
+      const params = args.length ? Array.prototype.slice.call(args) : {};
+      const baseTimeoutMs = resolveMethodTimeoutMs(method);
+      const callTimeoutMs = resolveCallTimeoutMs(method, args, baseTimeoutMs, opts.resolveTimeoutMs);
+      return sendRpc(method, (id) => webview.postMessage({ id, method, params }), callTimeoutMs);
     }
 
-    function sendRpc(method, dispatchFn) {
+    function sendRpc(method, dispatchFn, callTimeoutMs) {
       const id = String(nextSeq++);
+      const effectiveTimeoutMs = (typeof callTimeoutMs === 'number' && callTimeoutMs >= 0) ? callTimeoutMs : resolveMethodTimeoutMs(method);
       return new Promise((resolve, reject) => {
         const entry = { resolve, reject, timer: null };
-        if (timeoutMs > 0) {
+        if (effectiveTimeoutMs > 0) {
           entry.timer = setTimeout(() => {
             if (!pending.has(id)) return;
             pending.delete(id);
-            reject(new Error(`RPC timeout after ${timeoutMs}ms: ${method}`));
-          }, timeoutMs);
+            reject(new Error(`RPC timeout after ${effectiveTimeoutMs}ms: ${method}`));
+          }, effectiveTimeoutMs);
         }
         pending.set(id, entry);
-        try {
-          dispatchFn(id);
-        } catch (err) {
+        try { dispatchFn(id); } catch (err) {
           pending.delete(id);
           if (entry.timer) clearTimeout(entry.timer);
           reject(err);
@@ -475,25 +278,17 @@
     }
 
     const proxy = {
-      onEvent: function (topic, fn) {
-        if (typeof topic !== 'string' || typeof fn !== 'function') return function () {};
+      onEvent(topic, fn) {
+        if (typeof topic !== 'string' || !isFn(fn)) return () => {};
         let set = listeners.get(topic);
-        if (!set) {
-          set = new Set();
-          listeners.set(topic, set);
-        }
+        if (!set) { set = new Set(); listeners.set(topic, set); }
         set.add(fn);
-        return function () {
-          set.delete(fn);
-          if (set.size === 0) listeners.delete(topic);
-        };
+        return () => { set.delete(fn); if (set.size === 0) listeners.delete(topic); };
       },
-      __dispose: function () {
+      __dispose() {
         if (disposed) return;
         disposed = true;
-        if (webview && typeof webview.removeEventListener === 'function') {
-          webview.removeEventListener('message', onMessage);
-        }
+        if (isFn(webview?.removeEventListener)) webview.removeEventListener('message', onMessage);
         for (const entry of pending.values()) {
           if (entry.timer) clearTimeout(entry.timer);
           entry.reject(new Error('backend proxy disposed'));
@@ -505,32 +300,25 @@
 
     const declaredMethods = opts.supportedMethods !== undefined
       ? opts.supportedMethods
-      : (targetWindow && targetWindow.__sykiSupportedRpcMethods);
+      : targetWindow?.__sykiSupportedRpcMethods;
     const supportedSet = Array.isArray(declaredMethods)
       ? new Set(declaredMethods.filter((m) => typeof m === 'string'))
       : null;
 
-    for (let i = 0; i < KEPT_METHODS.length; i++) {
-      const method = KEPT_METHODS[i];
+    for (const method of KEPT_METHODS) {
       if (supportedSet && !supportedSet.has(method)) continue;
-      proxy[method] = function () {
-        return callMethod(method, arguments);
-      };
+      proxy[method] = function () { return callMethod(method, arguments); };
     }
 
     if (!supportedSet || supportedSet.has('resolveDroppedFilePaths')) {
       proxy.resolveDroppedFilePaths = function (files) {
         if (disposed) return Promise.reject(new Error('backend proxy disposed'));
         const list = files ? Array.from(files) : [];
-        if (list.length === 0) return Promise.resolve([]);
-        if (!webview || typeof webview.postMessageWithAdditionalObjects !== 'function') {
+        if (list.length === 0 || !isFn(webview?.postMessageWithAdditionalObjects)) {
           return Promise.resolve([]);
         }
         return sendRpc('resolveDroppedFilePaths', (id) => {
-          webview.postMessageWithAdditionalObjects(
-            { id, method: 'resolveDroppedFilePaths', params: [] },
-            list
-          );
+          webview.postMessageWithAdditionalObjects({ id, method: 'resolveDroppedFilePaths', params: [] }, list);
         });
       };
     }
@@ -538,21 +326,11 @@
     return proxy;
   }
 
-  const api = { createPostMessageBackendProxy, KEPT_METHODS };
+  const api = { createPostMessageBackendProxy, KEPT_METHODS, DEFAULT_METHOD_TIMEOUTS, resolveCallTimeoutMs };
   if (global) global.SykiBackendProxy = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
-  // Auto-attach only inside live WebView2 (never overwrite eval_server's mock_backend.js).
-  if (
-    global &&
-    !global.backend &&
-    global.chrome &&
-    global.chrome.webview &&
-    typeof global.chrome.webview.postMessage === 'function'
-  ) {
-    global.backend = createPostMessageBackendProxy({
-      targetWindow: global,
-      webview: global.chrome.webview
-    });
+  if (global && !global.backend && isFn(global.chrome?.webview?.postMessage)) {
+    global.backend = createPostMessageBackendProxy({ targetWindow: global, webview: global.chrome.webview });
   }
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1048,13 +1048,11 @@ mod mac {
                         c
                     }
                 };
-                speech_mac::transcribe_cached_file_with_config(
+                speech_mac::transcribe_cached_file_outcome_json(
                     &state.env.data_dir,
                     Path::new(cache_path.trim()),
                     &voice_cfg,
-                    true,
                 )
-                .map(|t| json!(t))
             }
             MacRpcMethod::RetryVoiceCacheAsync => {
                 let req_id = param_str(params, 0, "reqId").unwrap_or_default();

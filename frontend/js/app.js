@@ -573,8 +573,8 @@
   function refreshEditorFontMetrics() {
     hideCursorAura(true);
     triggerCursorAuraDebounced();
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
-    if (window.LineGutter && window.LineGutter.invalidate) {
+    if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks();
+    if (window.LineGutter?.invalidate) {
       window.LineGutter.invalidate(editorEl);
       if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
     }
@@ -617,7 +617,7 @@
     if (window.HtmlComments && text.indexOf('<!--') !== -1) {
       text = window.HtmlComments.removeComments(text);
     }
-    if (window.FileAnchor && typeof window.FileAnchor.stripHistoryLinks === 'function') {
+    if (typeof window.FileAnchor?.stripHistoryLinks === 'function') {
       text = window.FileAnchor.stripHistoryLinks(text);
     }
     return text;
@@ -626,13 +626,11 @@
   function reopenCliFilterAfterError(verdict, cmdStr) {
     cliBadgeVerdict = verdict;
     resetCliFilterUI();
+    const suspended = typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.isSuspended('cmd');
+    if (cliFilterInput) { cliFilterInput.disabled = false; cliFilterInput.value = cmdStr; }
+    if (suspended) return;
     if (cliFilterBar) cliFilterBar.classList.remove('hidden');
-    if (cliFilterInput) {
-      cliFilterInput.disabled = false;
-      cliFilterInput.value = cmdStr;
-      cliFilterInput.focus();
-      cliFilterInput.select();
-    }
+    if (cliFilterInput) { cliFilterInput.focus(); cliFilterInput.select(); }
     const activeEd = getActiveEditor();
     if (activeEd) positionCliBar(activeEd);
     if (typeof syncFloatingToastOffset === 'function') syncFloatingToastOffset();
@@ -694,7 +692,7 @@
       item.appendChild(iconClone);
     }
     const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
-    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+    const cleanLabel = (typeof window.ChromeLayout?.stripShortcut === 'function')
       ? window.ChromeLayout.stripShortcut(rawTitle)
       : rawTitle;
     const labelSpan = document.createElement('span');
@@ -710,6 +708,15 @@
   let bottomLayoutReady = false;
   function getBottomLayout() {
     return (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout) || null;
+  }
+  function syncTopOverlayLayout() {
+    const tl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.topLayout;
+    if (tl && typeof tl.recalculate === 'function') { tl.recalculate(); return; }
+    if (typeof ensureDeferredBootScripts === 'function' && typeof document !== 'undefined') {
+      const b = document.getElementById('voice-inline-banner');
+      const r = document.getElementById('voice-recovery-bar');
+      if ((b && !b.classList.contains('hidden')) || (r && !r.classList.contains('hidden'))) ensureDeferredBootScripts();
+    }
   }
 
   function applyAppearance(appearance) {
@@ -774,7 +781,7 @@
       if (typeof tabOverflow.refresh === 'function') tabOverflow.refresh();
     }
     if (!bootInitializing) {
-      if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+      if (typeof window.ChromeLayout?.syncDividers === 'function') {
         window.ChromeLayout.syncDividers('toolbar', document);
       }
       if (typeof scheduleHeaderOverflowRecompute === 'function') {
@@ -908,8 +915,7 @@
     const lang = (config.general && config.general.language) || 'en';
     if (
       typeof window !== 'undefined' &&
-      window.SykiI18n &&
-      typeof window.SykiI18n.hasLocale === 'function' &&
+      typeof window.SykiI18n?.hasLocale === 'function' &&
       typeof window.SykiI18n.ensureLocale === 'function' &&
       !window.SykiI18n.hasLocale(lang)
     ) {
@@ -977,7 +983,7 @@
       if (typeof refreshGhostLocalUi === 'function') refreshGhostLocalUi();
       if (typeof refreshDecisionLocalUi === 'function') refreshDecisionLocalUi();
       if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
-      if (window.SemanticSettings && typeof window.SemanticSettings.refresh === 'function') {
+      if (typeof window.SemanticSettings?.refresh === 'function') {
         window.SemanticSettings.refresh();
       }
     }
@@ -1037,7 +1043,7 @@
     : byId('editor');
   function resolveEditorHost(node) {
     if (!node) return null;
-    if (window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function') {
+    if (typeof window.VirtualEditor?.resolveEditorElement === 'function') {
       const resolved = window.VirtualEditor.resolveEditorElement(node);
       if (resolved) return resolved;
     }
@@ -1508,6 +1514,7 @@
     deferredBootPostInitDone = true;
     initChromeOverlay();
     initBottomLayout();
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     initImmersiveExit();
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
@@ -1689,9 +1696,9 @@
         translateDomSubtree(modalEl, !!opts.skipTitles);
         if (typeof updateShortcutLabels === 'function') updateShortcutLabels();
         if (typeof onHydrated === 'function') onHydrated(modalEl);
-        if (window.A11y && typeof window.A11y.refresh === 'function') {
+        if (typeof window.A11y?.refresh === 'function') {
           window.A11y.refresh(document);
-        } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
+        } else if (typeof window.MenuA11y?.refresh === 'function') {
           window.MenuA11y.refresh(document);
         }
       }
@@ -1896,7 +1903,7 @@
     mermaidAppliedTone = null;
     // The note text did not change, so the incremental preview would treat every section as clean and skip
     // the diagrams: drop its cache so the next render redraws them with the new style.
-    if (window.PreviewIncremental && typeof window.PreviewIncremental.resetPaneState === 'function') {
+    if (typeof window.PreviewIncremental?.resetPaneState === 'function') {
       window.PreviewIncremental.resetPaneState(previewPane);
       if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane) {
         window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
@@ -1927,7 +1934,7 @@
     if (!config.general) config.general = {};
     const nextBg = window.MermaidTone ? window.MermaidTone.normalizeBgStyle(surface) : 'auto';
     config.general.mermaidBgStyle = nextBg;
-    if (window.MermaidTone && typeof window.MermaidTone.surfaceToTone === 'function') {
+    if (typeof window.MermaidTone?.surfaceToTone === 'function') {
       config.general.mermaidTone = window.MermaidTone.surfaceToTone(nextBg, config.general.mermaidTone);
     } else if (nextBg === 'auto' && (config.general.mermaidTone === 'light' || config.general.mermaidTone === 'dark')) {
       config.general.mermaidTone = 'auto';
@@ -2140,7 +2147,7 @@
   }
 
   async function writeCanvasPngToClipboard(canvas) {
-    if (window.backend && typeof window.backend.copyPNGToClipboard === 'function') {
+    if (typeof window.backend?.copyPNGToClipboard === 'function') {
       const dataUrl = canvas.toDataURL('image/png');
       await window.backend.copyPNGToClipboard(dataUrl);
       return true;
@@ -2223,7 +2230,7 @@
   let memoryTrimTimer = null;
   let lastMemoryTrimScheduledAt = 0;
   function isVoiceRecordingNow() {
-    return !!(window.VoiceInput && typeof window.VoiceInput.isRecording === 'function' && window.VoiceInput.isRecording());
+    return !!(typeof window.VoiceInput?.isRecording === 'function' && window.VoiceInput.isRecording());
   }
   function scheduleMemoryTrim(delayMs = 60000) {
     const now = Date.now();
@@ -2298,7 +2305,7 @@
   // Per-tab undo/redo history manager (js/tab_undo_history.js).
   // Preserves independent undo/redo stacks across tab switches and split-pane views
   // without relying on Chromium's shared-textarea undo buffer.
-  const tabUndoHistory = (typeof window !== 'undefined' && window.TabUndoHistory && typeof window.TabUndoHistory.createManager === 'function')
+  const tabUndoHistory = (typeof window !== 'undefined' && typeof window.TabUndoHistory?.createManager === 'function')
     ? window.TabUndoHistory.createManager()
     : null;
   let suppressAutoHistoryDepth = 0;
@@ -2467,7 +2474,7 @@
         }
       }
     }
-    const span = (window.TabUndoHistory && typeof window.TabUndoHistory.changedSpan === 'function')
+    const span = (typeof window.TabUndoHistory?.changedSpan === 'function')
       ? window.TabUndoHistory.changedSpan(beforeText, afterText, selBefore)
       : { from: 0, oldEnd: beforeText.length, newEnd: afterText.length };
     tabUndoHistory.applyTransientEdit(tabId, span.from, span.oldEnd - span.from, afterText.slice(span.from, span.newEnd));
@@ -2699,7 +2706,7 @@
       editor.selectionStart = editor.selectionEnd = s;
     }
     editor.scrollTop = snap.scrollTop;
-    const snapHost = (snap.activeEl && typeof window !== 'undefined' && window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function')
+    const snapHost = (snap.activeEl && typeof window !== 'undefined' && typeof window.VirtualEditor?.resolveEditorElement === 'function')
       ? window.VirtualEditor.resolveEditorElement(snap.activeEl)
       : null;
     const snapInEditor = !!(snap.activeEl && (snap.activeEl === editor || snapHost === editor || (typeof editor.contains === 'function' && editor.contains(snap.activeEl))));
@@ -3506,7 +3513,7 @@
       }
     }
 
-    if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
+    if (typeof window.EditLedger?.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
     if (window.Activity) window.Activity.flushEdit(); // the stretch of writing in the note that is leaving
     flushActiveImageDrawings(previewPane);
@@ -3578,7 +3585,7 @@
       hideCursorAura(true);
       triggerCursorAuraDebounced();
 
-      if (window.backend && window.backend.watchActiveFile) {
+      if (window.backend?.watchActiveFile) {
         if (tab.path) {
           window.backend.watchActiveFile(tab.path);
         } else {
@@ -3609,7 +3616,7 @@
       }
     }
 
-    if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
+    if (typeof window.EditLedger?.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
     if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
     flushActiveImageDrawings(secondaryPreviewPane);
     secondaryTabId = tabId;
@@ -3802,7 +3809,7 @@
           saveSessionDebounced();
           return true;
         }
-        if (window.backend && typeof window.backend.readFileByPath === 'function') {
+        if (typeof window.backend?.readFileByPath === 'function') {
           if (await restoreFileTabFromDisk(entry)) return true;
           showedMissing = true;
           continue;
@@ -3856,7 +3863,7 @@
   function recordClosedTabHistoryAndRecent(tab, discarded) {
     if (!tab) return;
     const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || discarded));
-    if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
+    if (!skipClosedHistory && typeof window.TabStrip?.pushClosedTab === 'function') {
       if (tab.path) {
         closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
           path: tab.path,
@@ -4136,15 +4143,7 @@
     return paneForSelect() === 'secondary' ? secondaryTabId : activeTabId;
   }
 
-  // Tab strip overflow (tab_overflow.js): "+" and the All tabs button stay in reach, cut-off ends fade, each strip's selected tab is scrolled
-  // into view. The tabs stand in columns on the window's edges (the left page's strip and, with two note pages, the right page's: one
-  // shared list), and the list of all tabs opens beside the left strip.
-  // renderTabs tells it what changed (a strip does not depend on which page has the focus: each marks its own page's note); with tabs that
-  // fit it draws nothing. Built on first use
-  // (null when the page has no tab_overflow.js or no #tabs-scroll).
-  // Where the list of all tabs hangs: beside the left strip as it is when it is open. The strip widens over the text under the pointer, and
-  // the list opened from the palette or a key (the pointer far away) must not be placed at the width of the collapsed strip, nor sit in
-  // the middle of the text once the pointer leaves the strip it was opened from.
+  // Tab strip overflow (tab_overflow.js): built on first use; anchors All tabs beside the expanded left strip.
   function stripListAnchor() {
     const root = byId('tab-index-left');
     return {
@@ -4740,7 +4739,7 @@
       gutter.rowsRevision !== rowsRevision
     ) {
       let s = '';
-      if (rows && window.LineGutter && typeof window.LineGutter.gutterBlockText === 'function') {
+      if (rows && typeof window.LineGutter?.gutterBlockText === 'function') {
         s = window.LineGutter.gutterBlockText(firstLine, lastLine + 1, rows);
       } else {
         for (let n = firstLine + 1; n <= lastLine + 1; n++) s += n + '\n';
@@ -4970,8 +4969,8 @@
     // Every place that sets the note's text itself (tab switch, replace, LLM merge...) passes through
     // here, so this is where the link underlines are told the text may have changed (a no-op unless
     // the note has links; the work happens once typing pauses).
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
-    if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
+    if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
+    if (window.LineGutter?.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
     if (editorEl && editorEl.__sykiVirtualEditor) {
       const ve = editorEl.__sykiVirtualEditor;
       cachedLineCount = ve.buffer.getLineCount();
@@ -5060,26 +5059,29 @@
     const ve = editor.__sykiVirtualEditor;
     if (ve && st && !st.overlay && st.lastEmptySyntaxVersion === ve._syntaxVersion) return;
     if (!ve && st && !st.overlay && st.lastEmptyText === editor.value) return;
-    const text = editor.value;
-    const blocks = RB.findResultBlocks(text);
-    if (blocks.length === 0) {
-      if (st && st.overlay) {
-        if (st.overlay.parentNode === el) el.removeChild(st.overlay);
-        st.overlay = null;
-        st.sig = '';
-      }
-      if (!st) {
-        st = { overlay: null, sig: '', lastEmptyText: ve ? null : text, lastEmptySyntaxVersion: ve ? ve._syntaxVersion : -1 };
-        resultAccents.set(el, st);
-      } else {
+    const cb = ve && st && st.cb;
+    let blocks;
+    if (cb && cb.ve === ve && cb.sv === ve._syntaxVersion && cb.lv === ve._lineStructureVersion) {
+      blocks = cb.b;
+    } else {
+      const text = editor.value;
+      blocks = RB.findResultBlocks(text);
+      if (blocks.length === 0) {
+        if (st && st.overlay) {
+          if (st.overlay.parentNode === el) el.removeChild(st.overlay);
+          st.overlay = null;
+          st.sig = '';
+        }
+        if (!st) resultAccents.set(el, (st = { overlay: null, sig: '' }));
         st.lastEmptyText = ve ? null : text;
         st.lastEmptySyntaxVersion = ve ? ve._syntaxVersion : -1;
+        st.cb = null;
+        return;
       }
-      return;
-    }
-    if (st) {
+      if (!st) resultAccents.set(el, (st = { overlay: null, sig: '' }));
       st.lastEmptyText = null;
       st.lastEmptySyntaxVersion = -1;
+      st.cb = ve ? { ve, sv: ve._syntaxVersion, lv: ve._lineStructureVersion, b: blocks } : null;
     }
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
     // refreshes the numbers).
@@ -5087,7 +5089,10 @@
     let cachedPitch = st ? st.pitch : NaN;
     let cachedFontSize = st ? st.fontSize : 0;
     let cachedPadTop = st ? st.padTop : 0;
-    const fontKey = `${(el.style && el.style.fontSize) || ''}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
+    const fs = (el.style && el.style.fontSize) || '';
+    const fontKey = ve
+      ? `${fs}|${ve._lineHeight || 0}`
+      : `${fs}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
     if (!st || st.fontKey !== fontKey || !(cachedPitch > 0)) {
       const cs = window.getComputedStyle(el);
       cachedFontSize = parseFloat(cs.fontSize) || 14;
@@ -5345,17 +5350,7 @@
     }
   }
 
-  // ---- The four displays (v2, js/view_layout.js): one page, two editors, the editor with the preview beside it, the preview alone. ----
-  // The state is the three variables above; this puts its name on <body data-view="page|pair|side|preview"> and the stylesheet reads that one
-  // attribute (css/style.css). It is called by the four functions that change the state, after they have changed it. Cheap to repeat: it writes
-  // only when the display changed.
-  //
-  // A sheet of paper (side, preview) lies on a desk, and the wheel should work over the desk too. That takes a wheel listener, and a wheel
-  // listener has a price that nothing else in the page pays while it scrolls: with one on the page, every wheel event is also handed to the main
-  // thread, which has to find its target in the tree first (about 6 ms in the preview of an 80,000-line note: 755 ms over a 4 s scroll, measured).
-  // So the wheel listener is on only while the pointer is over the desk (a pointerover that lands on the desk puts it on, one that lands on
-  // anything else takes it off, and so does the pointer leaving the window); over the sheet and the editor the wheel is nobody's but the browser's,
-  // and the pointer listener itself exists only in the two displays that have a desk. On the other displays nothing listens to anything.
+  // Four view modes (js/view_layout.js): syncs <body data-view="page|pair|side|preview"> and attaches desk wheel listener only while hovered.
   let currentView = 'page';
   let deskWatch = false; // the pointer is watched (a display with a desk is on screen)
   let deskWheelOn = false; // the wheel listener is on (the pointer is over the desk)
@@ -5427,7 +5422,7 @@
   }
 
   function flushPreviewMountIfPending(pane) {
-    if (pane && typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.flushPendingMount === 'function') {
+    if (pane && typeof window !== 'undefined' && typeof window.PreviewIncremental?.flushPendingMount === 'function') {
       return window.PreviewIncremental.flushPendingMount(pane);
     }
     return null;
@@ -5454,8 +5449,7 @@
         !previewPane.classList.contains('html-mode') &&
         !previewPane.classList.contains('table-mode') &&
         previewPane.childNodes.length > 0 &&
-        window.PreviewIncremental &&
-        typeof window.PreviewIncremental.isPaneReusable === 'function' &&
+        typeof window.PreviewIncremental?.isPaneReusable === 'function' &&
         window.PreviewIncremental.isPaneReusable(previewPane)
       );
 
@@ -5493,7 +5487,7 @@
       }
     } else {
       flushActiveImageDrawings(previewPane);
-      const hasPending = !!(window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewPane));
+      const hasPending = !!(typeof window.PreviewIncremental?.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewPane));
       const isSpecialMode = previewPane.classList.contains('html-mode') || previewPane.classList.contains('table-mode');
       if (hasPending || isSpecialMode) {
         clearHiddenPreviewPane(previewPane);
@@ -5670,7 +5664,7 @@
     if (gutterResizeObserver && editorSecondary) {
       gutterResizeObserver.observe(editorSecondary);
     }
-    if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
+    if (typeof window.A11y?.syncEditorExitHint === 'function') {
       window.A11y.syncEditorExitHint(document);
     }
     if (window.SykiFeatureRegistry) window.SykiFeatureRegistry.emitPaneMount({ paneId: 'secondary', paneEl: secondaryPane, editorEl: editorSecondary, previewEl: secondaryPreviewPane, agentEl: secondaryAgentPane });
@@ -5933,7 +5927,7 @@
     if (overlay.parentElement) {
       overlay.parentElement.removeChild(overlay);
     }
-    if (window.A11y && typeof window.A11y.unregisterDialog === 'function') {
+    if (typeof window.A11y?.unregisterDialog === 'function') {
       window.A11y.unregisterDialog(overlay, { doc: document, restoreFocus: shouldRestoreFocus });
     } else if (shouldRestoreFocus) {
       const canFocus = (el) => {
@@ -5989,7 +5983,7 @@
     const prev = secondaryAgentPane.querySelector('.agent-mermaid-overlay');
     if (prev) {
       if (prev.parentElement) prev.parentElement.removeChild(prev);
-      if (window.A11y && typeof window.A11y.unregisterDialog === 'function') {
+      if (typeof window.A11y?.unregisterDialog === 'function') {
         window.A11y.unregisterDialog(prev, { doc: document, restoreFocus: false });
       }
     }
@@ -6044,13 +6038,13 @@
 
     const body = document.createElement('div');
     body.className = 'agent-mermaid-body markdown-body' + (blocks.length > 1 ? ' multi' : '');
-    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') {
+    if (typeof window !== 'undefined' && typeof window.A11y?.makeScrollableRegion === 'function') {
       window.A11y.makeScrollableRegion(body, t('agentMermaidBodyLabel', 'Mermaid diagram preview'));
     }
     overlay.appendChild(body);
     secondaryAgentPane.appendChild(overlay);
 
-    if (window.A11y && typeof window.A11y.registerDialog === 'function') {
+    if (typeof window.A11y?.registerDialog === 'function') {
       window.A11y.registerDialog(overlay, {
         doc: document,
         opener: agentMermaidOverlayOpener,
@@ -6068,10 +6062,10 @@
       targetEl.appendChild(pre);
       const id = 'agent-mmd-' + Date.now() + '-' + suffix;
       try {
-        if (window.mermaid && typeof window.mermaid.render === 'function') {
+        if (typeof window.mermaid?.render === 'function') {
           const tone = applyMermaidTone();
           let drawn = /^\s*(?:%%[^\n]*\n\s*)*mindmap\b/i.test(code) ? sanitizeMermaidSubgraphs(code) : code;
-          if (window.MermaidTone && typeof window.MermaidTone.applyFlowDirection === 'function') {
+          if (typeof window.MermaidTone?.applyFlowDirection === 'function') {
             drawn = window.MermaidTone.applyFlowDirection(drawn, config.general && config.general.mermaidFlowDirection);
           }
           let svg;
@@ -6091,7 +6085,7 @@
           }
           pre.dataset.mermaidSrc = drawn;
           pre.innerHTML = svg;
-          if (window.MermaidTone && typeof window.MermaidTone.decorate === 'function') {
+          if (typeof window.MermaidTone?.decorate === 'function') {
             window.MermaidTone.decorate(pre, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(pre, code));
           }
           restoreMermaidFocusIfPending(secondaryAgentPane, Number(suffix), pre, agentFocusRestoreSeq);
@@ -6136,7 +6130,7 @@
         head.appendChild(oneInsert);
         const svgWrap = document.createElement('div');
         svgWrap.className = 'agent-mermaid-card-svg';
-        if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') {
+        if (typeof window !== 'undefined' && typeof window.A11y?.makeScrollableRegion === 'function') {
           window.A11y.makeScrollableRegion(svgWrap, t('agentMermaidCardRegionLabel', { index: i + 1 }));
         }
         card.appendChild(head);
@@ -6243,8 +6237,8 @@
 
   function updateSecondaryLineNumbers() {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
-    if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
+    if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
+    if (window.LineGutter?.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
     if (editorSecondary.__sykiVirtualEditor) {
       const ve = editorSecondary.__sykiVirtualEditor;
       cachedSecondaryLineCount = ve.buffer.getLineCount();
@@ -6293,15 +6287,7 @@
     }, livePreviewDelay(livePreviewCostMs));
   }
 
-  // --- Links in an HTML note's preview -------------------------------------------------------------------
-  // The preview frame runs the note's own scripts next to a small helper that reports a click on a link
-  // (renderHtmlPreviewTo). The note can send the same message without any click, so a message is only
-  // believed when it comes from one of our preview frames, names an http(s) address, and follows a real
-  // click inside the frame. Such a click gives this window transient user activation (navigator.userActivation),
-  // which a script cannot create. Our own keys and clicks give it too (opening the preview with Ctrl+P is one),
-  // and then a click in the frame cannot be told from a script that starts running right away: a message
-  // that arrives within HTML_LINK_ACTIVATION_MS of our own input is refused and the user is asked to click again.
-  // Nothing here runs until an HTML note is previewed.
+  // HTML preview link clicks: allow only http(s) messages from our preview frames with transient user activation outside HTML_LINK_ACTIVATION_MS.
   const HTML_LINK_ACTIVATION_MS = 6000; // browsers keep an activation for 5 s (Chromium, Firefox); a little more
   let lastOwnInputAt = -Infinity;       // performance.now() of the last key / pointer event this window received itself
   let ownInputTracked = false;
@@ -6342,7 +6328,7 @@
       if (verdict.reason === 'ambiguous') showMessage(t('htmlLinkRetry'), 4000);
       return;
     }
-    if (window.backend && window.backend.openExternal) {
+    if (window.backend?.openExternal) {
       window.backend.openExternal(verdict.url);
     } else {
       window.open(verdict.url, '_blank', 'noopener,noreferrer');
@@ -6514,7 +6500,7 @@
       ? 'html-preview-frame-secondary'
       : 'html-preview-frame-primary';
     const noteTitle = (tabObj && typeof tabObj.title === 'string') ? tabObj.title.trim() : '';
-    const frameTitle = (window.A11y && typeof window.A11y.buildHtmlPreviewTitle === 'function')
+    const frameTitle = (typeof window.A11y?.buildHtmlPreviewTitle === 'function')
       ? window.A11y.buildHtmlPreviewTitle(noteTitle, document)
       : (noteTitle ? t('htmlPreviewFrameTitleWithNote', { title: noteTitle }) : t('htmlPreviewFrameTitle'));
 
@@ -6603,7 +6589,7 @@
   }
 
   function flushActiveImageDrawings(root) {
-    if (window.ImageDraw && typeof window.ImageDraw.flushActiveDrawings === 'function') {
+    if (typeof window.ImageDraw?.flushActiveDrawings === 'function') {
       return window.ImageDraw.flushActiveDrawings(root);
     }
     return null;
@@ -6632,7 +6618,7 @@
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
       if (targetPane === previewPane) previewPaneTabId = null;
       targetPane.innerHTML = '<pre>' + escapeHtml(text) + '</pre>';
-      if (window.A11y && typeof window.A11y.enhancePreviewRoot === 'function') {
+      if (typeof window.A11y?.enhancePreviewRoot === 'function') {
         window.A11y.enhancePreviewRoot(targetPane, document);
       }
       return;
@@ -6661,7 +6647,7 @@
       if ((targetPane._mermaidRenderGen || 0) !== batchState.paneMermaidGen) {
         return;
       }
-      if (shouldDeduplicateHeadings && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+      if (shouldDeduplicateHeadings && typeof window.PreviewMarkdown?.deduplicateHeadingIds === 'function') {
         window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
       }
       if (!dirtyRoots || dirtyRoots.length === 0) {
@@ -6679,7 +6665,7 @@
         const root = dirtyRoots[r];
         if (!root) continue;
 
-        if (window.A11y && typeof window.A11y.enhancePreviewRoot === 'function') {
+        if (typeof window.A11y?.enhancePreviewRoot === 'function') {
           window.A11y.enhancePreviewRoot(root, document);
         }
 
@@ -6718,10 +6704,10 @@
           const drawHelpers = {
             t: t,
             noteDir: noteDir,
-            loadImageDrawing: (p, dir) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
+            loadImageDrawing: (p, dir) => (typeof window.backend?.loadImageDrawing === 'function')
               ? window.backend.loadImageDrawing(p, dir || noteDir || '')
               : Promise.resolve(null),
-            saveImageDrawing: (p, j, dir) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
+            saveImageDrawing: (p, j, dir) => (typeof window.backend?.saveImageDrawing === 'function')
               ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
               : Promise.resolve(false),
             copyCanvasToClipboard: writeCanvasPngToClipboard,
@@ -6771,7 +6757,7 @@
             const id = 'mermaid-svg-' + cardIndex + '-' + Date.now();
             try {
               let drawn = /^\s*(?:%%[^\n]*\n\s*)*mindmap\b/i.test(diagramCode) ? sanitizeMermaidSubgraphs(diagramCode) : diagramCode;
-              if (window.MermaidTone && typeof window.MermaidTone.applyFlowDirection === 'function') {
+              if (typeof window.MermaidTone?.applyFlowDirection === 'function') {
                 drawn = window.MermaidTone.applyFlowDirection(drawn, config.general && config.general.mermaidFlowDirection);
               }
               let svg;
@@ -6831,7 +6817,7 @@
     let isRebuild = false;
     let shouldDeduplicateHeadings = false;
     let hasPendingChunks = false;
-    if (window.PreviewIncremental && typeof window.PreviewIncremental.renderPane === 'function') {
+    if (typeof window.PreviewIncremental?.renderPane === 'function') {
       const result = window.PreviewIncremental.renderPane(targetPane, rawText, {
         mdInstance: mdInstance,
         baseDir: baseDir,
@@ -6927,7 +6913,7 @@
   }
 
   function sanitizeMermaidSubgraphs(src) {
-    if (window.MermaidTone && typeof window.MermaidTone.sanitizeSource === 'function') {
+    if (typeof window.MermaidTone?.sanitizeSource === 'function') {
       return window.MermaidTone.sanitizeSource(src);
     }
     return String(src || '');
@@ -6982,7 +6968,7 @@
   }
 
   function isUnsafePreviewLocalPath(p) {
-    if (window.FileAnchor && typeof window.FileAnchor.isUnsafeLocalPath === 'function') {
+    if (typeof window.FileAnchor?.isUnsafeLocalPath === 'function') {
       return window.FileAnchor.isUnsafeLocalPath(p);
     }
     if (typeof p !== 'string') return true;
@@ -6997,7 +6983,7 @@
   }
 
   function isBlockedPreviewExecutablePath(p) {
-    if (window.FileAnchor && typeof window.FileAnchor.isBlockedExecutablePath === 'function') {
+    if (typeof window.FileAnchor?.isBlockedExecutablePath === 'function') {
       return window.FileAnchor.isBlockedExecutablePath(p);
     }
     return true;
@@ -7016,14 +7002,14 @@
   }
 
   async function parsePreviewLocalLink(rawHref) {
-    if (!(window.FileAnchor && typeof window.FileAnchor.parseLocalLinkTarget === 'function') && typeof ensureFeature === 'function') {
+    if (!(typeof window.FileAnchor?.parseLocalLinkTarget === 'function') && typeof ensureFeature === 'function') {
       try {
         await ensureFeature('editorTools');
       } catch (err) {
         /* fall through to fail-closed check */
       }
     }
-    if (window.FileAnchor && typeof window.FileAnchor.parseLocalLinkTarget === 'function') {
+    if (typeof window.FileAnchor?.parseLocalLinkTarget === 'function') {
       return window.FileAnchor.parseLocalLinkTarget(rawHref);
     }
     const trimmed = String(rawHref || '').trim();
@@ -7128,7 +7114,7 @@
           return;
         }
         if (/^(?:(?:https?|vscode):\/\/|mailto:)/i.test(trimmedHref)) {
-          if (window.backend && window.backend.openExternal) {
+          if (window.backend?.openExternal) {
             window.backend.openExternal(trimmedHref);
           } else {
             window.open(trimmedHref, '_blank', 'noopener,noreferrer');
@@ -7175,7 +7161,7 @@
             showPreviewLinkError('executable or script file cannot be opened directly');
             return;
           }
-          if (window.backend && typeof window.backend.openPath === 'function') {
+          if (typeof window.backend?.openPath === 'function') {
             try {
               await window.backend.openPath(cleanPath, noteDir);
             } catch (err) {
@@ -7296,21 +7282,11 @@
   bindPreviewLinkInterceptor(previewPane);
   bindPreviewLinkInterceptor(secondaryPreviewPane);
 
-  // The printer button of the preview. On Windows it opens the print panel (print_panel.js: the pages as they will be printed beside
-  // their settings, then "Save as PDF" or "Print..."; WebView2 makes the PDF). On a Mac it opens the system's own print dialog
-  // (NSPrintOperation, backend.printSystem; "PDF > Save as PDF" is in that dialog), because WKWebView has no window.print() and no
-  // PDF engine of ours. print_preview.js and print_panel.js are loaded on the first press and prepare the diagrams and the images;
-  // css/print.css is the paper look (it applies only while printing). Without the backend that makes the PDF (a page that is not the
-  // app) the press opens the system's print dialog alone.
-  // Two buttons: the one at the top right of the full preview, and the one in the header of the pane that shows the preview beside the
-  // editor (the side preview, which can be another note than the one in the editor). While something is printed from the side pane,
-  // <body data-print-pane="secondary"> tells css/print.css to print that pane and not the full preview.
-  // Expand truncated Markdown or CSV/TSV previews in place for printing/PDF export,
-  // returning an idempotent cleanup callback that restores the capped view and scroll position.
+  // The printer button of the preview. Opens Windows print panel or macOS print dialog; expands truncated previews with cleanup.
   function expandPreviewForPrint(pane, tab) {
     if (!pane || pane.classList.contains('html-mode')) return () => {};
     if (pane.classList.contains('table-mode')) {
-      if (window.TablePreview && typeof window.TablePreview.expandAllRowsForPrint === 'function') {
+      if (typeof window.TablePreview?.expandAllRowsForPrint === 'function') {
         return window.TablePreview.expandAllRowsForPrint(pane);
       }
       return () => {};
@@ -7625,7 +7601,7 @@
           const maxPreviewScroll = targetPane.scrollHeight - targetPane.clientHeight;
           if (maxPreviewScroll > 0) {
             const anchors = getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll);
-            if (anchors && window.PreviewIncremental && typeof window.PreviewIncremental.interpolateScroll === 'function') {
+            if (anchors && typeof window.PreviewIncremental?.interpolateScroll === 'function') {
               targetPane.scrollTop = window.PreviewIncremental.interpolateScroll(anchors, editorEl.scrollTop, 'editorY', 'previewY');
             } else {
               targetPane.scrollTop = ratio * maxPreviewScroll;
@@ -7664,7 +7640,7 @@
           const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
           if (maxEditorScroll > 0) {
             const anchors = getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll);
-            if (anchors && window.PreviewIncremental && typeof window.PreviewIncremental.interpolateScroll === 'function') {
+            if (anchors && typeof window.PreviewIncremental?.interpolateScroll === 'function') {
               editorEl.scrollTop = window.PreviewIncremental.interpolateScroll(anchors, secondaryPreviewPane.scrollTop, 'previewY', 'editorY');
             } else {
               const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
@@ -7703,7 +7679,7 @@
   });
 
   function escapeHtml(str) {
-    if (window.SykiPlatform && typeof window.SykiPlatform.escapeHtml === 'function') {
+    if (typeof window.SykiPlatform?.escapeHtml === 'function') {
       return window.SykiPlatform.escapeHtml(str);
     }
     return str == null ? '' : String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -7818,17 +7794,7 @@
       return;
     }
     ghostHasDom = true;
-    // #ghost-overlay only ever draws prefix (invisible) + suggestion (colored): it never
-    // redraws whatever real text already follows the caret. #editor sits ON TOP of it
-    // (z-index 2 vs 1) and is fully opaque, so real text sitting on the SAME LINE as the
-    // caret paints straight over the suggestion and hides it completely — a plain
-    // <textarea> can't dim part of its own content to make room. Only guard against that:
-    // text on LATER lines (the common case — writing mid-document with more paragraphs
-    // below) never overlaps a suggestion drawn right after the caret on its own line, so
-    // checking the whole rest of the document here (as an earlier version of this guard
-    // did) was overbroad and hid suggestions almost everywhere. Sliced from the actual
-    // caret, not from prefix.length: a caller's prefix is normally the text up to the
-    // caret, but what matters here is where the caret really is right now.
+    // Guard only against opaque text on the same line after the actual caret overlapping #ghost-overlay.
     const caretNow = editorEl.selectionStart;
     const valueNow = editorEl.value;
     const nextNewline = valueNow.indexOf('\n', caretNow);
@@ -7884,7 +7850,7 @@
       const why = imeRetypeReasonText(reason);
       showMessage(t('imeRetypeFellBack') + (why ? ' (' + why + ')' : ''), 5000);
     }
-    if (window.backend && window.backend.setIMEMode) {
+    if (window.backend?.setIMEMode) {
       try { window.backend.setIMEMode(true); } catch (_) {}
     }
     onEditorInput();
@@ -7998,13 +7964,25 @@
     const pos = ed.selectionStart;
     if (pos <= 0 || ed.selectionEnd !== pos) return;
 
-    const val = ed.value;
+    const ve = ed.__sykiVirtualEditor;
+    const buf = ve && ve.buffer ? ve.buffer : null;
+    const val = buf ? null : ed.value;
+    const source = buf || val;
     const guardian = getImeGuardian();
 
+    let lineStart;
+    let linePrefix;
+    if (buf) {
+      const lc = buf.offsetToLineCol(pos);
+      lineStart = buf.getLineStart(lc.line);
+      linePrefix = buf.getLine(lc.line).slice(0, lc.col);
+    } else {
+      lineStart = val.lastIndexOf('\n', pos - 1) + 1;
+      linePrefix = val.substring(lineStart, pos);
+    }
+
     // 1. Inside Code: surgically normalize only the newly committed snippet or the character at cursor
-    if (guardian && guardian.isInsideCode && guardian.isInsideCode(val, pos)) {
-      const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
-      const linePrefix = val.substring(lineStart, pos);
+    if (guardian && guardian.isInsideCode && guardian.isInsideCode(source, pos)) {
       if (/^[ \t]*('{3}|"{3}|@{3}|｀{3})[ \t]*$/.test(linePrefix)) {
         const indent = linePrefix.match(/^[ \t]*/)[0];
         replaceRangeWithUndo(ed, lineStart, pos, indent + '```');
@@ -8013,7 +7991,7 @@
         return true;
       }
       if (typeof normalizeZenkakuCode === 'function') {
-        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(val, pos));
+        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(source, pos));
         const lexicalOpts = { allowBacktickQuote: inCodeBlock };
         const lexicalPrefixFor = (beforeStr) => {
           if (inCodeBlock) return beforeStr;
@@ -8022,30 +8000,21 @@
         };
         const committed = committedData || '';
         const len = committed.length;
-        if (len > 0 && pos >= len && val.substring(pos - len, pos) === committed) {
-          const beforeCommit = lexicalPrefixFor(val.substring(lineStart, pos - len));
+        const committedMatch = len > 0 && pos >= len && (buf ? buf.slice(pos - len, pos) : val.substring(pos - len, pos)) === committed;
+        if (committedMatch || pos >= 1) {
+          const target = committedMatch ? committed : (buf ? buf.charAt(pos - 1) : val.charAt(pos - 1));
+          const startPos = committedMatch ? pos - len : pos - 1;
+          const beforeStr = committedMatch
+            ? (startPos >= lineStart ? linePrefix.slice(0, startPos - lineStart) : (buf ? '' : val.substring(lineStart, startPos)))
+            : (linePrefix.length > 0 ? linePrefix.slice(0, linePrefix.length - 1) : '');
           if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
-              shouldSkipCodeZenkakuNormalization(beforeCommit, committed, lexicalOpts)) {
+              shouldSkipCodeZenkakuNormalization(lexicalPrefixFor(beforeStr), target, lexicalOpts)) {
             return false;
           }
-          const norm = normalizeZenkakuCode(committed);
-          if (norm !== committed) {
-            replaceRangeWithUndo(ed, pos - len, pos, norm);
-            ed.setSelectionRange(pos - len + norm.length, pos - len + norm.length);
-            onEditorInput(ed);
-            return true;
-          }
-        } else if (pos >= 1) {
-          const char = val.charAt(pos - 1);
-          const beforeChar = lexicalPrefixFor(val.substring(lineStart, pos - 1));
-          if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
-              shouldSkipCodeZenkakuNormalization(beforeChar, char, lexicalOpts)) {
-            return false;
-          }
-          const norm = normalizeZenkakuCode(char);
-          if (norm !== char) {
-            replaceRangeWithUndo(ed, pos - 1, pos, norm);
-            ed.setSelectionRange(pos, pos);
+          const norm = normalizeZenkakuCode(target);
+          if (norm !== target) {
+            replaceRangeWithUndo(ed, startPos, pos, norm);
+            ed.setSelectionRange(startPos + norm.length, startPos + norm.length);
             onEditorInput(ed);
             return true;
           }
@@ -8056,7 +8025,8 @@
 
     // 2. Outside Code:
     // 2a. Inline backtick: ｀ right before caret becomes `
-    if (pos >= 1 && val.charAt(pos - 1) === '｀') {
+    const prevChar = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
+    if (pos >= 1 && prevChar === '｀') {
       replaceRangeWithUndo(ed, pos - 1, pos, '`');
       ed.setSelectionRange(pos, pos);
       onEditorInput(ed);
@@ -8064,8 +8034,6 @@
     }
 
     // 2b. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
-    const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
-    const linePrefix = val.substring(lineStart, pos);
     if (typeof normalizeZenkakuMarkdownPrefix === 'function') {
       const normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
       if (normPrefix !== linePrefix) {
@@ -8111,7 +8079,7 @@
       clearGhostText();
       editorEl.setSelectionRange(startPos, endPos);
       insertTextWithUndo(english);
-      if (window.backend && window.backend.setIMEMode) {
+      if (window.backend?.setIMEMode) {
         try { window.backend.setIMEMode(false); } catch (_) {}
       }
       onEditorInput();
@@ -8131,7 +8099,7 @@
     insertTextWithUndo(hiragana);
 
     // Synchronize OS IME to Japanese (Windows IMM32 / VK_IME_ON)
-    if (window.backend && window.backend.setIMEMode) {
+    if (window.backend?.setIMEMode) {
       try {
         window.backend.setIMEMode(true);
       } catch (_) {}
@@ -8378,7 +8346,7 @@
 
         if (config.autocomplete.enabled) setPredictStatus('busy');
 
-        if (window.backend && window.backend.autocompleteAsync) {
+        if (window.backend?.autocompleteAsync) {
           window.backend.autocompleteAsync(reqId, prefix, suffix, JSON.stringify(config.autocomplete));
         }
         return;
@@ -8391,9 +8359,9 @@
       try {
         if (!window.PiiMasker && typeof loadScript === 'function') {
           await loadScript('js/pii_masker.js?v=1.0.0');
+          if (!window.PiiMasker) return;
           if (reqId !== currentAutocompleteReqId || isComposing || isPreviewMode || !config.autocomplete.enabled) return;
         }
-        if (!window.PiiMasker) return;
 
         if (window.PiiMasker) {
           const { settings, enabledCategories } = getActivePiiMaskConfig();
@@ -8466,7 +8434,7 @@
 
       if (config.autocomplete.enabled) setPredictStatus('busy');
 
-      if (window.backend && window.backend.autocompleteAsync) {
+      if (window.backend?.autocompleteAsync) {
         window.backend.autocompleteAsync(reqId, sendPrefix, sendSuffix, JSON.stringify(config.autocomplete));
       }
     }, delay);
@@ -8508,7 +8476,7 @@
 
     let restoredSuggestion = suggestion;
     if (Array.isArray(asked.piiMappings) && asked.piiMappings.length > 0 &&
-        window.PiiMasker && typeof window.PiiMasker.unmaskText === 'function') {
+        typeof window.PiiMasker?.unmaskText === 'function') {
       restoredSuggestion = window.PiiMasker.unmaskText(suggestion, asked.piiMappings);
     }
 
@@ -8532,7 +8500,7 @@
   }
 
   function isCloudEndpoint(cfg) {
-    const c = cfg || (typeof config !== 'undefined' && config && config.text) || {};
+    const c = cfg || (config && config.text) || {};
     const provider = String(c.provider || '').trim().toLowerCase();
     if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
       return false;
@@ -8553,11 +8521,7 @@
   }
 
   function getActivePiiMaskConfig() {
-    if (typeof window === 'undefined' || !window.PiiMasker ||
-        typeof window.PiiMasker.loadMaskSettings !== 'function' ||
-        typeof window.PiiMasker.resolveEnabledCategories !== 'function') {
-      return { settings: null, enabledCategories: null };
-    }
+    if (!window.PiiMasker) return { settings: null, enabledCategories: null };
     const settings = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
     const enabledCategories = window.PiiMasker.resolveEnabledCategories(settings);
     return { settings, enabledCategories };
@@ -8567,40 +8531,46 @@
   let currentInlinePromptContext = null, barVoice = null, lastInlineBarVoiceAt = 0, askBarFade = null,
     btnAiChoiceLite = null, btnAiChoiceLiteCancel = null, inlinePromptLiteStatus = null,
     aiChoiceDismissedForSession = false, isAiCliMode = false, cliBadgeVerdict = null, cliBarFade = null;
-  function _llmMod() { return deferredHost && deferredHost.m.llm; }
+  function _llmMod() { return deferredHost?.m.llm; }
   function _callLlmAsync(fn, args) {
     const m = _llmMod();
-    if (m) return Promise.resolve(m[fn](...args));
-    return ensureDeferredBootScripts().then(() => { const mm = _llmMod(); return mm && mm[fn](...args); });
+    if (m && typeof m[fn] === 'function') return Promise.resolve().then(() => m[fn](...args));
+    return ensureDeferredBootScripts().then(() => {
+      const mm = _llmMod();
+      if (!mm || typeof mm[fn] !== 'function') throw new Error(`Deferred LLM module unavailable: ${fn}`);
+      return mm[fn](...args);
+    });
   }
-  function finishLlmTask(...a) { const m = _llmMod(); if (m) return m.finishLlmTask(...a); }
+  function finishLlmTask(...a) { return _llmMod()?.finishLlmTask(...a); }
   async function extractLayer2PiiSpansAsync(...a) {
-    const res = await _callLlmAsync('extractLayer2PiiSpansAsync', a);
-    if (res !== undefined) return res;
-    if (typeof window !== 'undefined' && window.PiiMasker &&
-        typeof window.PiiMasker.needsLayer2Model === 'function' &&
-        window.PiiMasker.needsLayer2Model(a[1])) {
-      return { spans: [], error: 'Layer 2 PII extractor unavailable', ran: false };
+    try {
+      const r = await _callLlmAsync('extractLayer2PiiSpansAsync', a);
+      return r && typeof r === 'object' ? r : { spans: [], error: 'Layer 2 PII extractor unavailable', ran: true };
+    } catch (e) {
+      return { spans: [], error: e?.message || String(e || 'Layer 2 PII extraction failed'), errorObj: e, ran: true };
     }
-    return { spans: [], error: null, ran: false };
   }
-  function formatStructuredBackendError(err) { const m = _llmMod(); return m ? m.formatStructuredBackendError(err) : String((err && err.message) || err || ''); }
-  function showPiiFailClosedNotice(...a) { const m = _llmMod(); if (m) return m.showPiiFailClosedNotice(...a); }
-  async function preparePromptWithPiiMaskAsync(...a) {
-    const res = await _callLlmAsync('preparePromptWithPiiMaskAsync', a);
-    if (res !== undefined) return res;
-    return { prompt: String(a[0] == null ? '' : a[0]), mappings: null, cancelled: true, failClosed: true, error: 'PII masker unavailable' };
+  function formatStructuredBackendError(err) { const m = _llmMod(); return m ? m.formatStructuredBackendError(err) : String(err?.message || err || ''); }
+  function showPiiFailClosedNotice(...a) { return _llmMod()?.showPiiFailClosedNotice(...a); }
+  async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg, opts) {
+    const p = String(promptPayload ?? '');
+    try {
+      const r = await _callLlmAsync('preparePromptWithPiiMaskAsync', [promptPayload, llmCfg, opts]);
+      return r && typeof r === 'object' ? r : { prompt: p, mappings: null, cancelled: true, failClosed: true, error: 'PII protection unavailable' };
+    } catch (e) {
+      return { prompt: p, mappings: null, cancelled: true, failClosed: true, error: e?.message || String(e || 'PII protection unavailable') };
+    }
   }
-  function invalidateLocalAiCapabilitiesCache() { const m = _llmMod(); if (m) m.invalidateLocalAiCapabilitiesCache(); }
+  function invalidateLocalAiCapabilitiesCache() { _llmMod()?.invalidateLocalAiCapabilitiesCache(); }
   async function resolveRoutedTextModelAsync(...a) { return _callLlmAsync('resolveRoutedTextModelAsync', a); }
   function dispatchProtectedQueryLLM(...a) { return _callLlmAsync('dispatchProtectedQueryLLM', a); }
   async function startLlmTask(opts) { return _callLlmAsync('startLlmTask', [opts]); }
-  function cancelLlmTask(reqId, opts) { const m = _llmMod(); return m ? m.cancelLlmTask(reqId, opts) : false; }
+  function cancelLlmTask(reqId, opts) { return _llmMod()?.cancelLlmTask(reqId, opts) ?? false; }
   async function triggerClipboardImageOCR(...a) { return _callLlmAsync('triggerClipboardImageOCR', a); }
-  function insertCancellableLLMAnchor(opts) { const m = _llmMod(); if (m) return m.insertCancellableLLMAnchor(opts); return _callLlmAsync('insertCancellableLLMAnchor', [opts]); }
-  function clearPendingLLMTimer(reqId) { const m = _llmMod(); if (m) m.clearPendingLLMTimer(reqId); }
+  function insertCancellableLLMAnchor(opts) { const m = _llmMod(); return m ? m.insertCancellableLLMAnchor(opts) : _callLlmAsync('insertCancellableLLMAnchor', [opts]); }
+  function clearPendingLLMTimer(reqId) { _llmMod()?.clearPendingLLMTimer(reqId); }
   function openAiActivityLogModal() { return _callLlmAsync('openAiActivityLogModal', []); }
-  function updateLLMIndicator() { const m = _llmMod(); if (m) m.updateLLMIndicator(); }
+  function updateLLMIndicator() { _llmMod()?.updateLLMIndicator(); }
   function redactLlmSecrets(text) {
     let s = String(text == null ? '' : text);
     if (!s) return s;
@@ -8625,37 +8595,36 @@
       .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '***');
   }
   function plainLlmError(e, c) { const m = _llmMod(); return m ? m.plainLlmError(e, c) : String(e || ''); }
-  function isAskBarOpen() { const m = _llmMod(); return !!(m && m.isAskBarOpen()); }
-  function makeAskBarFade() { const m = _llmMod(); if (m) m.makeAskBarFade(); }
-  function refreshInlinePromptSuggestions() { const m = _llmMod(); if (m) m.refreshInlinePromptSuggestions(); }
+  function isAskBarOpen() { return !!_llmMod()?.isAskBarOpen(); }
+  function makeAskBarFade() { _llmMod()?.makeAskBarFade(); }
+  function refreshInlinePromptSuggestions() { _llmMod()?.refreshInlinePromptSuggestions(); }
   function openInlinePromptBar(opts) { const m = _llmMod(); return m ? m.openInlinePromptBar(opts) : _callLlmAsync('openInlinePromptBar', [opts]); }
-  function syncInlinePromptBadgeA11y() { const m = _llmMod(); if (m) m.syncInlinePromptBadgeA11y(); }
-  function followAskBarToActiveTab() { const m = _llmMod(); if (m) m.followAskBarToActiveTab(); }
+  function syncInlinePromptBadgeA11y() { _llmMod()?.syncInlinePromptBadgeA11y(); }
+  function followAskBarToActiveTab() { _llmMod()?.followAskBarToActiveTab(); }
   function openAskBarWithPreset(p) { return _callLlmAsync('openAskBarWithPreset', [p]); }
-  function rememberCloudConsent(k) { const m = _llmMod(); if (m) m.rememberCloudConsent(k); }
-  function updateAskDestination() { const m = _llmMod(); if (m) m.updateAskDestination(); }
-  function renderCloudConsentRow() { const m = _llmMod(); if (m) m.renderCloudConsentRow(); }
-  function setInlinePromptSetupState(v) { const m = _llmMod(); if (m) m.setInlinePromptSetupState(v); }
-  function aiChoiceNeeded() { const m = _llmMod(); return !!(m && m.aiChoiceNeeded()); }
-  function setInlinePromptChoiceState(v) { const m = _llmMod(); if (m) m.setInlinePromptChoiceState(v); }
-  function syncCloudQuickPickChips() { const m = _llmMod(); if (m) m.syncCloudQuickPickChips(); }
-  function setAiSetupIntentUi(v) { const m = _llmMod(); if (m) m.setAiSetupIntentUi(v); }
+  function rememberCloudConsent(k) { _llmMod()?.rememberCloudConsent(k); }
+  function updateAskDestination() { _llmMod()?.updateAskDestination(); }
+  function renderCloudConsentRow() { _llmMod()?.renderCloudConsentRow(); }
+  function setInlinePromptSetupState(v) { _llmMod()?.setInlinePromptSetupState(v); }
+  function aiChoiceNeeded() { return !!_llmMod()?.aiChoiceNeeded(); }
+  function setInlinePromptChoiceState(v) { _llmMod()?.setInlinePromptChoiceState(v); }
+  function syncCloudQuickPickChips() { _llmMod()?.syncCloudQuickPickChips(); }
+  function setAiSetupIntentUi(v) { _llmMod()?.setAiSetupIntentUi(v); }
   function openAiModelsSettings(o) { return _callLlmAsync('openAiModelsSettings', [o]); }
   function describeLlmFailure(e, c) { const m = _llmMod(); if (m) return m.describeLlmFailure(e, c); const msg = String(e || ''); return { headline: msg, detail: '', summary: msg }; }
-  function closeInlinePromptBar() { const m = _llmMod(); if (m) m.closeInlinePromptBar(); }
+  function closeInlinePromptBar() { _llmMod()?.closeInlinePromptBar(); }
   async function triggerAICorrection(...a) { return _callLlmAsync('triggerAICorrection', a); }
-  function setInlineLiteInstallUi(o) { const m = _llmMod(); if (m) m.setInlineLiteInstallUi(o); }
-  function commitSykiLiteConfig() { const m = _llmMod(); if (m) m.commitSykiLiteConfig(); }
-  function updateCliFilterBarModeUI() { const m = _llmMod(); if (m) m.updateCliFilterBarModeUI(); }
-  function refreshCliSnippetsDatalist() { const m = _llmMod(); if (m) m.refreshCliSnippetsDatalist(); }
-  function makeCliBarFade() { const m = _llmMod(); if (m) m.makeCliBarFade(); }
-  function positionCliBar(ed) { const m = _llmMod(); if (m) m.positionCliBar(ed); }
+  function setInlineLiteInstallUi(o) { _llmMod()?.setInlineLiteInstallUi(o); }
+  function commitSykiLiteConfig() { _llmMod()?.commitSykiLiteConfig(); }
+  function updateCliFilterBarModeUI() { _llmMod()?.updateCliFilterBarModeUI(); }
+  function refreshCliSnippetsDatalist() { _llmMod()?.refreshCliSnippetsDatalist(); }
+  function makeCliBarFade() { _llmMod()?.makeCliBarFade(); }
+  function positionCliBar(ed) { _llmMod()?.positionCliBar(ed); }
   function openCommandBar(mode) { const m = _llmMod(); return m ? m.openCommandBar(mode) : _callLlmAsync('openCommandBar', [mode]); }
-  const openCliFilterBar = openCommandBar;
-  function resetCliFilterUI() { const m = _llmMod(); if (m) m.resetCliFilterUI(); }
-  function closeCliFilterBar() { const m = _llmMod(); if (m) m.closeCliFilterBar(); }
-  function borrowedApiKey(u, g) { const m = _llmMod(); return m ? m.borrowedApiKey(u, g) : ''; }
-  function cliResultPlacement() { const m = _llmMod(); return m ? m.cliResultPlacement() : 'below'; }
+  function resetCliFilterUI() { _llmMod()?.resetCliFilterUI(); }
+  function closeCliFilterBar() { _llmMod()?.closeCliFilterBar(); }
+  function borrowedApiKey(u, g) { return _llmMod()?.borrowedApiKey(u, g) ?? ''; }
+  function cliResultPlacement() { return _llmMod()?.cliResultPlacement() ?? 'below'; }
   function getTabText(tabId) {
     const tab = getTab(tabId);
     if (!tab) return null;
@@ -8895,7 +8864,7 @@
   function saveFailureMessage(tab) {
     const title = (tab && tab.title) || t('untitled');
     const encoding = (tab && tab.encoding) || 'UTF-8';
-    const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
+    const info = typeof window.DiskSync?.classifySaveError === 'function'
       ? window.DiskSync.classifySaveError(tab && tab.saveError)
       : { kind: 'io' };
     if (info.kind === 'encoding_lossy') {
@@ -8913,7 +8882,7 @@
 
   // Recovery dialog for a failed save: 'save_utf8' (for encoding_lossy), 'saveas', 'retry', 'cancel', or 'busy' (when #confirm-modal is already open).
   async function confirmSaveFailure(tab) {
-    const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
+    const info = typeof window.DiskSync?.classifySaveError === 'function'
       ? window.DiskSync.classifySaveError(tab && tab.saveError)
       : { kind: 'io' };
     const isEncodingLossy = info.kind === 'encoding_lossy';
@@ -9034,12 +9003,12 @@
   function canAutoCreate(tab) {
     if (!tab || tab.path || tab.noAutoCreate) return false;
     if (!(window.backend && window.backend.createNoteInFolder)) return false;
-    if (window.VoiceInput && typeof window.VoiceInput.isRecording === 'function' && window.VoiceInput.isRecording()) return false;
+    if (typeof window.VoiceInput?.isRecording === 'function' && window.VoiceInput.isRecording()) return false;
     const text = getTabText(tab.id);
     const raw = String(text == null ? tab.content : text).trim();
     if (raw === '' || /⦅[^⦆]*⦆/.test(raw)) return false;
     if (typeof holdsWaitingAnchor === 'function' && holdsWaitingAnchor(tab.id, raw)) return false;
-    if (window.NoteTitle && typeof window.NoteTitle.analyze === 'function' && !window.NoteTitle.analyze(raw).title) return false;
+    if (typeof window.NoteTitle?.analyze === 'function' && !window.NoteTitle.analyze(raw).title) return false;
     return true;
   }
 
@@ -9102,8 +9071,7 @@
         const startAt = tab.path || joinDefaultNoteDir(suggestedName);
         const upgradeSaveAsEncoding = Boolean(
           tab.saveFailed &&
-          window.DiskSync &&
-          typeof window.DiskSync.classifySaveError === 'function' &&
+          typeof window.DiskSync?.classifySaveError === 'function' &&
           window.DiskSync.classifySaveError(tab.saveError).kind === 'encoding_lossy'
         );
         const saveAsEncoding = upgradeSaveAsEncoding ? 'UTF-8' : tab.encoding;
@@ -9134,7 +9102,7 @@
             return false;
           }
           let diffSummary = null;
-          if (window.DiskSync && typeof window.DiskSync.summarizeDiff === 'function' && window.backend && typeof window.backend.readFileByPath === 'function') {
+          if (typeof window.DiskSync?.summarizeDiff === 'function' && typeof window.backend?.readFileByPath === 'function') {
             try {
               const diskRes = await window.backend.readFileByPath(tab.path);
               if (diskRes && typeof diskRes.content === 'string') {
@@ -9232,7 +9200,7 @@
   function buildPlainTextExportName(title, fallbackTitle) {
     const stripExt = (s) => String(s == null ? '' : s).trim().replace(/\.(?:md|txt)$/i, '').trim();
     const sanitize = (s) => {
-      if (window.NoteTitle && typeof window.NoteTitle.sanitizeFileName === 'function') {
+      if (typeof window.NoteTitle?.sanitizeFileName === 'function') {
         return window.NoteTitle.sanitizeFileName(s);
       }
       return String(s == null ? '' : s)
@@ -9336,7 +9304,7 @@
       localStorage.setItem('syki_workspace_folder', folderPath);
     } catch (e) {}
 
-    if (window.backend && window.backend.scanFolderFiles) {
+    if (window.backend?.scanFolderFiles) {
       try {
         const entries = await window.backend.scanFolderFiles(folderPath);
         if (entries && Array.isArray(entries)) {
@@ -9825,9 +9793,7 @@
   }
 
   function notifyFloatingToastClosed() {
-    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-      window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
-    }
+    typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('floating-toast');
   }
 
   function isFocusInsideFloatingToast() {
@@ -9997,11 +9963,8 @@
 
   function syncFloatingToastOffset() {
     if (!floatingToast) return;
-    const layout = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-    if (layout && typeof layout.recalculate === 'function') {
-      layout.recalculate();
-      return;
-    }
+    const layout = typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout;
+    if (layout?.recalculate) { layout.recalculate(); return; }
     floatingToast.style.bottom = '';
   }
 
@@ -10159,7 +10122,7 @@
           });
           floatingToast.appendChild(closeBtn);
           floatingToast.setAttribute('aria-hidden', 'false');
-          if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+          if (typeof window !== 'undefined' && typeof window.A11y?.announce === 'function') {
             window.A11y.announce(trimmed, isImportant ? 'assertive' : 'polite');
           }
         } else {
@@ -10203,7 +10166,7 @@
   // A message or structured RPC Error from the backend in the active UI language (see go_text.js).
   function goErr(err) {
     const lang = (config.general && config.general.language) || 'en';
-    if (window.GoText && typeof window.GoText.localizeError === 'function') {
+    if (typeof window.GoText?.localizeError === 'function') {
       return window.GoText.localizeError(err, lang, t);
     }
     return err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
@@ -10347,8 +10310,9 @@
   editorEl.addEventListener('compositionstart', () => {
     isComposing = true;
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
+    const ve = editorEl.__sykiVirtualEditor;
     pendingCompositionSnap.set(editorEl, {
-      text: editorEl.value,
+      text: ve ? null : editorEl.value,
       sel: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
       scrollTop: cachedPrimaryScrollTop,
     });
@@ -10365,18 +10329,37 @@
     isComposing = false;
     const compSnap = pendingCompositionSnap.get(editor);
     pendingCompositionSnap.delete(editor);
-    const committedText = editor.value;
+    const ve = editor.__sykiVirtualEditor;
     const committedSel = { start: editor.selectionStart, end: editor.selectionEnd };
     const compScrollTop = compSnap ? compSnap.scrollTop : scrollTop;
-    if (tabUndoHistory && tabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(tabId);
-      tabUndoHistory.record(tabId, committedText, {
-        prevText: typeof prevText === 'string' ? prevText : '',
-        selBefore: compSnap ? compSnap.sel : undefined,
-        selAfter: committedSel,
-        scrollTop: compScrollTop,
+    let committedText = null;
+    const rec = (text, prevText, selBefore, selAfter, snapScrollTop) => {
+      tabUndoHistory.record(tabId, text, { prevText, selBefore, selAfter, scrollTop: snapScrollTop, atomic: true });
+    };
+    const tryDelta = (selBefore, selAfter, snapScrollTop) => {
+      if (!ve || !ve.consumeLastEdit || !tabUndoHistory.recordDelta) return null;
+      const d = ve.consumeLastEdit();
+      if (!d) return null;
+      if (!d.removed.length && !d.inserted.length) return true;
+      return tabUndoHistory.recordDelta(tabId, d, {
+        selBefore: selBefore || d.selBefore,
+        selAfter,
+        scrollTop: snapScrollTop,
         atomic: true,
-      });
+      }) ? true : d;
+    };
+    if (tabUndoHistory && tabId) {
+      const r = tryDelta(compSnap && compSnap.sel, committedSel, compScrollTop);
+      if (r !== true) {
+        committedText = editor.value;
+        const last = tabUndoHistory.getLastText(tabId);
+        const prevText = compSnap && typeof compSnap.text === 'string'
+          ? compSnap.text
+          : typeof last === 'string'
+            ? last
+            : (r ? committedText.slice(0, r.pos) + r.removed + committedText.slice(r.newEnd) : '');
+        rec(committedText, prevText, compSnap ? compSnap.sel : undefined, committedSel, compScrollTop);
+      }
     }
     let guardHandled = false;
     suppressAutoHistoryDepth++;
@@ -10389,14 +10372,15 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (guardHandled && tabUndoHistory && tabId && editor.value !== committedText) {
-      tabUndoHistory.record(tabId, editor.value, {
-        prevText: committedText,
-        selBefore: committedSel,
-        selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
-        scrollTop: scrollTop,
-        atomic: true,
-      });
+    if (guardHandled && tabUndoHistory && tabId) {
+      const afterSel = { start: editor.selectionStart, end: editor.selectionEnd };
+      if (tryDelta(committedSel, afterSel, scrollTop) !== true) {
+        const afterGuardText = editor.value;
+        const prevGuardText = committedText !== null ? committedText : tabUndoHistory.getLastText(tabId);
+        if (typeof prevGuardText !== 'string' || afterGuardText !== prevGuardText) {
+          rec(afterGuardText, typeof prevGuardText === 'string' ? prevGuardText : '', committedSel, afterSel, scrollTop);
+        }
+      }
     }
     if (agentBridge) {
       agentBridge.flushPendingLoopNoteSyncs();
@@ -10576,8 +10560,9 @@
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
       if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
+      const ve = editorSecondary.__sykiVirtualEditor;
       pendingCompositionSnap.set(editorSecondary, {
-        text: editorSecondary.value,
+        text: ve ? null : editorSecondary.value,
         sel: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
         scrollTop: cachedSecondaryScrollTop,
       });
@@ -10740,7 +10725,7 @@
 
     if (action === 'insertFiles') {
       // handleDrop reads `.types` and `.files` of what it is given: a clipboard has both, like a drop's dataTransfer
-      if (window.FileAnchor && typeof window.FileAnchor.handleDrop === 'function') {
+      if (typeof window.FileAnchor?.handleDrop === 'function') {
         e.preventDefault();
         await window.FileAnchor.handleDrop({ dataTransfer: cd, preventDefault() {} }, editor);
       }
@@ -10876,7 +10861,7 @@
     const noteDir = getNoteDir(getTab(tabId));
     try {
       const imgData = await convertBlobToBase64(blob);
-      if (!(window.backend && typeof window.backend.saveAsset === 'function')) {
+      if (!(typeof window.backend?.saveAsset === 'function')) {
         showMessage(t('fanchorImportUnavailable'), 3000, { important: true });
         return;
       }
@@ -11115,7 +11100,7 @@
           return;
         }
         measureGhostGutter();
-        if (window.LineGutter && window.LineGutter.invalidate) {
+        if (window.LineGutter?.invalidate) {
           for (let i = 0; i < entries.length; i++) {
             window.LineGutter.invalidate(entries[i].target);
           }
@@ -11171,7 +11156,7 @@
   // it runs at start-up (applyTheme in loadLocalConfigSync), so it is on by default and not a single listener exists when it is off.
   function initChromeOverlay() {
     if (chromeOverlay) return chromeOverlay;
-    if (!(typeof window !== 'undefined' && window.ChromeOverlay && typeof window.ChromeOverlay.create === 'function')) {
+    if (!(typeof window !== 'undefined' && typeof window.ChromeOverlay?.create === 'function')) {
       return null;
     }
     chromeOverlay = window.ChromeOverlay.create({
@@ -11264,7 +11249,7 @@
     }
     // The text's margin changed (css/chrome.css, body.zen-mode): the hidden copies that measure where a character is must measure again
     invalidateCharPixelMirrors();
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
+    if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks();
     if (isZen) {
       // Show whatever shortcut is actually configured/effective (formatted for
       // the current platform), not a hardcoded string. The defaults are Shift+F11
@@ -11444,7 +11429,7 @@
 
   // --- Full screen: the window covers the whole monitor (the native window does it; the browser API is the fallback) ---
   function toggleFullscreen() {
-    if (window.backend && window.backend.toggleFullscreen) {
+    if (window.backend?.toggleFullscreen) {
       window.backend.toggleFullscreen();
     } else if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -11549,12 +11534,9 @@
       console.warn('Failed to compute the target position for a panel bar:', err);
     }
     bar.classList.toggle('panel-dock-bottom', bottom);
-    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-    if (bl && typeof bl.recalculate === 'function') {
-      bl.recalculate();
-    } else if (typeof syncFloatingToastOffset === 'function') {
-      syncFloatingToastOffset();
-    }
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout;
+    if (bl?.recalculate) bl.recalculate();
+    else if (typeof syncFloatingToastOffset === 'function') syncFloatingToastOffset();
   }
 
   // Ctrl+L / Ctrl+K: when focus leaves the bar (a click in the note, Tab away) it closes after a 0.4 s grace and a 0.2 s
@@ -11569,7 +11551,7 @@
   }
 
   function isImeComposingKey(e) {
-    if (window.A11y && typeof window.A11y.isImeComposingKey === 'function') return window.A11y.isImeComposingKey(e);
+    if (typeof window.A11y?.isImeComposingKey === 'function') return window.A11y.isImeComposingKey(e);
     return !!(e && (e.isComposing || e.keyCode === 229));
   }
 
@@ -11624,7 +11606,7 @@
       window.__barVoiceHandle = (reqId, text, err, meta) => barVoice.handleResult(reqId, text, err, meta);
       window.__barVoiceBusy = () => barVoice.busy();
     }
-    if (window.VoiceInput && window.VoiceInput.onStateChange) {
+    if (window.VoiceInput?.onStateChange) {
       window.VoiceInput.onStateChange((recording) => {
         if (btnVoiceInput) btnVoiceInput.classList.toggle('active', !!recording);
       });
@@ -11739,7 +11721,7 @@
       systemPrompt: mermaidSystemPrompt
     });
 
-    if (window.backend && window.backend.queryLLMAsync) {
+    if (window.backend?.queryLLMAsync) {
       if (useSykiDiagram && diagramPlan) {
         dispatchProtectedQueryLLM(reqId, diagramPlan.prompt, diagramPlan.cfg);
       } else {
@@ -11913,27 +11895,25 @@
       resolution: imageRes
     };
 
-    if (window.backend && window.backend.generateImageAsync) {
+    if (window.backend?.generateImageAsync) {
       preparePromptWithPiiMaskAsync(imageGenPrompt, imageConfig).then((piiImg) => {
-        if (!piiImg || piiImg.cancelled || piiImg.failClosed) {
-          const failClosed = !piiImg || Boolean(piiImg.failClosed);
+        if (piiImg && piiImg.cancelled) {
           window.__onLLMResult(
             reqId,
             '',
-            failClosed ? ((piiImg && piiImg.error) || t('errCodePiiInferenceFailed')) : t('piiSendCancelled'),
-            { suppressToast: Boolean(piiImg && piiImg.alreadyNotified) }
+            piiImg.failClosed ? (piiImg.error || t('errCodePiiInferenceFailed')) : t('piiSendCancelled'),
+            { suppressToast: Boolean(piiImg.alreadyNotified) }
           );
           return;
         }
-        let finalPrompt = piiImg.prompt;
-        if (piiImg.mappings && piiImg.mappings.length > 0) {
+        let finalPrompt = piiImg ? piiImg.prompt : imageGenPrompt;
+        if (piiImg && piiImg.mappings && piiImg.mappings.length > 0) {
           finalPrompt += '\n\n(Note: Do not render literal bracketed placeholders such as [[ORG_A]] or [[PER_A]] as visible text in the image.)';
         }
         window.backend.generateImageAsync(reqId, finalPrompt, JSON.stringify(imageConfig), curTab.path || '');
       }).catch((err) => {
         const notice = showPiiFailClosedNotice(err);
-        const reason = (notice && notice.reason) || String((err && err.message) || err || t('errCodePiiInferenceFailed'));
-        window.__onLLMResult(reqId, '', reason, { suppressToast: Boolean(notice && notice.reason) });
+        window.__onLLMResult(reqId, '', notice.reason, { suppressToast: true });
       });
     } else {
       setTimeout(() => {
@@ -11979,7 +11959,7 @@
       ? `以下のMermaid図の構造と意味を理解し、選択されたスタイル（${defaultStyle}）および推奨ベースプロンプトの設計方針・制約に忠実な美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`
       : `Understand the structure and meaning of the Mermaid diagram below, and output an English image-generation prompt for a clean infographic diagram that strictly follows the selected "${defaultStyle}" style and the layout and negative constraints in the recommended base prompt.\n\n[Recommended Base Prompt]:\n${basePrompt}\n\n[Mermaid Diagram]:\n${mermaidCode}\n\nRespond with only the English prompt formatted as a blockquote.`;
 
-    if (window.backend && window.backend.queryLLMAsync) {
+    if (window.backend?.queryLLMAsync) {
       resolveRoutedTextModelAsync({ inputText: mermaidCode, instruction: 'infographic prompt', opKind: 'ask', promptPayload })
         .then((routed) => dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg))
         .catch(() => dispatchProtectedQueryLLM(reqId, promptPayload, config.text));
@@ -12046,7 +12026,7 @@
       const base64Data = dataUrl.replace(/^data:image\/png;base64,/, "");
 
       let insertedInNote = false;
-      if (window.backend && window.backend.saveAsset) {
+      if (window.backend?.saveAsset) {
         try {
           const noteDir = await getNoteDir(curTab);
           const assetRes = await window.backend.saveAsset(noteDir, "png", base64Data);
@@ -12216,7 +12196,7 @@
       pill.title = `${item.note.title} (${item.note.relPath})\n${item.note.snippet}`;
       pill.innerHTML = `<span class="ambient-pill-icon" aria-hidden="true">✦</span> ${escapeHtml(item.note.title)}`;
       pill.onclick = async () => {
-        if (window.backend && window.backend.readFileByPath) {
+        if (window.backend?.readFileByPath) {
           try {
             const res = await window.backend.readFileByPath(item.note.path);
             if (res && res.content !== undefined) {
@@ -12382,7 +12362,7 @@
     if (!quickPickModal || !quickPickInput) return;
     quickPickBound = true;
     const quickPickStatus = document.getElementById('quick-pick-status');
-    quickPickCombobox = (window.ComboboxA11y && typeof window.ComboboxA11y.createController === 'function' && quickPickList)
+    quickPickCombobox = (typeof window.ComboboxA11y?.createController === 'function' && quickPickList)
       ? window.ComboboxA11y.createController({
           input: quickPickInput,
           listbox: quickPickList,
@@ -12400,12 +12380,12 @@
       renderQuickPickList({ announce: true });
     });
     quickPickInput.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e)) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
-        if (isImeComposingKey(e)) return;
         const itemCount = quickPickRenderedItems.length;
         if (itemCount > 0) {
           e.preventDefault();
-          const nextIdx = (window.ComboboxA11y && typeof window.ComboboxA11y.nextActiveIndex === 'function')
+          const nextIdx = (typeof window.ComboboxA11y?.nextActiveIndex === 'function')
             ? window.ComboboxA11y.nextActiveIndex(itemCount, quickPickSelectedIndex, e.key)
             : (e.key === 'ArrowDown'
               ? (quickPickSelectedIndex + 1) % itemCount
@@ -12417,7 +12397,6 @@
           }
         }
       } else if (e.key === 'Enter') {
-        if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
         const selectedItem = quickPickRenderedItems[quickPickSelectedIndex];
         if (selectedItem && typeof selectedItem.action === 'function') {
@@ -12638,7 +12617,7 @@
       desc: `${note.relPath} — ${note.snippet}`,
       iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
       action: async () => {
-        if (window.backend && window.backend.readFileByPath) {
+        if (window.backend?.readFileByPath) {
           try {
             const res = await window.backend.readFileByPath(note.path);
             if (res && res.content !== undefined) {
@@ -13060,7 +13039,7 @@
           return { top: Math.round(entry.span.offsetTop + skipped), left: entry.span.offsetLeft, estimated: true };
         }
       } else if (entry.range && typeof entry.range.getClientRects === 'function' && typeof entry.mirror.getBoundingClientRect === 'function') {
-        if (width > 0 && window.LineGutter && typeof window.LineGutter.exactRowsFor === 'function') {
+        if (width > 0 && typeof window.LineGutter?.exactRowsFor === 'function') {
           const lineStart = caret > 0 ? text.lastIndexOf('\n', caret - 1) + 1 : 0;
           const nlAfter = text.indexOf('\n', caret);
           const lineEnd = nlAfter === -1 ? text.length : nlAfter;
@@ -13326,6 +13305,7 @@
 
   let findBarEpoch = 0;
   let suspendedAskBarForFind = false;
+  let floatingBarCoordinator = null;
   let previewFindMatches = [];
   let hasPreviewFindHighlights = false;
 
@@ -13367,7 +13347,7 @@
     previewFindMatches = [];
     if (!hasPreviewFindHighlights) return;
     hasPreviewFindHighlights = false;
-    if (window.FindReplaceEngine && typeof window.FindReplaceEngine.clearPreviewHighlights === 'function') {
+    if (typeof window.FindReplaceEngine?.clearPreviewHighlights === 'function') {
       if (previewPane) window.FindReplaceEngine.clearPreviewHighlights(previewPane);
       if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane) {
         window.FindReplaceEngine.clearPreviewHighlights(secondaryPreviewPane);
@@ -13376,15 +13356,10 @@
   }
 
   function clearEditorFindHighlights(targetEditor) {
-    const editors = targetEditor ? [targetEditor] : [editorEl, editorSecondary];
-    for (let i = 0; i < editors.length; i++) {
-      const ed = editors[i];
+    for (const ed of (targetEditor ? [targetEditor] : [editorEl, editorSecondary])) {
       if (!ed) continue;
-      if (typeof ed.setSearchMatches === 'function') {
-        ed.setSearchMatches([], -1);
-      } else if (ed.__sykiVirtualEditor && typeof ed.__sykiVirtualEditor.setSearchMatches === 'function') {
-        ed.__sykiVirtualEditor.setSearchMatches([], -1);
-      }
+      if (typeof ed.setSearchMatches === 'function') ed.setSearchMatches([], -1);
+      else ed.__sykiVirtualEditor?.setSearchMatches?.([], -1);
     }
   }
 
@@ -13392,11 +13367,8 @@
     if (!editor) return;
     if (editorEl && editorEl !== editor) clearEditorFindHighlights(editorEl);
     if (editorSecondary && editorSecondary !== editor) clearEditorFindHighlights(editorSecondary);
-    if (typeof editor.setSearchMatches === 'function') {
-      editor.setSearchMatches(matches, activeIdx);
-    } else if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.setSearchMatches === 'function') {
-      editor.__sykiVirtualEditor.setSearchMatches(matches, activeIdx);
-    }
+    if (typeof editor.setSearchMatches === 'function') editor.setSearchMatches(matches, activeIdx);
+    else editor.__sykiVirtualEditor?.setSearchMatches?.(matches, activeIdx);
   }
 
   function scrollEditorMatchIntoView(editor, match, startCoords) {
@@ -13547,22 +13519,20 @@
       await togglePreview();
       if (epoch !== findBarEpoch) return;
     }
-    if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
-      const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.isTyped === 'function' && askBarFade.isTyped()) ||
-        (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && String(inlinePromptInput.value || '').trim() !== '');
-      if (askHasTypedText) {
-        if (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.cancel === 'function') askBarFade.cancel();
-        inlinePromptBar.classList.add('hidden');
-        if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-          window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
-        }
-        if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
-      } else if (typeof closeInlinePromptBar === 'function') {
-        closeInlinePromptBar();
+    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
+      floatingBarCoordinator.prepareOpenFind();
+    } else {
+      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
+        const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade?.isTyped?.()) ||
+          (typeof inlinePromptInput !== 'undefined' && String(inlinePromptInput?.value || '').trim() !== '');
+        if (askHasTypedText) {
+          typeof askBarFade !== 'undefined' && askBarFade?.cancel?.();
+          inlinePromptBar.classList.add('hidden');
+          typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('inline-prompt-bar');
+          if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
+        } else if (typeof closeInlinePromptBar === 'function') closeInlinePromptBar();
       }
-    }
-    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') {
-      closeCliFilterBar();
+      if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') closeCliFilterBar();
     }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
@@ -13611,8 +13581,8 @@
     if (typeof clearEditorFindHighlights === 'function') {
       clearEditorFindHighlights();
     } else {
-      if (editorEl && typeof editorEl.setSearchMatches === 'function') editorEl.setSearchMatches([], -1);
-      if (editorSecondary && typeof editorSecondary.setSearchMatches === 'function') editorSecondary.setSearchMatches([], -1);
+      editorEl?.setSearchMatches?.([], -1);
+      editorSecondary?.setSearchMatches?.([], -1);
     }
     clearPreviewFindHighlights();
     clearFindCountError();
@@ -13621,26 +13591,24 @@
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
-    if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
+    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
+      if (floatingBarCoordinator.onFindClosed().restored) return;
+    } else if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
       suspendedAskBarForFind = false;
-      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && inlinePromptBar.classList.contains('hidden') &&
+      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar?.classList.contains('hidden') &&
           (typeof currentInlinePromptContext === 'undefined' || currentInlinePromptContext)) {
         inlinePromptBar.classList.remove('hidden');
         if (typeof followAskBarToActiveTab === 'function') followAskBarToActiveTab();
-        if (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && typeof inlinePromptInput.focus === 'function') {
-          inlinePromptInput.focus();
-        }
+        typeof inlinePromptInput !== 'undefined' && inlinePromptInput?.focus?.();
         return;
       }
     }
     if (isPreviewMode) {
-      if (previewPane && typeof previewPane.focus === 'function') previewPane.focus();
+      if (previewPane?.focus) previewPane.focus();
     } else if (isPreviewFindActive()) {
-      const activePreview = typeof getActivePreviewFindPane === 'function' ? getActivePreviewFindPane() : null;
-      if (activePreview && typeof activePreview.focus === 'function') activePreview.focus();
+      (typeof getActivePreviewFindPane === 'function' ? getActivePreviewFindPane() : null)?.focus?.();
     } else {
-      const editor = getActiveEditor();
-      if (editor) editor.focus();
+      getActiveEditor()?.focus?.();
     }
   }
 
@@ -13707,7 +13675,7 @@
     flushPendingSearch();
     if (isPreviewFindActive()) {
       const previewTarget = (typeof getActivePreviewFindPane === 'function' ? getActivePreviewFindPane() : null) || previewPane;
-      const hasPending = !!(typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewTarget));
+      const hasPending = !!(typeof window !== 'undefined' && typeof window.PreviewIncremental?.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewTarget));
       const detached = previewFindMatches.length > 0 && previewTarget && !previewTarget.contains(previewFindMatches[0]);
       if (previewFindMatches.length === 0 || detached || hasPending) {
         searchMatches();
@@ -13738,11 +13706,10 @@
       findSearchedText = null;
       currentMatchIndex = -1;
       findCount.textContent = '0/0';
-      if (typeof clearEditorFindHighlights === 'function') {
-        clearEditorFindHighlights();
-      } else {
-        if (editorEl && typeof editorEl.setSearchMatches === 'function') editorEl.setSearchMatches([], -1);
-        if (editorSecondary && typeof editorSecondary.setSearchMatches === 'function') editorSecondary.setSearchMatches([], -1);
+      if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
+      else {
+        editorEl?.setSearchMatches?.([], -1);
+        editorSecondary?.setSearchMatches?.([], -1);
       }
       return;
     }
@@ -13762,7 +13729,7 @@
       findMatches = [];
       findSearchedText = null;
       if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
-      if (typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.flushPendingMount === 'function') {
+      if (typeof window !== 'undefined' && typeof window.PreviewIncremental?.flushPendingMount === 'function') {
         window.PreviewIncremental.flushPendingMount(previewTarget);
       }
       try {
@@ -13784,9 +13751,7 @@
         findCount.textContent = '0/0';
       } else if (passive) {
         currentMatchIndex = 0;
-        if (typeof engine.setActivePreviewMatch === 'function') {
-          engine.setActivePreviewMatch(previewFindMatches, currentMatchIndex);
-        }
+        engine.setActivePreviewMatch?.(previewFindMatches, currentMatchIndex);
         findCount.textContent = `${currentMatchIndex + 1}/${previewFindMatches.length}`;
       } else {
         goToMatch(0);
@@ -13813,22 +13778,16 @@
     if (findMatches.length === 0) {
       currentMatchIndex = -1;
       findCount.textContent = '0/0';
-      if (typeof clearEditorFindHighlights === 'function') {
-        clearEditorFindHighlights();
-      } else if (editor && typeof editor.setSearchMatches === 'function') {
-        editor.setSearchMatches([], -1);
-      }
+      if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
+      else editor?.setSearchMatches?.([], -1);
     } else {
       const cursorPos = editor ? editor.selectionStart : 0;
       let closestIdx = findMatches.findIndex(m => m.start >= cursorPos);
       if (closestIdx === -1) closestIdx = 0;
       currentMatchIndex = closestIdx;
       findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
-      if (typeof syncEditorFindHighlights === 'function') {
-        syncEditorFindHighlights(editor, findMatches, currentMatchIndex);
-      } else if (editor && typeof editor.setSearchMatches === 'function') {
-        editor.setSearchMatches(findMatches, currentMatchIndex);
-      }
+      if (typeof syncEditorFindHighlights === 'function') syncEditorFindHighlights(editor, findMatches, currentMatchIndex);
+      else editor?.setSearchMatches?.(findMatches, currentMatchIndex);
       if (!passive && typeof scrollEditorMatchIntoView === 'function') {
         scrollEditorMatchIntoView(editor, findMatches[currentMatchIndex]);
       }
@@ -13839,10 +13798,7 @@
     if (isPreviewFindActive()) {
       if (previewFindMatches.length === 0) return;
       currentMatchIndex = (index + previewFindMatches.length) % previewFindMatches.length;
-      const engine = window.FindReplaceEngine;
-      const activeEl = (engine && typeof engine.setActivePreviewMatch === 'function')
-        ? engine.setActivePreviewMatch(previewFindMatches, currentMatchIndex)
-        : previewFindMatches[currentMatchIndex];
+      const activeEl = window.FindReplaceEngine?.setActivePreviewMatch?.(previewFindMatches, currentMatchIndex) ?? previewFindMatches[currentMatchIndex];
       scrollPreviewMatchIntoView(activeEl);
       findCount.textContent = `${currentMatchIndex + 1}/${previewFindMatches.length}`;
       return;
@@ -14236,8 +14192,8 @@
   if (!findInput || !replaceInput) return;
   findInput.addEventListener('input', searchMatchesDebounced);
   findInput.addEventListener('keydown', (e) => {
+    if (isImeComposingKey(e)) return; // the Enter/Escape during IME composition belongs to the IME
     if (e.key === 'Enter') {
-      if (isImeComposingKey(e)) return; // the Enter that confirms a conversion belongs to the IME (WKWebView sends it as a plain Enter)
       e.preventDefault();
       e.stopPropagation(); // the key is answered here: the note's line shortcuts (Shift+Enter = a line below) must not see it too
       if (e.shiftKey) findPrev();
@@ -14250,8 +14206,8 @@
   });
 
   replaceInput.addEventListener('keydown', (e) => {
+    if (isImeComposingKey(e)) return; // else the half-typed kana is what replaces the match or closes the bar
     if (e.key === 'Enter') {
-      if (isImeComposingKey(e)) return; // else the half-typed kana is what replaces the match
       e.preventDefault();
       replaceOne();
     } else if (e.key === 'Escape') {
@@ -14387,6 +14343,7 @@
     btnGotoCancel.onclick = closeGotoLineModal;
     btnGotoConfirm.onclick = executeGotoLine;
     gotoLineInput.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         executeGotoLine();
@@ -14505,7 +14462,7 @@
     };
     const found = lookup();
     if (found) return found;
-    if (typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(pane)) {
+    if (typeof window !== 'undefined' && typeof window.PreviewIncremental?.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(pane)) {
       window.PreviewIncremental.flushPendingMount(pane);
       return lookup();
     }
@@ -14763,7 +14720,7 @@
     let content = typeof data.content === 'string' ? data.content : undefined;
     let encoding = data.encoding;
     let title = data.title || data.fileName;
-    if (content === undefined && window.backend && typeof window.backend.readFileByPath === 'function') {
+    if (content === undefined && typeof window.backend?.readFileByPath === 'function') {
       try {
         const res = await window.backend.readFileByPath(filePath);
         if (res && res.content !== undefined) {
@@ -14810,7 +14767,7 @@
           if (targetTab.id === activeTabId) {
             editorEl.value = targetTab.content;
             updateLineNumbers();
-            if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
+            if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
           }
           saveSessionDebounced();
           return;
@@ -14833,7 +14790,7 @@
           selectTab(targetTab.id);
           editorEl.value = targetTab.content;
           updateLineNumbers();
-          if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
+          if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
           saveSessionDebounced();
           setTimeout(() => {
             editorEl.scrollTop = editorEl.scrollHeight;
@@ -14850,7 +14807,7 @@
       }, 50);
     } else {
       let content = '';
-      if (window.backend && window.backend.readFileByPath) {
+      if (window.backend?.readFileByPath) {
         try {
           const res = await window.backend.readFileByPath(data.filePath);
           if (res && res.content !== undefined) {
@@ -15105,6 +15062,7 @@
     // Escape priority order: Ghost / IME suggestion -> Inline prompt -> CLI filter -> Find bar -> Modals -> Zen mode
     // (Never minimize window to prevent accidental hiding while typing/editing)
     if (e.key === 'Escape') {
+      if (isImeComposingKey(e)) return;
       if (isAnyContextMenuOpen()) {
         e.preventDefault();
         hideAllContextMenus({ restoreFocus: true });
@@ -15133,7 +15091,7 @@
       }
       const _settingsModal = getSettingsModal();
       if (_settingsModal && !_settingsModal.classList.contains('hidden')) {
-        if (window.SettingsCompact && typeof window.SettingsCompact.clearSearchIfActive === 'function' && window.SettingsCompact.clearSearchIfActive(document)) {
+        if (typeof window.SettingsCompact?.clearSearchIfActive === 'function' && window.SettingsCompact.clearSearchIfActive(document)) {
           e.preventDefault();
           return;
         }
@@ -15157,7 +15115,7 @@
         closeAgentMermaidOverlay({ restoreFocus: true });
         return;
       }
-      if (!e.isComposing && e.keyCode !== 229 && isInteractiveToastOpen()) {
+      if (isInteractiveToastOpen()) {
         e.preventDefault();
         dismissFloatingToast({ restoreFocus: true });
         return;
@@ -15207,14 +15165,14 @@
     // Maximize / restore the window (no key by default)
     if (matchShortcut(e, config.shortcuts && config.shortcuts.toggleMaximize)) {
       e.preventDefault();
-      if (window.backend && window.backend.toggleMaximize) window.backend.toggleMaximize();
+      if (window.backend?.toggleMaximize) window.backend.toggleMaximize();
       return;
     }
 
     // Minimize Window
     if (matchShortcut(e, config.shortcuts && config.shortcuts.minimize)) {
       e.preventDefault();
-      if (window.backend && window.backend.minimizeWindow) {
+      if (window.backend?.minimizeWindow) {
         window.backend.minimizeWindow();
       }
       return;
@@ -15346,13 +15304,13 @@
               removeTab(tab.id, { discarded: true });
               await savePersistentSession();
             }
-            if (window.backend && window.backend.closeWindow) {
+            if (window.backend?.closeWindow) {
               window.backend.closeWindow();
             }
           });
           return;
         }
-        if (window.backend && window.backend.closeWindow) {
+        if (window.backend?.closeWindow) {
           window.backend.closeWindow();
         }
       } else if (activeTabId) {
@@ -15449,7 +15407,7 @@
       tabsSubmenuEl.addEventListener('mouseenter', () => clearTimeout(submenuCloseTimer));
       tabsSubmenuEl.addEventListener('mouseleave', () => hideTabsSubmenu(false));
     }
-    if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+    if (typeof window.MenuA11y?.registerSubmenuHandlers === 'function') {
       window.MenuA11y.registerSubmenuHandlers({
         open: showTabsSubmenu,
         close: hideTabsSubmenu
@@ -15519,7 +15477,7 @@
         });
       });
     }
-    if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+    if (typeof window.MenuA11y?.registerSubmenuHandlers === 'function') {
       window.MenuA11y.registerSubmenuHandlers('ctx-format', {
         open: showFormatSubmenu,
         close: hideFormatSubmenu
@@ -15578,7 +15536,7 @@
 
       submenu.appendChild(subItem);
     });
-    if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+    if (typeof window.MenuA11y?.syncMenu === 'function') {
       window.MenuA11y.syncMenu(submenu);
     }
   }
@@ -15595,7 +15553,7 @@
       ctxPreviewSide = document.getElementById('ctx-preview-side');
       ctxSaveAs = document.getElementById('ctx-save-as');
       deferredMenusHydrated = true;
-      if (window.ChromeLayout && typeof window.ChromeLayout.applyAll === 'function') {
+      if (typeof window.ChromeLayout?.applyAll === 'function') {
         window.ChromeLayout.applyAll(config, document);
       }
       bindDeferredMenuSubmenus();
@@ -15629,7 +15587,7 @@
   }
 
   function isAnyContextMenuOpen() {
-    if (window.MenuA11y && typeof window.MenuA11y.hasOpenMenu === 'function') {
+    if (typeof window.MenuA11y?.hasOpenMenu === 'function') {
       return window.MenuA11y.hasOpenMenu(document);
     }
     const sub = document.getElementById('ctx-tabs-submenu');
@@ -15665,7 +15623,7 @@
     menuEl.style.left = `${left}px`;
     menuEl.style.top = `${top}px`;
 
-    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
+    if (typeof window.MenuA11y?.openMenu === 'function') {
       window.MenuA11y.openMenu(menuEl, {
         opener: openerEl !== undefined ? openerEl : document.activeElement
       });
@@ -15673,7 +15631,7 @@
   }
 
   function hideAllContextMenus(opts) {
-    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+    if (typeof window.MenuA11y?.closeAllMenus === 'function') {
       window.MenuA11y.closeAllMenus(opts || {});
     } else {
       if (contextMenu) contextMenu.classList.add('hidden');
@@ -15715,7 +15673,7 @@
       ? `以下のターミナル出力を読み、要点を簡潔なMarkdown箇条書きで要約してください。\n- 結論と件数（成功/失敗/スキップ等）\n- エラーや警告がある場合は最優先でファイル名と原因を明記\n- 次のアクション（必要なら1〜2行）\n冗長なパス列挙や前置きは省き、ノートにそのまま貼れるMarkdownのみを出力してください。\n\n\`\`\`\n${clipped}\n\`\`\``
       : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
 
-    if (window.backend && window.backend.queryLLMAsync) {
+    if (window.backend?.queryLLMAsync) {
       resolveRoutedTextModelAsync({
         inputText: clipped,
         instruction: 'summarize terminal output',
@@ -15876,7 +15834,7 @@
     forgetContextTabUnlessOnTab(resolvedTarget);
     syncTabsSubmenu();
     if (agentBridge) agentBridge.syncHarnessContextMenuItems();
-    if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+    if (typeof window.ChromeLayout?.syncDividers === 'function') {
       window.ChromeLayout.syncDividers('context');
     }
     if (window.ChromeLayout && !window.ChromeLayout.hasVisibleItems('context')) {
@@ -15891,7 +15849,7 @@
     let x = e.clientX;
     let y = e.clientY;
     const opener = document.activeElement;
-    if (x === 0 && y === 0 && window.MenuA11y && typeof window.MenuA11y.computeAnchorPoint === 'function') {
+    if (x === 0 && y === 0 && typeof window.MenuA11y?.computeAnchorPoint === 'function') {
       const pt = window.MenuA11y.computeAnchorPoint(e.target || opener, { width: window.innerWidth, height: window.innerHeight });
       x = pt.x;
       y = pt.y;
@@ -15907,7 +15865,7 @@
     e.stopPropagation();
     lastKeyboardContextMenuAt = Date.now();
     const active = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : (getActiveEditor() || editorEl);
-    const pt = (window.MenuA11y && typeof window.MenuA11y.computeAnchorPoint === 'function')
+    const pt = (typeof window.MenuA11y?.computeAnchorPoint === 'function')
       ? window.MenuA11y.computeAnchorPoint(active, { width: window.innerWidth, height: window.innerHeight })
       : { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) };
     openContextMenuForTarget(active, pt.x, pt.y, active);
@@ -16406,13 +16364,13 @@
   // Quick Capture exists only where the native popup does (Windows). Elsewhere the button is removed
   // rather than hidden, so the toolbar-layout logic (which toggles the hidden class itself) cannot bring it back.
   if (btnQuickCapture) {
-    if (window.backend && window.backend.openQuickCapture) {
+    if (window.backend?.openQuickCapture) {
       btnQuickCapture.onclick = () => { Promise.resolve(window.backend.openQuickCapture()).catch(() => {}); };
     } else {
       if (btnQuickCapture.parentNode) btnQuickCapture.parentNode.removeChild(btnQuickCapture);
     }
   }
-  if (window.VoiceInput && window.VoiceInput.onStateChange) {
+  if (window.VoiceInput?.onStateChange) {
     window.VoiceInput.onStateChange((recording) => {
       if (btnVoiceInput) btnVoiceInput.classList.toggle('active', !!recording);
     });
@@ -16545,7 +16503,7 @@
       else syncFloatingToastOffset();
     };
 
-    if (encodingPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
+    if (encodingPopover && typeof window.A11y?.bindPopover === 'function') {
       encodingPopController = window.A11y.bindPopover({
         trigger: statEncoding,
         popover: encodingPopover,
@@ -16670,7 +16628,7 @@
       else syncFloatingToastOffset();
     };
 
-    if (zoomPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
+    if (zoomPopover && typeof window.A11y?.bindPopover === 'function') {
       zoomPopController = window.A11y.bindPopover({
         trigger: statZoom,
         popover: zoomPopover,
@@ -16779,7 +16737,7 @@
 
   function closeHeaderOverflowMenu(refocus) {
     if (!isHeaderOverflowOpen()) return;
-    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+    if (typeof window.MenuA11y?.closeAllMenus === 'function') {
       window.MenuA11y.closeAllMenus({ restoreFocus: !!refocus });
     } else {
       headerOverflowMenu.classList.add('hidden');
@@ -16823,7 +16781,7 @@
 
     const rawTitle = appendOverflowToolIconAndLabel(item, srcBtn);
     if (o.includeShortcut) {
-      const shortcut = (window.ChromeLayout && typeof window.ChromeLayout.extractShortcut === 'function')
+      const shortcut = (typeof window.ChromeLayout?.extractShortcut === 'function')
         ? window.ChromeLayout.extractShortcut(rawTitle)
         : '';
       appendOverflowShortcutSpan(item, shortcut);
@@ -16845,7 +16803,7 @@
   }
 
   function openOverflowPopoverMenu(menuEl, openerEl, items) {
-    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
+    if (typeof window.MenuA11y?.openMenu === 'function') {
       window.MenuA11y.openMenu(menuEl, {
         doc: document,
         opener: openerEl,
@@ -16923,10 +16881,10 @@
 
   function populateHeaderOverflowMenu() {
     if (!headerOverflowMenu) return [];
-    const overflowedRaw = (window.ChromeLayout && typeof window.ChromeLayout.getOverflowedToolbarButtons === 'function')
+    const overflowedRaw = (typeof window.ChromeLayout?.getOverflowedToolbarButtons === 'function')
       ? window.ChromeLayout.getOverflowedToolbarButtons(document)
       : [];
-    const layoutHiddenRaw = (window.ChromeLayout && typeof window.ChromeLayout.getLayoutHiddenToolbarButtons === 'function')
+    const layoutHiddenRaw = (typeof window.ChromeLayout?.getLayoutHiddenToolbarButtons === 'function')
       ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
       : [];
     const seenIds = new Set();
@@ -17017,7 +16975,7 @@
       } else {
         populateHeaderOverflowMenu();
         positionHeaderOverflowMenu();
-        if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+        if (typeof window.MenuA11y?.syncMenu === 'function') {
           window.MenuA11y.syncMenu(headerOverflowMenu, document);
         }
       }
@@ -17075,7 +17033,7 @@
     headerResizeObserver.observe(headerElForOverflow);
   }
   window.addEventListener('resize', scheduleHeaderOverflowRecompute, { passive: true });
-  if (window.ChromeLayout && typeof window.ChromeLayout.onToolbarLayoutChange === 'function') {
+  if (typeof window.ChromeLayout?.onToolbarLayoutChange === 'function') {
     window.ChromeLayout.onToolbarLayoutChange(scheduleHeaderOverflowRecompute);
   }
 
@@ -17097,7 +17055,7 @@
 
   function closeSecondaryOverflowMenu(refocus) {
     if (!isSecondaryOverflowOpen()) return;
-    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+    if (typeof window.MenuA11y?.closeAllMenus === 'function') {
       window.MenuA11y.closeAllMenus({ restoreFocus: !!refocus });
     } else {
       secondaryPaneOverflowMenu.classList.add('hidden');
@@ -17164,7 +17122,7 @@
         closeSecondaryOverflowMenu(false);
       } else {
         positionSecondaryOverflowMenu();
-        if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+        if (typeof window.MenuA11y?.syncMenu === 'function') {
           window.MenuA11y.syncMenu(secondaryPaneOverflowMenu, document);
         }
       }
@@ -17535,7 +17493,7 @@
         }).catch(() => {});
       }
     };
-    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.bindPopover === 'function') {
+    if (typeof window !== 'undefined' && typeof window.A11y?.bindPopover === 'function') {
       const wasOpen = !statusOverflowMenu.classList.contains('hidden');
       statOverflowBtn.onclick = null;
       detachFallbackStatusOverflowResize();
@@ -17595,11 +17553,6 @@
       getConfig: () => config,
       getSnapshot: () => openedConfigSnapshot,
       setSnapshot: (snap) => { openedConfigSnapshot = snap; },
-      consumeRefreshRequested: () => {
-        const requested = settingsRefreshRequested;
-        settingsRefreshRequested = false;
-        return requested;
-      },
       getElements: () => ({
         settingsModal: getSettingsModal(),
         contextMenu,
@@ -17962,13 +17915,13 @@
     const statTasksBtnEl = g('stat-tasks');
     if (statTasksBtnEl) statTasksBtnEl.title = titleWithFixedShortcut(t('taskListTitle'), 'Alt+T');
 
-    if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
+    if (typeof window.A11y?.syncEditorExitHint === 'function') {
       window.A11y.syncEditorExitHint(document, formatShortcutForDisplay((config.shortcuts && config.shortcuts.focusChrome) || 'F6'));
     }
   }
 
   function stripShortcutFromLabel(text) {
-    return (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+    return (typeof window.ChromeLayout?.stripShortcut === 'function')
       ? window.ChromeLayout.stripShortcut(text)
       : String(text || '').replace(/\s*[(（][^()（）]*[)）]\s*$/, '').trim();
   }
@@ -18003,18 +17956,7 @@
     // SlotAgent captures every Ctrl+Enter variant in the editor to run a slot, so none of these could ever fire.
     'Ctrl+Enter', 'Ctrl+Shift+Enter', 'Ctrl+Alt+Enter', 'Ctrl+Shift+Alt+Enter',
     'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+A', 'Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+Y'];
-  // macOS: the native app/Edit menu's key equivalents consume these before the
-  // WKWebView's keydown handler ever runs, so binding a user shortcut to one of
-  // them would be just as silently useless as the Windows list above. Ctrl+Tab
-  // is kept too — this app hardcodes it for tab cycling on every platform, and
-  // it must stay physical Ctrl on macOS (Cmd+Tab is the system app switcher).
-  // Cmd+, is reserved for the same reason as Windows' Ctrl+, (the app itself
-  // hardcodes a Cmd/Ctrl+, fallback to open Settings, independent of isMac —
-  // see the "Open Settings shortcut" check in the global keydown handler).
-  // F11 is NOT reserved here: macOS' own Mission Control already intercepts it
-  // before it ever reaches the WKWebView, and the app's mac default for
-  // toggleFullscreen is 'Ctrl+Cmd+F', not F11, so nothing in this app is actually
-  // depending on F11 arriving as a keydown on macOS.
+  // macOS reserved combos (native menu equivalents, hardcoded Ctrl+Tab, and Cmd+,; F11 is handled by macOS Mission Control).
   const RESERVED_SYSTEM_SHORTCUTS_MAC = [
     'Ctrl+Tab', 'Cmd+,', 'Cmd+Q', 'Cmd+H', 'Cmd+Option+H', 'Cmd+M',
     'Cmd+Z', 'Cmd+Shift+Z', 'Cmd+X', 'Cmd+C', 'Cmd+V', 'Cmd+A', 'Cmd+Tab', 'Cmd+Space',
@@ -18047,27 +17989,20 @@
   }
 
   function getAllShortcutActionKeys() {
-    return Object.keys(DEFAULT_SHORTCUTS);
+    const keys = [];
+    SHORTCUT_GROUPS.forEach(group => group.actions.forEach(act => keys.push(act.key)));
+    return keys;
   }
 
-  // One-time migration + ongoing safety net for macOS shortcut configs, run
-  // after every config load (local, backend-synced, or imported):
-  //  - Older builds defaulted Zen Mode to Cmd+Shift+Z, which the native Edit
-  //    menu's Redo now consumes before the WKWebView ever sees the keydown
-  //    (Zen was permanently unreachable). Move stale configs onto the new
-  //    default (Ctrl+Cmd+Z).
-  //  - A Windows-authored config can fold to a mac-reserved combo once Ctrl is
-  //    remapped to Cmd (see matchShortcut's mac branch) — e.g. replace:
-  //    'Ctrl+H' becomes Cmd+H (Hide App), silently breaking that action since
-  //    the native menu consumes the keystroke first. Fall back to that
-  //    action's own mac default instead, but only when the configured combo
-  //    differs from that default already: some defaults (like minimize's
-  //    Cmd+M) are deliberately in the reserved list and must be left alone.
-  // `showToast` is false for the earliest, synchronous local-storage load (so
-  // the user isn't shown a toast before the UI has even painted); the
-  // authoritative backend config load passes true.
-  // Set when a migration below changed a binding; syncBackendConfig saves the config once so the
-  // change (and its notice) does not repeat on every start.
+  function getActionLabelKey(actionKey) {
+    for (const group of SHORTCUT_GROUPS) {
+      const found = group.actions.find(a => a.key === actionKey);
+      if (found) return found.labelKey;
+    }
+    return actionKey;
+  }
+
+  // macOS shortcut migration & safety net: move stale Zen Cmd+Shift+Z -> Ctrl+Cmd+Z and fall back mac-reserved Windows bindings to mac defaults.
   let shortcutMigrationDirty = false;
 
   // "Insert line below/above" used to default to Ctrl/Cmd+Enter and Ctrl/Cmd+Shift+Enter. SlotAgent
@@ -18186,50 +18121,406 @@
       : (DEFAULT_SHORTCUTS[actionKey] || '');
   }
 
-  // Thin lazy entry stubs for deferred Settings shortcuts table/recorder (js/deferred_settings_help.js).
-  function countMatchingShortcuts(q) { const m = _setMod(); return m ? m.countMatchingShortcuts(q) : 0; }
-  function renderShortcutsTable(f) { const m = _setMod(); if (m) m.renderShortcutsTable(f); }
+  // Returns the action key already bound to `comboStr` (other than
+  // `excludeKey`), or null if the combo is free.
+  function findShortcutConflict(comboStr, excludeKey) {
+    if (!comboStr) return null;
+    const norm = normalizeComboForCompare(comboStr);
+    for (const key of getAllShortcutActionKeys()) {
+      if (key === excludeKey) continue;
+      const existing = getEffectiveShortcut(key);
+      if (existing && normalizeComboForCompare(existing) === norm) return key;
+    }
+    return null;
+  }
+
+  function commitShortcutAssignment(actionKey, comboOrEmpty, conflictKeyToClear) {
+    if (!config.shortcuts) config.shortcuts = {};
+    if (conflictKeyToClear) {
+      config.shortcuts[conflictKeyToClear] = '';
+    }
+    config.shortcuts[actionKey] = comboOrEmpty;
+    clearShortcutParseCache();
+    shortcutsTableDirty = true;
+    renderShortcutsTable();
+    updateShortcutLabels();
+  }
+
+  const SHORTCUT_GROUPS = [
+    {
+      titleKey: 'shortcutGroupFile',
+      actions: [
+        { key: 'newTab', labelKey: 'shortcutActionNewTab' },
+        { key: 'openFile', labelKey: 'shortcutActionOpenFile' },
+        { key: 'openFolder', labelKey: 'shortcutActionOpenFolder' },
+        { key: 'saveFile', labelKey: 'shortcutActionSaveFile' },
+        { key: 'saveFileAs', labelKey: 'shortcutActionSaveFileAs' },
+        { key: 'closeTab', labelKey: 'shortcutActionCloseTab' },
+        { key: 'reopenClosedTab', labelKey: 'shortcutActionReopenClosedTab' },
+        { key: 'exportPlainText', labelKey: 'shortcutActionExportPlainText' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupEdit',
+      actions: [
+        { key: 'find', labelKey: 'shortcutActionFind' },
+        { key: 'searchScraps', labelKey: 'searchScrapsTitle' },
+        { key: 'replace', labelKey: 'shortcutActionReplace' },
+        { key: 'gotoLine', labelKey: 'shortcutActionGotoLine' },
+        { key: 'gotoHeading', labelKey: 'shortcutActionGotoHeading' },
+        { key: 'quickPick', labelKey: 'shortcutActionQuickPick' },
+        { key: 'insertDate', labelKey: 'shortcutActionInsertDate' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupFormat',
+      actions: [
+        { key: 'formatBold', labelKey: 'shortcutActionFormatBold' },
+        { key: 'formatItalic', labelKey: 'shortcutActionFormatItalic' },
+        { key: 'formatStrikethrough', labelKey: 'shortcutActionFormatStrikethrough' },
+        { key: 'formatInlineCode', labelKey: 'shortcutActionFormatInlineCode' },
+        { key: 'formatLink', labelKey: 'shortcutActionFormatLink' },
+        { key: 'formatHeading1', labelKey: 'shortcutActionFormatHeading1' },
+        { key: 'formatHeading2', labelKey: 'shortcutActionFormatHeading2' },
+        { key: 'formatHeading3', labelKey: 'shortcutActionFormatHeading3' },
+        { key: 'formatHeading4', labelKey: 'shortcutActionFormatHeading4' },
+        { key: 'formatHeading5', labelKey: 'shortcutActionFormatHeading5' },
+        { key: 'formatHeading6', labelKey: 'shortcutActionFormatHeading6' },
+        { key: 'formatBulletList', labelKey: 'shortcutActionFormatBulletList' },
+        { key: 'formatOrderedList', labelKey: 'shortcutActionFormatOrderedList' },
+        { key: 'formatTaskList', labelKey: 'shortcutActionFormatTaskList' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupLine',
+      actions: [
+        { key: 'moveLineUp', labelKey: 'shortcutActionMoveLineUp' },
+        { key: 'moveLineDown', labelKey: 'shortcutActionMoveLineDown' },
+        { key: 'duplicateLineUp', labelKey: 'shortcutActionDuplicateLineUp' },
+        { key: 'duplicateLineDown', labelKey: 'shortcutActionDuplicateLineDown' },
+        { key: 'deleteLine', labelKey: 'shortcutActionDeleteLine' },
+        { key: 'insertLineBelow', labelKey: 'shortcutActionInsertLineBelow' },
+        { key: 'insertLineAbove', labelKey: 'shortcutActionInsertLineAbove' },
+        { key: 'commentToggle', labelKey: 'shortcutActionCommentToggle' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupResult',
+      actions: [
+        { key: 'resultNext', labelKey: 'shortcutActionResultNext' },
+        { key: 'resultPrev', labelKey: 'shortcutActionResultPrev' },
+        { key: 'resultCopy', labelKey: 'shortcutActionResultCopy' },
+        { key: 'resultDelete', labelKey: 'shortcutActionResultDelete' },
+        { key: 'resultConfirm', labelKey: 'shortcutActionResultConfirm' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupCLI',
+      actions: [
+        { key: 'commandBar', labelKey: 'shortcutActionCommandBar' },
+        { key: 'runCliFilter', labelKey: 'shortcutActionRunCliFilter' },
+        { key: 'runAiCli', labelKey: 'shortcutActionRunAiCli' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupView',
+      actions: [
+        { key: 'togglePreview', labelKey: 'shortcutActionTogglePreview' },
+        { key: 'previewToSide', labelKey: 'shortcutActionPreviewToSide' },
+        { key: 'toggleSplit', labelKey: 'shortcutActionToggleSplit' },
+        { key: 'zenMode', labelKey: 'shortcutActionZenMode' },
+        { key: 'focusChrome', labelKey: 'shortcutActionFocusChrome' },
+        { key: 'toggleFullscreen', labelKey: 'shortcutActionToggleFullscreen' },
+        { key: 'toggleMaximize', labelKey: 'shortcutActionToggleMaximize' },
+        { key: 'minimize', labelKey: 'shortcutActionMinimize' },
+        { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon', needsBackend: 'updateGlobalShortcut', needsCapability: 'globalHotkey' },
+        { key: 'quickCapture', labelKey: 'shortcutActionQuickCapture', needsBackend: 'openQuickCapture', needsCapability: 'globalHotkey' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupAI',
+      actions: [
+        { key: 'inlinePrompt', labelKey: 'shortcutActionInlinePrompt', needsBackend: 'queryLLMAsync' },
+        { key: 'rewriteSelection', labelKey: 'shortcutActionRewriteSelection', needsBackend: 'queryLLMAsync' },
+        { key: 'aiCorrection', labelKey: 'shortcutActionAICorrection', needsBackend: 'queryLLMAsync' },
+        { key: 'convertMermaid', labelKey: 'shortcutActionConvertMermaid', needsBackend: 'queryLLMAsync' },
+        { key: 'mermaidToImage', labelKey: 'shortcutActionMermaidToImage', needsBackend: 'generateImageAsync' },
+        { key: 'voiceInput', labelKey: 'shortcutActionVoiceInput' },
+        { key: 'voiceInputRaw', labelKey: 'shortcutActionVoiceInputRaw' },
+        { key: 'voiceRefineToggle', labelKey: 'shortcutActionVoiceRefineToggle' }
+      ]
+    },
+    {
+      titleKey: 'shortcutGroupGeneral',
+      actions: [
+        { key: 'openSettings', labelKey: 'shortcutActionOpenSettings' }
+      ]
+    }
+  ];
+
+  function getMatchingShortcutsForGroup(group, filterTerms) {
+    const groupTitle = t(group.titleKey);
+    const groupTitleLower = groupTitle.toLowerCase();
+    const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
+
+    const visibleActions = group.actions.filter(act => {
+      if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
+      if (act.needsCapability && platformCapabilities[act.needsCapability] === false) return false;
+      if (filterTerms.length === 0 || groupMatches) return true;
+      const actLabel = t(act.labelKey).toLowerCase();
+      const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
+        ? config.shortcuts[act.key]
+        : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
+      const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
+      return filterTerms.every(term => haystack.includes(term));
+    });
+    return { groupTitle, visibleActions };
+  }
+
+  function countMatchingShortcuts(query) {
+    const filterQuery = String(query || '').trim().toLowerCase();
+    const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
+    let total = 0;
+    SHORTCUT_GROUPS.forEach(group => {
+      const { visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
+      total += visibleActions.length;
+    });
+    return total;
+  }
+
+  function renderShortcutsTable(force) {
+    const shortcutsListBody = getShortcutsListBody();
+    if (!shortcutsListBody) return;
+    if (!force && shortcutsTableRendered && !shortcutsTableDirty && !activeRecordingAction) {
+      return;
+    }
+    const shortcutsHintEl = document.getElementById('shortcuts-hint');
+    if (shortcutsHintEl) {
+      shortcutsHintEl.textContent = activeRecordingAction ? t('shortcutRecordingHint') : t('shortcutsHint');
+    }
+
+    const filterInput = document.getElementById('cfg-shortcuts-filter');
+    const filterQuery = (filterInput && filterInput.value ? filterInput.value.trim().toLowerCase() : '');
+    const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
+
+    const fragment = document.createDocumentFragment();
+    let totalVisible = 0;
+
+    SHORTCUT_GROUPS.forEach(group => {
+      const { groupTitle, visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
+
+      if (visibleActions.length === 0) return;
+
+      // Category header row
+      const headerTr = document.createElement('tr');
+      headerTr.className = 'shortcut-category-row';
+      const headerTh = document.createElement('th');
+      headerTh.colSpan = 2;
+      headerTh.textContent = groupTitle;
+      headerTr.appendChild(headerTh);
+      fragment.appendChild(headerTr);
+
+      visibleActions.forEach(act => {
+        totalVisible++;
+        const tr = document.createElement('tr');
+        tr.className = 'shortcut-action-row';
+
+        const tdAction = document.createElement('td');
+        tdAction.textContent = t(act.labelKey);
+
+        const tdKey = document.createElement('td');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'shortcut-key-btn';
+        if (activeRecordingAction === act.key) {
+          btn.classList.add('recording');
+          btn.textContent = t('shortcutPressKey');
+        } else {
+          const raw = (config.shortcuts && config.shortcuts[act.key] !== undefined)
+            ? config.shortcuts[act.key]
+            : (DEFAULT_SHORTCUTS[act.key] || '');
+          if (raw) {
+            btn.textContent = formatShortcutForDisplay(raw);
+          } else {
+            btn.classList.add('empty');
+            btn.textContent = t('shortcutUnassigned');
+            btn.title = t('shortcutClickToAssign');
+          }
+        }
+
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          if (activeRecordingAction === act.key) {
+            activeRecordingAction = null;
+          } else {
+            activeRecordingAction = act.key;
+          }
+          renderShortcutsTable(true);
+        };
+
+        tdKey.appendChild(btn);
+        tr.appendChild(tdAction);
+        tr.appendChild(tdKey);
+        fragment.appendChild(tr);
+      });
+    });
+
+    if (totalVisible === 0 && filterQuery) {
+      const emptyTr = document.createElement('tr');
+      emptyTr.className = 'shortcut-empty-row';
+      const emptyTd = document.createElement('td');
+      emptyTd.colSpan = 2;
+      emptyTd.style.textAlign = 'center';
+      emptyTd.style.padding = '16px';
+      emptyTd.style.color = 'var(--text-muted)';
+      emptyTd.textContent = t('quickPickNoMatch') || 'No matching shortcuts';
+      emptyTr.appendChild(emptyTd);
+      fragment.appendChild(emptyTr);
+    }
+
+    shortcutsListBody.innerHTML = '';
+    shortcutsListBody.appendChild(fragment);
+    shortcutsTableRendered = true;
+    shortcutsTableDirty = false;
+  }
+
+  // Maps a KeyboardEvent.code to the physical, un-shifted character it
+  // produces, independent of any Option/Alt-composed character in `.key`.
+  // Used by the shortcut recorder below (see the Option-composition problem
+  // documented on matchShortcut's own digit/punctuation fallback): without
+  // this, recording "Option+T" on macOS would store the mojibake
+  // "Option+†" instead of the intended "Option+T".
+  function physicalCharFromCode(code) {
+    if (typeof code !== 'string') return '';
+    if (code.slice(0, 3) === 'Key' && code.length === 4) return code.slice(3);
+    if (code.slice(0, 5) === 'Digit' && code.length === 6) return code.slice(5);
+    const PUNCT = {
+      Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
+      Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/'
+    };
+    return PUNCT[code] || '';
+  }
+
+  // Turns a keydown event into the "Ctrl+Shift+X" style combo string the shortcut
+  // recorder stores/matches. Pure (no preventDefault, no access to
+  // activeRecordingAction or the DOM) so it can be unit tested directly; the
+  // recorder below is just "compute the combo, then decide what to do with it".
+  function comboFromKeyEvent(e) {
+    const parts = [];
+    if (isMac) {
+      if (e.ctrlKey) parts.push('Ctrl');
+      if (e.metaKey) parts.push('Cmd');
+      if (e.altKey) parts.push('Option');
+      if (e.shiftKey) parts.push('Shift');
+    } else {
+      if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
+      if (e.shiftKey) parts.push('Shift');
+      if (e.altKey) parts.push('Alt');
+    }
+
+    let k = e.key;
+    // When Alt/Option is held, prefer the PHYSICAL character from e.code over
+    // the (possibly composed) e.key: on macOS, Option+T reports key '†', code
+    // 'KeyT' — without this, the recorder would store the mojibake "Option+†"
+    // instead of "Option+T". On Windows/Linux this is a no-op (Alt+letter
+    // already reports the plain letter in e.key), so behavior there is unchanged.
+    if (e.altKey) {
+      const physical = physicalCharFromCode(e.code);
+      if (physical) k = physical;
+    }
+    if (k === ' ') k = 'Space';
+    else if (k.length === 1) k = k.toUpperCase();
+    parts.push(k);
+    return parts.join('+');
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (activeRecordingAction) {
+      const _sm = getSettingsModal();
+      if (!_sm || _sm.classList.contains('hidden')) {
+        activeRecordingAction = null;
+        return;
+      }
+      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const recordingKey = activeRecordingAction;
+
+      if (e.key === 'Escape') {
+        activeRecordingAction = null;
+        renderShortcutsTable();
+        return;
+      }
+
+      // The registry already supports empty strings (several defaults are
+      // unassigned), so Backspace/Delete simply clears this action's binding.
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        activeRecordingAction = null;
+        commitShortcutAssignment(recordingKey, '', null);
+        return;
+      }
+
+      const newCombo = comboFromKeyEvent(e);
+
+      activeRecordingAction = null;
+
+      if (isReservedSystemShortcut(newCombo)) {
+        renderShortcutsTable();
+        showMessage(t('shortcutReservedByApp', { combo: formatShortcutForDisplay(newCombo) }), 4000);
+        return;
+      }
+
+      const conflictKey = findShortcutConflict(newCombo, recordingKey);
+      if (conflictKey) {
+        renderShortcutsTable();
+        const conflictLabel = t(getActionLabelKey(conflictKey));
+        customConfirm(t('shortcutOverwriteConfirm', { action: conflictLabel })).then((confirmed) => {
+          if (confirmed) {
+            commitShortcutAssignment(recordingKey, newCombo, conflictKey);
+          }
+        });
+        return;
+      }
+
+      commitShortcutAssignment(recordingKey, newCombo, null);
+    }
+  }, true);
 
   // Send To (Explorer right-click OCR): the section only exists where the native binding does
   // (Windows). On any other platform/preview, hide it instead of wiring buttons that would fail.
   const hasSendToBackend = !!(window.backend && window.backend.isSendToShortcutInstalled);
 
-  let openedConfigSnapshot = null, settingsRefreshRequested = false;
-  function _setMod() { return deferredHost && deferredHost.m.settings; }
-  function refreshSendToStatus() { const m = _setMod(); return m ? m.refreshSendToStatus() : Promise.resolve(); }
-  function updateApiKeyPlaceholders() { const m = _setMod(); if (m) m.updateApiKeyPlaceholders(); }
-  function refreshGhostLocalUi(o) { const m = _setMod(); return m ? m.refreshGhostLocalUi(o) : Promise.resolve(); }
-  function bindGhostLocalButtons() { const m = _setMod(); if (m) m.bindGhostLocalButtons(); }
-  function renderLocalModelFeedbackError(...a) { const m = _setMod(); if (m) m.renderLocalModelFeedbackError(...a); }
-  function clearLocalModelFeedback(id) { const m = _setMod(); if (m) m.clearLocalModelFeedback(id); }
-  function refreshDecisionLocalUi(o) { const m = _setMod(); return m ? m.refreshDecisionLocalUi(o) : Promise.resolve(); }
-  function bindDecisionLocalButtons() { const m = _setMod(); if (m) m.bindDecisionLocalButtons(); }
-  async function checkDiagramModelInstalled() { if (!_setMod()) await ensureDeferredBootScripts(); return _setMod() ? _setMod().checkDiagramModelInstalled() : false; }
-  function refreshLiteLocalUi(o) { const m = _setMod(); return m ? m.refreshLiteLocalUi(o) : Promise.resolve(); }
-  function syncInlineDiagramToggleUi() { const m = _setMod(); if (m) m.syncInlineDiagramToggleUi(); }
-  function syncInlinePromptDiagramState() { const m = _setMod(); if (m) m.syncInlinePromptDiagramState(); }
-  function bindInlineDiagramListeners() { const m = _setMod(); if (m) m.bindInlineDiagramListeners(); }
-  function setInlineDiagramInstallUi(o) { const m = _setMod(); if (m) m.setInlineDiagramInstallUi(o); }
-  function refreshDiagramLocalUi() { const m = _setMod(); return m ? m.refreshDiagramLocalUi() : Promise.resolve(); }
-  function bindLiteLocalButtons() { const m = _setMod(); if (m) m.bindLiteLocalButtons(); }
+  let openedConfigSnapshot = null;
+  function _setMod() { return deferredHost?.m.settings; }
+  function refreshSendToStatus() { return _setMod()?.refreshSendToStatus() ?? Promise.resolve(); }
+  function updateApiKeyPlaceholders() { _setMod()?.updateApiKeyPlaceholders(); }
+  function refreshGhostLocalUi(o) { return _setMod()?.refreshGhostLocalUi(o) ?? Promise.resolve(); }
+  function refreshDecisionLocalUi(o) { return _setMod()?.refreshDecisionLocalUi(o) ?? Promise.resolve(); }
+  async function checkDiagramModelInstalled() { if (!_setMod()) await ensureDeferredBootScripts(); return _setMod()?.checkDiagramModelInstalled() ?? false; }
+  function refreshLiteLocalUi(o) { return _setMod()?.refreshLiteLocalUi(o) ?? Promise.resolve(); }
+  function syncInlineDiagramToggleUi() { _setMod()?.syncInlineDiagramToggleUi(); }
+  function syncInlinePromptDiagramState() { _setMod()?.syncInlinePromptDiagramState(); }
+  function bindInlineDiagramListeners() { _setMod()?.bindInlineDiagramListeners(); }
+  function setInlineDiagramInstallUi(o) { _setMod()?.setInlineDiagramInstallUi(o); }
+  function refreshDiagramLocalUi() { return _setMod()?.refreshDiagramLocalUi() ?? Promise.resolve(); }
   async function openSettings(initialTab, options) {
-    if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
-    return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openSettings(initialTab, options);
+    if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
+    return deferredHost?.m.settings?.openSettings(initialTab, options);
   }
-  function isPiiDictionaryDirty() { return !!(deferredHost && deferredHost.m.settings && deferredHost.m.settings.isPiiDictionaryDirty()); }
-  function syncPiiMaskSettingsUi() { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.syncPiiMaskSettingsUi(); }
+  function isPiiDictionaryDirty() { return !!_setMod()?.isPiiDictionaryDirty(); }
+  function syncPiiMaskSettingsUi() { _setMod()?.syncPiiMaskSettingsUi(); }
   async function refreshPiiFilterLocalUi() {
-    if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
-    return deferredHost && deferredHost.m.settings && deferredHost.m.settings.refreshPiiFilterLocalUi();
+    if (!_setMod()) await ensureDeferredBootScripts();
+    return _setMod()?.refreshPiiFilterLocalUi();
   }
-  function cancelSettings() { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.cancelSettings(); }
-  function renderProviderDetectLine() { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.renderProviderDetectLine(); }
-  const TEXT_PROVIDER_PRESETS = new Proxy({}, {
-    get(_t, k) { return deferredHost && deferredHost.m.settings && deferredHost.m.settings.TEXT_PROVIDER_PRESETS ? deferredHost.m.settings.TEXT_PROVIDER_PRESETS[k] : undefined; }
-  });
-  function syncTextProviderSelect() { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.syncTextProviderSelect(); }
-  function showAppearanceControls(ap) { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.showAppearanceControls(ap); }
-  function isAppearanceDirty() { return !!(deferredHost && deferredHost.m.settings && deferredHost.m.settings.isAppearanceDirty()); }
+  function cancelSettings() { _setMod()?.cancelSettings(); }
+  function renderProviderDetectLine() { _setMod()?.renderProviderDetectLine(); }
+  const TEXT_PROVIDER_PRESETS = new Proxy({}, { get: (_t, k) => _setMod()?.TEXT_PROVIDER_PRESETS?.[k] });
+  function syncTextProviderSelect() { _setMod()?.syncTextProviderSelect(); }
+  function showAppearanceControls(ap) { _setMod()?.showAppearanceControls(ap); }
+  function isAppearanceDirty() { return !!_setMod()?.isAppearanceDirty(); }
   function quickCaptureShortcutOf(shortcuts) {
     const v = shortcuts && shortcuts.quickCapture;
     return typeof v === 'string' ? v : (DEFAULT_SHORTCUTS.quickCapture || '');
@@ -18400,7 +18691,7 @@
       if (window.SecretStrip) window.SecretStrip.saveLocalCopy(localStorage, config);
     } catch (e) {}
 
-    if (window.backend && window.backend.saveConfig) {
+    if (window.backend?.saveConfig) {
       // The keys are not in the local copy any more: when config.json could not be read at start-up, this page
       // does not have them, and writing the config now would blank them in the file. Nothing is saved until the
       // page is reloaded with a readable config.json.
@@ -18516,7 +18807,7 @@
   // Resolves to true / false: config.json exists / does not (first_run.js needs a definite false), or null when that could not be told.
   async function syncBackendConfig() {
     let configFileFound = null;
-    if (window.backend && window.backend.getConfig) {
+    if (window.backend?.getConfig) {
       try {
         const pendingCfg = window.backend.__preloadedConfig;
         window.backend.__preloadedConfig = null;
@@ -18955,8 +19246,8 @@
     cancelPendingSessionSaveTimer();
     if (!skipLocalCache) writeLocalSessionCache();
 
-    const hasSync = !!(window.backend && typeof window.backend.saveSessionDeltaSync === 'function');
-    const hasAsync = !!(window.backend && typeof window.backend.saveSessionDelta === 'function');
+    const hasSync = !!(typeof window.backend?.saveSessionDeltaSync === 'function');
+    const hasAsync = !!(typeof window.backend?.saveSessionDelta === 'function');
     if (!hasSync && !hasAsync) return;
 
     const { delta, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
@@ -19099,10 +19390,10 @@
 
   function restoreSessionFromData(sessionData) {
     if (sessionData && typeof sessionData === 'object') {
-      closedTabs = (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function')
+      closedTabs = (typeof window.TabStrip?.normalizeClosedTabs === 'function')
         ? window.TabStrip.normalizeClosedTabs(sessionData.closedTabs)
         : [];
-      recentFiles = (window.TabStrip && typeof window.TabStrip.normalizeRecentFiles === 'function')
+      recentFiles = (typeof window.TabStrip?.normalizeRecentFiles === 'function')
         ? window.TabStrip.normalizeRecentFiles(sessionData.recentFiles)
         : [];
     }
@@ -19417,7 +19708,7 @@
     // out (the request itself cannot be aborted on the Go side), and no note is made.
     const batch = { canceled: false, ids: new Set() };
     const taskId = genReqId('dropbatch_');
-    if (window.TaskManager && window.TaskManager.addTask) {
+    if (window.TaskManager?.addTask) {
       window.TaskManager.addTask({
         id: taskId,
         type: 'llm',
@@ -19434,7 +19725,7 @@
         }
       });
     }
-    const endTask = (status) => { if (window.TaskManager && window.TaskManager.updateTask) window.TaskManager.updateTask(taskId, { status: status }); };
+    const endTask = (status) => { if (window.TaskManager?.updateTask) window.TaskManager.updateTask(taskId, { status: status }); };
 
     // A few at a time, each worker taking the next file; the results keep the order of the drop.
     const results = new Array(readable.length);
@@ -19499,7 +19790,7 @@
     e.stopPropagation();
 
     // Ask the WebView2 host for the real disk paths synchronously before any await yields the drop event.
-    const hostPathsPromise = (!editor && dropped.length > 0 && window.backend && typeof window.backend.resolveDroppedFilePaths === 'function')
+    const hostPathsPromise = (!editor && dropped.length > 0 && typeof window.backend?.resolveDroppedFilePaths === 'function')
       ? window.backend.resolveDroppedFilePaths(dropped).catch(() => [])
       : null;
 
@@ -19642,6 +19933,109 @@
   }
 
   // Draggable Sticky Note Floating Panels (GPU-accelerated smooth dragging with event delegation)
+  function initDraggablePanels() {
+    const PANEL_SELECTOR = [
+      '#inline-prompt-bar',
+      '#cli-filter-bar',
+      '#quick-pick-modal .quick-pick-modal',
+      '.scraps-search-dialog',
+      '#tab-list-panel',
+      '#settings-modal .modal-card'
+    ].join(', ');
+
+    const INTERACTIVE_SELECTOR = 'button, input, textarea, a, select, option, details, summary, .quick-pick-item';
+
+    function getTransformXY(el) {
+      const tr = (el && el.style && el.style.transform) || '';
+      const match = tr.match(/translate(?:3d)?\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px/);
+      if (match) {
+        return { x: parseFloat(match[1]) || 0, y: parseFloat(match[2]) || 0 };
+      }
+      return { x: 0, y: 0 };
+    }
+
+    // ダブルクリックで中央初期位置にリセット
+    document.addEventListener('dblclick', (e) => {
+      if (!e || !e.target || typeof e.target.closest !== 'function') return;
+      if (e.target.closest(INTERACTIVE_SELECTOR)) return;
+      const panel = e.target.closest(PANEL_SELECTOR);
+      if (!panel || !panel.style) return;
+      panel.style.transform = 'translate3d(0px, 0px, 0px)';
+    });
+
+    let currentPanel = null;
+    let isDragging = false;
+    let startX = 0;
+    let startY = 0;
+    let baseTx = 0;
+    let baseTy = 0;
+
+    document.addEventListener('pointerdown', (e) => {
+      if (!e || e.button !== 0) return; // 左クリックのみ
+      if (!e.target || typeof e.target.closest !== 'function') return;
+      if (e.target.closest(INTERACTIVE_SELECTOR)) return;
+
+      const panel = e.target.closest(PANEL_SELECTOR);
+      if (!panel || !panel.style) return;
+
+      // 設定モーダルはモーダルヘッダー部分のみをドラッグ対象とする
+      if (panel.matches && panel.matches('#settings-modal .modal-card') && !e.target.closest('.modal-header')) return;
+
+      // エディタの不要な blur イベント（パネル自動フェードアウトの原因）および不要なテキスト選択を抑制
+      e.preventDefault();
+
+      currentPanel = panel;
+      isDragging = true;
+      let hasMoved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+
+      const currentXY = getTransformXY(panel);
+      baseTx = currentXY.x;
+      baseTy = currentXY.y;
+
+      document.body.classList.add('is-panel-dragging');
+
+      try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+
+      const onPointerMove = (ev) => {
+        if (!isDragging || !currentPanel) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+          hasMoved = true;
+        }
+
+        const newTx = Math.round(baseTx + dx);
+        const newTy = Math.round(baseTy + dy);
+
+        currentPanel.style.transform = `translate3d(${newTx}px, ${newTy}px, 0px)`;
+      };
+
+      const onPointerUp = (ev) => {
+        if (!isDragging) return;
+        isDragging = false;
+        document.body.classList.remove('is-panel-dragging');
+        if (hasMoved) {
+          window.__recentlyDraggedPanel = true;
+          setTimeout(() => {
+            window.__recentlyDraggedPanel = false;
+          }, 150);
+        }
+        try { ev.target.releasePointerCapture(ev.pointerId); } catch (_) {}
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
+        currentPanel = null;
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerUp);
+    });
+  }
+
   // App Startup Entrypoint (Zero-Latency Instant Paint)
   function initApp() {
     bootInitializing = true;
@@ -19705,7 +20099,7 @@
       window.__earlyPendingVoice = false;
       triggerVoiceToggle();
     }
-    if (window.backend && typeof window.backend.onEvent === 'function') {
+    if (typeof window.backend?.onEvent === 'function') {
       window.backend.onEvent('startup:early_input', (payload) => {
         if (!payload) return;
         if (payload.newTab) createTab();
@@ -19755,6 +20149,7 @@
     const scheduleIdleChromeInit = () => {
       initTabResizer();
       initTabDock();
+      initDraggablePanels();
       initPaneResizer();
       triggerCursorAuraDebounced();
       if (deferredModalI18nPending) {
@@ -19780,7 +20175,7 @@
       // file is still a normal start, it only adds a tab.
       const startupFilePromise = (window.backend && window.backend.getStartupFile) ? Promise.resolve().then(() => window.backend.getStartupFile()) : null;
       const sessionPromise = (config.general.restoreSession !== false && window.backend && window.backend.getSession) ? Promise.resolve().then(() => window.backend.getSession()) : null;
-      if (window.backend && window.backend.getConfig) {
+      if (window.backend?.getConfig) {
         window.backend.__preloadedConfig = Promise.resolve().then(() => window.backend.getConfig());
         window.backend.__preloadedConfig.catch(() => {});
       }
@@ -19810,10 +20205,10 @@
               const backendData = typeof backendSessionRaw === 'string' ? JSON.parse(backendSessionRaw) : backendSessionRaw;
               if (backendSessionRaw !== lastRestoredSessionRaw) {
                 if (backendData && typeof backendData === 'object') {
-                  if (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function') {
+                  if (typeof window.TabStrip?.normalizeClosedTabs === 'function') {
                     closedTabs = window.TabStrip.normalizeClosedTabs(backendData.closedTabs);
                   }
-                  if (window.TabStrip && typeof window.TabStrip.normalizeRecentFiles === 'function') {
+                  if (typeof window.TabStrip?.normalizeRecentFiles === 'function') {
                     recentFiles = window.TabStrip.normalizeRecentFiles(backendData.recentFiles);
                   }
                 }
@@ -19915,14 +20310,13 @@
   let voiceBannerSeq = 0;
   let voiceBannerWired = false;
   let voiceBannerA11y = null;
-  let voiceRecoveryBarA11y = null;
   function ensureVoiceBannerWired() {
     if (voiceBannerWired) return;
     const g = (id) => document.getElementById(id);
     const banner = g('voice-inline-banner');
     if (!banner) return;
     voiceBannerWired = true;
-    voiceBannerA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
+    voiceBannerA11y = (typeof window.A11y?.bindRecoverySurface === 'function')
       ? window.A11y.bindRecoverySurface(banner, {
           isOpen: () => !banner.classList.contains('hidden'),
           onClose: () => hideVoiceBanner()
@@ -19993,11 +20387,12 @@
     if (btnInstallLocal) btnInstallLocal.classList.toggle('hidden', !o.showInstallLocal);
     if (btnSettings) btnSettings.classList.toggle('hidden', o.showSettings === false);
     banner.classList.remove('hidden');
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     if (voiceBannerA11y) {
       voiceBannerA11y.handoffFocus([btnInstallLocal, btnCheckAudio, btnSettings, btnClose]);
     }
     const announceText = [o.text, o.meta].filter(Boolean).join(' ').trim();
-    if (announceText && window.A11y && typeof window.A11y.announce === 'function') {
+    if (announceText && typeof window.A11y?.announce === 'function') {
       window.A11y.announce(announceText, isErr ? 'assertive' : 'polite');
     }
   }
@@ -20033,235 +20428,16 @@
     const banner = document.getElementById('voice-inline-banner');
     const wasOpen = !!(banner && !banner.classList.contains('hidden'));
     if (banner) banner.classList.add('hidden');
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     voiceBannerKind = '';
     voiceBannerPendingKind = '';
     if (wasOpen && voiceBannerA11y) voiceBannerA11y.restoreFocus();
   }
 
-  // Pending Voice Recovery Banner (AAA)
-  async function checkPendingVoiceCaches() {
-    if (!window.backend || typeof window.backend.listVoiceCaches !== 'function') return;
-    try {
-      const caches = await window.backend.listVoiceCaches();
-      if (!Array.isArray(caches) || caches.length === 0) return;
-
-      await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
-      const g = (id) => document.getElementById(id);
-      const bar = g('voice-recovery-bar');
-      const textEl = g('voice-recovery-text');
-      const progressWrap = g('voice-recovery-progress-wrap');
-      const progressEl = g('voice-recovery-progress');
-      const btnTranscribe = g('btn-voice-recovery-transcribe');
-      const btnRetry = g('btn-voice-recovery-retry');
-      const btnSettings = g('btn-voice-recovery-settings');
-      const btnCancel = g('btn-voice-recovery-cancel');
-      const btnDiscard = g('btn-voice-recovery-discard');
-      const btnClose = g('btn-voice-recovery-close');
-      if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
-
-      let activeItems = caches.slice();
-      let running = false;
-      let cancelRequested = false;
-
-      const hideBar = () => {
-        const wasOpen = !bar.classList.contains('hidden');
-        if (running) cancelRequested = true;
-        bar.classList.add('hidden');
-        if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
-      };
-
-      if (voiceRecoveryBarA11y && typeof voiceRecoveryBarA11y.destroy === 'function') {
-        voiceRecoveryBarA11y.destroy();
-      }
-      voiceRecoveryBarA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
-        ? window.A11y.bindRecoverySurface(bar, {
-            isOpen: () => !bar.classList.contains('hidden'),
-            onClose: hideBar
-          })
-        : null;
-
-      const setBarMode = (mode) => {
-        if (progressWrap) progressWrap.classList.toggle('hidden', mode !== 'running' && mode !== 'failed');
-        btnTranscribe.classList.toggle('hidden', mode !== 'idle');
-        if (btnRetry) btnRetry.classList.toggle('hidden', mode !== 'failed');
-        if (btnSettings) btnSettings.classList.toggle('hidden', mode !== 'failed');
-        if (btnCancel) btnCancel.classList.toggle('hidden', mode !== 'running');
-        btnDiscard.classList.toggle('hidden', mode === 'running');
-        if (btnClose) btnClose.classList.toggle('hidden', mode === 'running');
-        if (voiceRecoveryBarA11y) {
-          if (mode === 'running') {
-            voiceRecoveryBarA11y.handoffFocus([btnCancel]);
-          } else if (mode === 'failed') {
-            voiceRecoveryBarA11y.handoffFocus([btnRetry, btnSettings, btnDiscard, btnClose]);
-          } else {
-            voiceRecoveryBarA11y.handoffFocus([btnTranscribe, btnDiscard, btnClose]);
-          }
-        }
-      };
-
-      const renderIdle = () => {
-        const count = activeItems.length;
-        const latest = activeItems[0];
-        textEl.textContent = count === 1
-          ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
-          : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
-        const wasHidden = bar.classList.contains('hidden');
-        if (wasHidden && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
-        setBarMode('idle');
-        bar.classList.remove('hidden');
-      };
-
-      renderIdle();
-
-      if (btnClose) btnClose.onclick = hideBar;
-      if (btnSettings) btnSettings.onclick = () => openSettings('media');
-      if (btnCancel) btnCancel.onclick = () => {
-        if (!running) return;
-        cancelRequested = true;
-        btnCancel.disabled = true;
-      };
-
-      btnDiscard.onclick = async () => {
-        if (running) return;
-        const count = activeItems.length;
-        if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(count) })))) return;
-        try {
-          if (activeItems.length === caches.length && window.backend.discardAllVoiceCaches) {
-            await window.backend.discardAllVoiceCaches();
-          } else {
-            for (const c of activeItems) {
-              await window.backend.discardVoiceCache(c.path);
-            }
-          }
-          showMessage(t('voiceDiscardSuccess'), 2500);
-        } catch (e) {
-          showMessage(String((e && e.message) || e), 4000, { important: true });
-        }
-        hideBar();
-      };
-
-      const runBatch = async (itemsToRun) => {
-        if (running || !itemsToRun.length) return;
-        running = true;
-        cancelRequested = false;
-        if (btnCancel) btnCancel.disabled = false;
-        setBarMode('running');
-
-        const jobs = itemsToRun.map((item) => {
-          const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
-          const timeout = item.kind === 'meeting' ? 300 : 0;
-          const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
-            ? window.VoiceInput.configJSON(config, { timeout, profile })
-            : '{}';
-          let engine = '';
-          try { engine = String((JSON.parse(voiceJSON) || {}).engine || '').trim(); } catch (e) { /* ignore */ }
-          return { item, voiceJSON, isLocal: engine === 'whisper-local' };
-        });
-
-        const total = jobs.length;
-        if (progressEl) {
-          progressEl.max = total;
-          progressEl.value = 0;
-        }
-
-        const hasLocal = jobs.some(j => j.isLocal);
-        const concurrency = hasLocal ? 1 : Math.min(4, total);
-        const successResults = [];
-        const failedItems = [];
-        const started = new Array(total).fill(false);
-        let completed = 0;
-        let nextJobIdx = 0;
-
-        const updateProgressUi = (currentItem) => {
-          if (progressEl) progressEl.value = completed;
-          const shownIdx = Math.min(completed + 1, total);
-          const item = currentItem || (jobs[Math.min(completed, total - 1)] && jobs[Math.min(completed, total - 1)].item) || { timestamp: '', sizeStr: '' };
-          const key = failedItems.length > 0 ? 'voiceRecoveryProgressWithFailed' : 'voiceRecoveryProgress';
-          textEl.textContent = t(key, {
-            done: String(shownIdx),
-            total: String(total),
-            timestamp: item.timestamp || '',
-            size: item.sizeStr || '',
-            failed: String(failedItems.length)
-          });
-        };
-
-        updateProgressUi(jobs[0].item);
-
-        async function runRecoveryWorker() {
-          while (nextJobIdx < jobs.length) {
-            if (cancelRequested) break;
-            const idx = nextJobIdx++;
-            started[idx] = true;
-            const { item, voiceJSON } = jobs[idx];
-            updateProgressUi(item);
-            const headingLine = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
-            try {
-              let text = '';
-              if (window.backend.transcribeVoiceCache) {
-                text = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
-              }
-              if (text && text.trim()) {
-                successResults.push({ idx, content: `${headingLine}\n\n${text.trim()}` });
-              } else {
-                successResults.push({ idx, content: `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}` });
-              }
-            } catch (err) {
-              failedItems.push(item);
-            }
-            completed++;
-            if (progressEl) progressEl.value = completed;
-            if (!cancelRequested && completed < total) {
-              updateProgressUi(jobs[Math.min(nextJobIdx, total - 1)].item);
-            }
-          }
-        }
-
-        await Promise.all(Array.from({ length: concurrency }, () => runRecoveryWorker()));
-        running = false;
-
-        // Unstarted items (when canceled) stay on disk alongside failed items for retry.
-        const remainingItems = failedItems.slice();
-        for (let i = 0; i < jobs.length; i++) {
-          if (!started[i]) remainingItems.push(jobs[i].item);
-        }
-
-        if (successResults.length > 0) {
-          successResults.sort((a, b) => a.idx - b.idx);
-          const nowStr = new Date().toISOString().slice(0, 10);
-          const tabTitle = `${t('voiceRecoveryTabPrefix')}${nowStr}.md`;
-          const body = successResults.map(r => r.content).join('\n\n---\n\n') + '\n';
-          const tab = createTab(tabTitle, body);
-          tab.isAutoTitle = false;
-          tab.isDirty = true;
-          armAutoSave(tab);
-          renderTabs();
-        }
-
-        if (remainingItems.length > 0) {
-          activeItems = remainingItems;
-          if (progressEl) progressEl.value = completed;
-          textEl.textContent = cancelRequested
-            ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remainingItems.length) })
-            : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remainingItems.length) });
-          setBarMode('failed');
-          bar.classList.remove('hidden');
-        } else {
-          showMessage(
-            successResults.length > 0
-              ? t('voiceRecoveryRestored', { count: String(successResults.length) })
-              : t('voiceRecoveryEmpty'),
-            3500
-          );
-          hideBar();
-        }
-      };
-
-      btnTranscribe.onclick = () => runBatch(activeItems);
-      if (btnRetry) btnRetry.onclick = () => runBatch(activeItems);
-    } catch (e) {
-      console.warn('checkPendingVoiceCaches failed:', e);
-    }
+  // Pending Voice Recovery Banner (AAA) — delegated to deferred_settings_help.js
+  function checkPendingVoiceCaches() {
+    if (deferredHost && deferredHost.m.settings) return deferredHost.m.settings.checkPendingVoiceCaches();
+    return ensureDeferredBootScripts().then(() => deferredHost && deferredHost.m.settings && deferredHost.m.settings.checkPendingVoiceCaches());
   }
   function isNewerVersion(latest, current) {
     const p1 = latest.split('.').map(n => parseInt(n, 10) || 0);
@@ -20279,36 +20455,32 @@
     return !(config && config.general && config.general.checkUpdates === false);
   }
   function checkForAppUpdates() {
-    if (deferredHost && deferredHost.m.settings) return deferredHost.m.settings.checkForAppUpdates();
-    return ensureDeferredBootScripts().then(() => deferredHost && deferredHost.m.settings && deferredHost.m.settings.checkForAppUpdates());
+    const m = _setMod();
+    return m ? m.checkForAppUpdates() : ensureDeferredBootScripts().then(() => _setMod()?.checkForAppUpdates());
   }
   async function openAboutDialog() {
-    if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
-    return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openAboutDialog();
+    if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
+    return deferredHost?.m.settings?.openAboutDialog();
   }
-  const openAboutModal = openAboutDialog;
-  function isHelpMenuOpen() { return !!(deferredHost && deferredHost.m.settings && deferredHost.m.settings.isHelpMenuOpen()); }
-  function closeHelpMenu(refocus) { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.closeHelpMenu(refocus); }
   async function openHelpMenu() {
-    if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
-    return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openHelpMenu();
+    if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
+    return deferredHost?.m.settings?.openHelpMenu();
   }
-  const toggleHelpMenu = openHelpMenu;
   if (btnHelp) btnHelp.onclick = () => { openHelpMenu(); };
   // Text in the editor has LF line endings (a textarea hands back LF whatever it was given).
   const lfText = function (text) {
     if (typeof window !== 'undefined' && window.SykiRpcBridge) return window.SykiRpcBridge.lfText(text);
-    return String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    return String(text ?? '').replace(/\r\n?/g, '\n');
   };
 
   function writeTabText(tab, text, mode, range) {
-    if (deferredHost && deferredHost.m.rpc) return deferredHost.m.rpc.writeTabText(tab, text, mode, range);
-    return ensureDeferredBootScripts().then(() => deferredHost && deferredHost.m.rpc && deferredHost.m.rpc.writeTabText(tab, text, mode, range));
+    const m = deferredHost?.m.rpc;
+    return m ? m.writeTabText(tab, text, mode, range) : ensureDeferredBootScripts().then(() => deferredHost?.m.rpc?.writeTabText(tab, text, mode, range));
   }
   // Path comparison for "is this file already open": separators are not told apart, and a Windows path (drive letter or UNC)
   // is compared without regard to case.
   function pathKey(p) {
-    if (window.SykiPlatform && typeof window.SykiPlatform.normalizePathKey === 'function') {
+    if (typeof window.SykiPlatform?.normalizePathKey === 'function') {
       return window.SykiPlatform.normalizePathKey(p);
     }
     return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
@@ -20567,9 +20739,104 @@
   }
 
   // Narrow internal host-context bridge for deferred non-boot modules in /__boot_deferred.js.
-  const _gs=(g,s)=>({get:g,set:s,enumerable:true,configurable:true});
-  const deferredHostState=Object.defineProperties({},{
-    tabs:_gs(()=>tabs,v=>tabs=v),activeTabId:_gs(()=>activeTabId,v=>activeTabId=v),isPreviewMode:_gs(()=>isPreviewMode,v=>isPreviewMode=v),ghostSuggestion:_gs(()=>ghostSuggestion,v=>ghostSuggestion=v),cachedLineCount:_gs(()=>cachedLineCount,v=>cachedLineCount=v),config:_gs(()=>config,v=>config=v),isSplitMode:_gs(()=>isSplitMode,v=>isSplitMode=v),activePane:_gs(()=>activePane,v=>activePane=v),secondaryTabId:_gs(()=>secondaryTabId,v=>secondaryTabId=v),secondaryViewMode:_gs(()=>secondaryViewMode,v=>secondaryViewMode=v),secondaryLineNumbers:_gs(()=>secondaryLineNumbers,v=>secondaryLineNumbers=v),editorSecondary:_gs(()=>editorSecondary,v=>editorSecondary=v),agentBridge:_gs(()=>agentBridge,v=>agentBridge=v),mermaidAppliedTone:_gs(()=>mermaidAppliedTone,v=>mermaidAppliedTone=v),suppressAutoHistoryDepth:_gs(()=>suppressAutoHistoryDepth,v=>suppressAutoHistoryDepth=v),printPanelOpen:_gs(()=>printPanelOpen,v=>printPanelOpen=v),rpcPrintBusy:_gs(()=>rpcPrintBusy,v=>rpcPrintBusy=v),currentFontSize:_gs(()=>currentFontSize,v=>currentFontSize=v),platformCapabilities:_gs(()=>platformCapabilities,v=>platformCapabilities=v),hasPersistedImeGuardianSetting:_gs(()=>hasPersistedImeGuardianSetting,v=>hasPersistedImeGuardianSetting=v),appearancePreviewing:_gs(()=>appearancePreviewing,v=>appearancePreviewing=v),shortcutsTableRendered:_gs(()=>shortcutsTableRendered,v=>shortcutsTableRendered=v),shortcutsTableDirty:_gs(()=>shortcutsTableDirty,v=>shortcutsTableDirty=v),helpMenu:_gs(()=>helpMenu,v=>helpMenu=v),helpMenuUpdate:_gs(()=>helpMenuUpdate,v=>helpMenuUpdate=v),helpMenuUpdateText:_gs(()=>helpMenuUpdateText,v=>helpMenuUpdateText=v),btnHelpMenuNotes:_gs(()=>btnHelpMenuNotes,v=>btnHelpMenuNotes=v),btnHelpMenuWelcome:_gs(()=>btnHelpMenuWelcome,v=>btnHelpMenuWelcome=v),btnHelpMenuShortcuts:_gs(()=>btnHelpMenuShortcuts,v=>btnHelpMenuShortcuts=v),btnHelpMenuAbout:_gs(()=>btnHelpMenuAbout,v=>btnHelpMenuAbout=v),diagramModelInstalled:_gs(()=>diagramModelInstalled,v=>diagramModelInstalled=v),barVoice:_gs(()=>barVoice,v=>barVoice=v),aiChoiceDismissedForSession:_gs(()=>aiChoiceDismissedForSession,v=>aiChoiceDismissedForSession=v),settingsModalController:_gs(()=>settingsModalController,v=>settingsModalController=v),activeRecordingAction:_gs(()=>activeRecordingAction,v=>activeRecordingAction=v),openedConfigSnapshot:_gs(()=>openedConfigSnapshot,v=>openedConfigSnapshot=v),pendingLLMRequests:_gs(()=>pendingLLMRequests,v=>pendingLLMRequests=v),llmRequestTimers:_gs(()=>llmRequestTimers,v=>llmRequestTimers=v),findReplaceBar:_gs(()=>findReplaceBar,v=>findReplaceBar=v),inlinePromptBar:_gs(()=>inlinePromptBar,v=>inlinePromptBar=v),inlinePromptBadge:_gs(()=>inlinePromptBadge,v=>inlinePromptBadge=v),btnInlineDiagramMode:_gs(()=>btnInlineDiagramMode,v=>btnInlineDiagramMode=v),inlinePromptDiagramScope:_gs(()=>inlinePromptDiagramScope,v=>inlinePromptDiagramScope=v),inlinePromptDiagramSetup:_gs(()=>inlinePromptDiagramSetup,v=>inlinePromptDiagramSetup=v),inlinePromptDiagramActions:_gs(()=>inlinePromptDiagramActions,v=>inlinePromptDiagramActions=v),btnInlineDiagramInstall:_gs(()=>btnInlineDiagramInstall,v=>btnInlineDiagramInstall=v),btnInlineDiagramDismiss:_gs(()=>btnInlineDiagramDismiss,v=>btnInlineDiagramDismiss=v),inlinePromptDiagramProgress:_gs(()=>inlinePromptDiagramProgress,v=>inlinePromptDiagramProgress=v),inlinePromptDiagramStatus:_gs(()=>inlinePromptDiagramStatus,v=>inlinePromptDiagramStatus=v),inlinePromptDiagramBar:_gs(()=>inlinePromptDiagramBar,v=>inlinePromptDiagramBar=v),btnInlineDiagramCancel:_gs(()=>btnInlineDiagramCancel,v=>btnInlineDiagramCancel=v),inlinePromptInput:_gs(()=>inlinePromptInput,v=>inlinePromptInput=v),inlinePromptTarget:_gs(()=>inlinePromptTarget,v=>inlinePromptTarget=v),inlinePromptHint:_gs(()=>inlinePromptHint,v=>inlinePromptHint=v),btnInlinePromptSend:_gs(()=>btnInlinePromptSend,v=>btnInlinePromptSend=v),inlinePromptSetup:_gs(()=>inlinePromptSetup,v=>inlinePromptSetup=v),btnInlinePromptSetup:_gs(()=>btnInlinePromptSetup,v=>btnInlinePromptSetup=v),inlinePromptChoice:_gs(()=>inlinePromptChoice,v=>inlinePromptChoice=v),inlinePromptError:_gs(()=>inlinePromptError,v=>inlinePromptError=v),inlinePromptErrorText:_gs(()=>inlinePromptErrorText,v=>inlinePromptErrorText=v),inlinePromptErrorDetail:_gs(()=>inlinePromptErrorDetail,v=>inlinePromptErrorDetail=v),inlinePromptErrorDetails:_gs(()=>inlinePromptErrorDetails,v=>inlinePromptErrorDetails=v),btnInlinePromptRetry:_gs(()=>btnInlinePromptRetry,v=>btnInlinePromptRetry=v),btnInlinePromptErrorSettings:_gs(()=>btnInlinePromptErrorSettings,v=>btnInlinePromptErrorSettings=v),btnInlinePromptClose:_gs(()=>btnInlinePromptClose,v=>btnInlinePromptClose=v),inlinePromptDest:_gs(()=>inlinePromptDest,v=>inlinePromptDest=v),inlinePromptDestText:_gs(()=>inlinePromptDestText,v=>inlinePromptDestText=v),inlinePromptConsent:_gs(()=>inlinePromptConsent,v=>inlinePromptConsent=v),inlinePromptConsentText:_gs(()=>inlinePromptConsentText,v=>inlinePromptConsentText=v),btnInlinePromptConsentAllow:_gs(()=>btnInlinePromptConsentAllow,v=>btnInlinePromptConsentAllow=v),btnInlinePromptConsentCancel:_gs(()=>btnInlinePromptConsentCancel,v=>btnInlinePromptConsentCancel=v),cliFilterBar:_gs(()=>cliFilterBar,v=>cliFilterBar=v),cliFilterBadge:_gs(()=>cliFilterBadge,v=>cliFilterBadge=v),cliFilterInput:_gs(()=>cliFilterInput,v=>cliFilterInput=v),btnCliFilterSend:_gs(()=>btnCliFilterSend,v=>btnCliFilterSend=v),btnCliFilterClose:_gs(()=>btnCliFilterClose,v=>btnCliFilterClose=v),btnCliFilterExpand:_gs(()=>btnCliFilterExpand,v=>btnCliFilterExpand=v),cliFilterPreview:_gs(()=>cliFilterPreview,v=>cliFilterPreview=v),liteDownloading:_gs(()=>liteDownloading,v=>liteDownloading=v),liteDownloadPct:_gs(()=>liteDownloadPct,v=>liteDownloadPct=v),liteInstallReqId:_gs(()=>liteInstallReqId,v=>liteInstallReqId=v),liteInstallFromAskBar:_gs(()=>liteInstallFromAskBar,v=>liteInstallFromAskBar=v),diagramDownloading:_gs(()=>diagramDownloading,v=>diagramDownloading=v),currentInlinePromptContext:_gs(()=>currentInlinePromptContext,v=>currentInlinePromptContext=v),lastInlineBarVoiceAt:_gs(()=>lastInlineBarVoiceAt,v=>lastInlineBarVoiceAt=v),askBarFade:_gs(()=>askBarFade,v=>askBarFade=v),suspendedAskBarForFind:_gs(()=>suspendedAskBarForFind,v=>suspendedAskBarForFind=v),btnAiChoiceLite:_gs(()=>btnAiChoiceLite,v=>btnAiChoiceLite=v),btnAiChoiceLiteCancel:_gs(()=>btnAiChoiceLiteCancel,v=>btnAiChoiceLiteCancel=v),inlinePromptLiteStatus:_gs(()=>inlinePromptLiteStatus,v=>inlinePromptLiteStatus=v),isAiCliMode:_gs(()=>isAiCliMode,v=>isAiCliMode=v),cliBadgeVerdict:_gs(()=>cliBadgeVerdict,v=>cliBadgeVerdict=v),cliBarFade:_gs(()=>cliBarFade,v=>cliBarFade=v),settingsRefreshRequested:_gs(()=>settingsRefreshRequested,v=>settingsRefreshRequested=v),liteModelInstalled:_gs(()=>liteModelInstalled,v=>liteModelInstalled=v),diagramDownloadPct:_gs(()=>diagramDownloadPct,v=>diagramDownloadPct=v),diagramInstallReqId:_gs(()=>diagramInstallReqId,v=>diagramInstallReqId=v),diagramInstallFromAskBar:_gs(()=>diagramInstallFromAskBar,v=>diagramInstallFromAskBar=v)
+  const _gs = (get, set) => ({ get, set, enumerable: true, configurable: true });
+  const deferredHostState = Object.defineProperties({}, {
+    tabs: _gs(() => tabs),
+    activeTabId: _gs(() => activeTabId),
+    isPreviewMode: _gs(() => isPreviewMode),
+    ghostSuggestion: _gs(() => ghostSuggestion),
+    cachedLineCount: _gs(() => cachedLineCount, (v) => { cachedLineCount = v; }),
+    config: _gs(() => config),
+    isSplitMode: _gs(() => isSplitMode),
+    activePane: _gs(() => activePane, (v) => { activePane = v; }),
+    secondaryTabId: _gs(() => secondaryTabId),
+    secondaryViewMode: _gs(() => secondaryViewMode),
+    secondaryLineNumbers: _gs(() => secondaryLineNumbers),
+    editorSecondary: _gs(() => editorSecondary),
+    agentBridge: _gs(() => agentBridge),
+    mermaidAppliedTone: _gs(() => mermaidAppliedTone, (v) => { mermaidAppliedTone = v; }),
+    suppressAutoHistoryDepth: _gs(() => suppressAutoHistoryDepth, (v) => { suppressAutoHistoryDepth = v; }),
+    printPanelOpen: _gs(() => printPanelOpen),
+    rpcPrintBusy: _gs(() => rpcPrintBusy, (v) => { rpcPrintBusy = v; }),
+    currentFontSize: _gs(() => currentFontSize),
+    platformCapabilities: _gs(() => platformCapabilities),
+    hasPersistedImeGuardianSetting: _gs(() => hasPersistedImeGuardianSetting),
+    appearancePreviewing: _gs(() => appearancePreviewing, (v) => { appearancePreviewing = v; }),
+    shortcutsTableDirty: _gs(() => shortcutsTableDirty, (v) => { shortcutsTableDirty = v; }),
+    helpMenu: _gs(() => helpMenu, (v) => { helpMenu = v; }),
+    helpMenuUpdate: _gs(() => helpMenuUpdate, (v) => { helpMenuUpdate = v; }),
+    helpMenuUpdateText: _gs(() => helpMenuUpdateText, (v) => { helpMenuUpdateText = v; }),
+    btnHelpMenuNotes: _gs(() => btnHelpMenuNotes, (v) => { btnHelpMenuNotes = v; }),
+    btnHelpMenuWelcome: _gs(() => btnHelpMenuWelcome, (v) => { btnHelpMenuWelcome = v; }),
+    btnHelpMenuShortcuts: _gs(() => btnHelpMenuShortcuts, (v) => { btnHelpMenuShortcuts = v; }),
+    btnHelpMenuAbout: _gs(() => btnHelpMenuAbout, (v) => { btnHelpMenuAbout = v; }),
+    diagramModelInstalled: _gs(() => diagramModelInstalled, (v) => { diagramModelInstalled = v; }),
+    barVoice: _gs(() => barVoice),
+    aiChoiceDismissedForSession: _gs(() => aiChoiceDismissedForSession, (v) => { aiChoiceDismissedForSession = v; }),
+    settingsModalController: _gs(() => settingsModalController),
+    activeRecordingAction: _gs(() => activeRecordingAction, (v) => { activeRecordingAction = v; }),
+    openedConfigSnapshot: _gs(() => openedConfigSnapshot),
+    pendingLLMRequests: _gs(() => pendingLLMRequests),
+    llmRequestTimers: _gs(() => llmRequestTimers),
+    findReplaceBar: _gs(() => findReplaceBar),
+    inlinePromptBar: _gs(() => inlinePromptBar, (v) => { inlinePromptBar = v; }),
+    inlinePromptBadge: _gs(() => inlinePromptBadge, (v) => { inlinePromptBadge = v; }),
+    btnInlineDiagramMode: _gs(() => btnInlineDiagramMode, (v) => { btnInlineDiagramMode = v; }),
+    inlinePromptDiagramScope: _gs(() => inlinePromptDiagramScope, (v) => { inlinePromptDiagramScope = v; }),
+    inlinePromptDiagramSetup: _gs(() => inlinePromptDiagramSetup, (v) => { inlinePromptDiagramSetup = v; }),
+    inlinePromptDiagramActions: _gs(() => inlinePromptDiagramActions, (v) => { inlinePromptDiagramActions = v; }),
+    btnInlineDiagramInstall: _gs(() => btnInlineDiagramInstall, (v) => { btnInlineDiagramInstall = v; }),
+    btnInlineDiagramDismiss: _gs(() => btnInlineDiagramDismiss, (v) => { btnInlineDiagramDismiss = v; }),
+    inlinePromptDiagramProgress: _gs(() => inlinePromptDiagramProgress, (v) => { inlinePromptDiagramProgress = v; }),
+    inlinePromptDiagramStatus: _gs(() => inlinePromptDiagramStatus, (v) => { inlinePromptDiagramStatus = v; }),
+    inlinePromptDiagramBar: _gs(() => inlinePromptDiagramBar, (v) => { inlinePromptDiagramBar = v; }),
+    btnInlineDiagramCancel: _gs(() => btnInlineDiagramCancel, (v) => { btnInlineDiagramCancel = v; }),
+    inlinePromptInput: _gs(() => inlinePromptInput, (v) => { inlinePromptInput = v; }),
+    inlinePromptTarget: _gs(() => inlinePromptTarget, (v) => { inlinePromptTarget = v; }),
+    inlinePromptHint: _gs(() => inlinePromptHint, (v) => { inlinePromptHint = v; }),
+    btnInlinePromptSend: _gs(() => btnInlinePromptSend, (v) => { btnInlinePromptSend = v; }),
+    inlinePromptSetup: _gs(() => inlinePromptSetup, (v) => { inlinePromptSetup = v; }),
+    btnInlinePromptSetup: _gs(() => btnInlinePromptSetup, (v) => { btnInlinePromptSetup = v; }),
+    inlinePromptChoice: _gs(() => inlinePromptChoice, (v) => { inlinePromptChoice = v; }),
+    inlinePromptError: _gs(() => inlinePromptError, (v) => { inlinePromptError = v; }),
+    inlinePromptErrorText: _gs(() => inlinePromptErrorText, (v) => { inlinePromptErrorText = v; }),
+    inlinePromptErrorDetail: _gs(() => inlinePromptErrorDetail, (v) => { inlinePromptErrorDetail = v; }),
+    inlinePromptErrorDetails: _gs(() => inlinePromptErrorDetails, (v) => { inlinePromptErrorDetails = v; }),
+    btnInlinePromptRetry: _gs(() => btnInlinePromptRetry, (v) => { btnInlinePromptRetry = v; }),
+    btnInlinePromptErrorSettings: _gs(() => btnInlinePromptErrorSettings, (v) => { btnInlinePromptErrorSettings = v; }),
+    btnInlinePromptClose: _gs(() => btnInlinePromptClose, (v) => { btnInlinePromptClose = v; }),
+    inlinePromptDest: _gs(() => inlinePromptDest, (v) => { inlinePromptDest = v; }),
+    inlinePromptDestText: _gs(() => inlinePromptDestText, (v) => { inlinePromptDestText = v; }),
+    inlinePromptConsent: _gs(() => inlinePromptConsent, (v) => { inlinePromptConsent = v; }),
+    inlinePromptConsentText: _gs(() => inlinePromptConsentText, (v) => { inlinePromptConsentText = v; }),
+    btnInlinePromptConsentAllow: _gs(() => btnInlinePromptConsentAllow, (v) => { btnInlinePromptConsentAllow = v; }),
+    btnInlinePromptConsentCancel: _gs(() => btnInlinePromptConsentCancel, (v) => { btnInlinePromptConsentCancel = v; }),
+    cliFilterBar: _gs(() => cliFilterBar, (v) => { cliFilterBar = v; }),
+    cliFilterBadge: _gs(() => cliFilterBadge, (v) => { cliFilterBadge = v; }),
+    cliFilterInput: _gs(() => cliFilterInput, (v) => { cliFilterInput = v; }),
+    btnCliFilterSend: _gs(() => btnCliFilterSend, (v) => { btnCliFilterSend = v; }),
+    btnCliFilterClose: _gs(() => btnCliFilterClose, (v) => { btnCliFilterClose = v; }),
+    btnCliFilterExpand: _gs(() => btnCliFilterExpand, (v) => { btnCliFilterExpand = v; }),
+    cliFilterPreview: _gs(() => cliFilterPreview, (v) => { cliFilterPreview = v; }),
+    liteDownloading: _gs(() => liteDownloading, (v) => { liteDownloading = v; }),
+    liteDownloadPct: _gs(() => liteDownloadPct, (v) => { liteDownloadPct = v; }),
+    liteInstallReqId: _gs(() => liteInstallReqId, (v) => { liteInstallReqId = v; }),
+    liteInstallFromAskBar: _gs(() => liteInstallFromAskBar, (v) => { liteInstallFromAskBar = v; }),
+    diagramDownloading: _gs(() => diagramDownloading, (v) => { diagramDownloading = v; }),
+    currentInlinePromptContext: _gs(() => currentInlinePromptContext, (v) => { currentInlinePromptContext = v; }),
+    lastInlineBarVoiceAt: _gs(() => lastInlineBarVoiceAt, (v) => { lastInlineBarVoiceAt = v; }),
+    askBarFade: _gs(() => askBarFade, (v) => { askBarFade = v; }),
+    suspendedAskBarForFind: _gs(() => suspendedAskBarForFind, (v) => { suspendedAskBarForFind = v; }),
+    btnAiChoiceLite: _gs(() => btnAiChoiceLite, (v) => { btnAiChoiceLite = v; }),
+    btnAiChoiceLiteCancel: _gs(() => btnAiChoiceLiteCancel, (v) => { btnAiChoiceLiteCancel = v; }),
+    inlinePromptLiteStatus: _gs(() => inlinePromptLiteStatus, (v) => { inlinePromptLiteStatus = v; }),
+    isAiCliMode: _gs(() => isAiCliMode, (v) => { isAiCliMode = v; }),
+    cliBadgeVerdict: _gs(() => cliBadgeVerdict, (v) => { cliBadgeVerdict = v; }),
+    cliBarFade: _gs(() => cliBarFade, (v) => { cliBarFade = v; }),
+    liteModelInstalled: _gs(() => liteModelInstalled, (v) => { liteModelInstalled = v; }),
+    diagramDownloadPct: _gs(() => diagramDownloadPct, (v) => { diagramDownloadPct = v; }),
+    diagramInstallReqId: _gs(() => diagramInstallReqId, (v) => { diagramInstallReqId = v; }),
+    diagramInstallFromAskBar: _gs(() => diagramInstallFromAskBar, (v) => { diagramInstallFromAskBar = v; }),
   });
   var deferredHost = {
     state: deferredHostState,
@@ -20580,38 +20847,41 @@
       deferredHost.m[name] = mod || {};
       return deferredHost.m[name];
     },
-    previewPane, editorEl, lineNumbersEl, statEncoding, setPrintButtonsDisabled,
-    t, lfText, loadScript, ensureDeferredBootScripts, ensureFeature, ensureModalHydrated,
-    getMermaidStyleOpts, applyMermaidTone, syncTabContent, recordAtomicTabEdit,
-    mutateEditorRange, execInsertTextExact, restoreEditorUserContext, deriveTitleFromContent,
-    createTab, showTab, updatePaneFocusClasses, selectTab, closeTab, removeTab,
-    getTab, getActiveEditor, getTabOverflow, syncSecondaryTitle, renderTabs,
-    updateLineNumbers, updateStatusBar, flushPreviewMountIfPending, togglePreview,
-    openSplitEditor, openPreviewToSide, closeSecondaryPane, toggleSplitMode,
-    updateSecondaryLineNumbers, renderPreview, renderSecondaryPreview, expandPreviewForPrint,
-    syncGhostScroll, clearGhostText, getTabText, armAutoSave, showMessage, onEditorInput,
-    toggleZenMode, isFullscreenNow, overlayInsets, editorForTab, openQuickPick,
-    getCharPixelTop, revealCaretInHugeNote, openFindBar, ensureSearchWorkbench,
-    openSettings, saveSessionDebounced, openAboutDialog, findTabByPath, adoptDiskText,
-    rememberDiskText, releasePathFromOtherTabs, sameTextIgnoringEol, getTabIdForEditor, getNoteDir,
-    DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts,
-    btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend,
-    textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, redrawAllMermaidPreviews,
-    invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showStartupNotice,
-    renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced,
-    copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels,
-    getShortcutsListBody, formatShortcutForDisplay, normalizeComboForCompare, isReservedSystemShortcut, getEffectiveShortcut, getAllShortcutActionKeys, customConfirm, isMac,
-    refreshSendToStatus, refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError,
-    clearLocalModelFeedback, refreshDecisionLocalUi, bindDecisionLocalButtons, refreshLiteLocalUi, syncInlineDiagramToggleUi, refreshDiagramLocalUi, bindLiteLocalButtons,
-    quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce,
-    LLM_REQUEST_TIMEOUT_MS, btnAgentSide, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS,
-    assetExtForMime, genReqId, reopenCliFilterAfterError, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel,
-    holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, selectSecondaryTab, getActiveTab,
-    getActivePaneTarget, ensureAgentController, openAgentPane, updateSecondaryPane, unwrapFencedHtmlDocument,
-    convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
-    mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-    syncPiiMaskSettingsUi, queryDecisionModel,
-    isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig, redactLlmSecrets, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
+    DEFAULT_SHORTCUTS, LLM_REQUEST_TIMEOUT_MS, TEXT_PROVIDER_PRESETS, adoptDiskText, aiChoiceNeeded,
+    appearanceSignature, applyAnchorReplacement, applyAppearance, applyLanguage, applyMermaidTone,
+    applyTabBarTop, applyTabDock, applyTheme, armAutoSave, assetExtForMime,
+    bindInlineDiagramListeners, bindPluginsHubToolbarOnce, borrowedApiKey, btnAgentSide, btnHeaderOverflow,
+    btnHelp, checkDiagramModelInstalled, clampNumber, clearGhostText, clearShortcutParseCache,
+    closeFindBar, closeSecondaryPane, closeTab, commitSykiLiteConfig, convertBlobToBase64,
+    copyTextToClipboard, countMatchingShortcuts, createTab, customConfirm, deriveTitleFromContent,
+    dockPanelBar, editorEl, editorForTab, ensureAgentController, ensureDeferredBootScripts,
+    ensureFeature, ensureModalHydrated, ensureSearchWorkbench, ensureSettingsModal, execInsertTextExact,
+    expandPreviewForPrint, findTabByPath, flashGhostDiff, flushPreviewMountIfPending, formatStructuredBackendError,
+    genReqId, generateImageFromMermaid, getActiveEditor, getActivePaneTarget, getActivePiiMaskConfig,
+    getActiveTab, getBtnForgetCloudConsent, getBtnLayoutReset, getBtnResetShortcuts, getCharPixelTop,
+    getFormattedDateTime, getLayoutContextHostEl, getLayoutToolbarHostEl, getMermaidStyleOpts, getNoteDir,
+    getPaneShortcuts, getSettingsModal, getTab, getTabBtnGeneral, getTabBtnMedia,
+    getTabBtnModel, getTabBtnShortcuts, getTabBtnTools, getTabIdForEditor, getTabOverflow,
+    getTabText, goErr, hasSendToBackend, helpUpdateBadge, hideCursorAura,
+    holdsWaitingAnchor, insertTextWithUndo, invalidateLocalAiCapabilitiesCache, isAskBarOpen, isCloudEndpoint,
+    isFullscreenNow, isImeComposingKey, isLlmConfigured, isNewerVersion, lfText,
+    lineNumbersEl, loadScript, mirrorEditorText, mutateEditorRange, onEditorInput,
+    openAboutDialog, openAgentPane, openFindBar, openInlinePromptBar, openPreviewToSide,
+    openQuickPick, openSettings, openSplitEditor, openWelcomeNoteTab, overlayInsets,
+    previewPane, queryDecisionModel, quickCaptureShortcutOf, recordAtomicTabEdit, redrawAllMermaidPreviews,
+    refreshDiagramLocalUi, refreshLiteLocalUi, refreshStatusAI, releasePathFromOtherTabs, rememberDiskText,
+    removeTab, renderAutosaveStatus, renderCloudConsentRow, renderImeStatus, renderLayoutEditors,
+    renderPreview, renderSecondaryPreview, renderShortcutsTable, renderTabs, reopenCliFilterAfterError,
+    restoreEditorUserContext, revealCaretInHugeNote, sameTextIgnoringEol, savePersistentConfig, saveSessionDebounced,
+    selectTab, setAiSetupIntentUi, setInlineLiteInstallUi, setInlinePromptChoiceState, setInlinePromptSetupState,
+    setPredictStatus, setPrintButtonsDisabled, showMessage, showStartupNotice, showTab,
+    statEncoding, statLlmIndicator, statLlmText, switchSettingsTab, syncCloudQuickPickChips,
+    syncGhostScroll, syncGlobalShortcutsOnSave, syncHeaderOverflowUpdateBadge, syncInlineDiagramToggleUi, syncInlinePromptDiagramState,
+    syncPiiMaskSettingsUi, syncSecondaryTitle, syncTabContent, t, tabUndoHistory,
+    textToList, togglePreview, toggleSplitMode, toggleZenMode, triggerCursorAuraDebounced,
+    uniqueAnchorLabel, unwrapFencedHtmlDocument, updateActionStatus, updateAskDestination, updateCheckAtStartup,
+    updateLineNumbers, updatePaneFocusClasses, updateSecondaryLineNumbers, updateSecondaryPane, updateShortcutLabels,
+    updateStatusBar, withNativeDialog,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;
@@ -20625,38 +20895,23 @@
 
   function installSykiRpcStub() {
     if (typeof window === 'undefined') return;
-    if (!window.__sykiRPC) {
-      window.__sykiRPC = new Proxy({}, {
-        get(_target, prop) {
-          if (prop === '__isSykiRpcStub') return true;
+    const install = (key, flag) => {
+      if (window[key]) return;
+      window[key] = new Proxy({}, {
+        get(_t, prop) {
+          if (prop === flag) return true;
           if (prop === 'then' || typeof prop === 'symbol') return undefined;
-          return async function (...args) {
+          return async (...args) => {
             await ensureDeferredBootScripts();
-            const rpc = window.__sykiRPC;
-            if (!rpc || rpc.__isSykiRpcStub || typeof rpc[prop] !== 'function') {
-              throw new Error('__sykiRPC.' + String(prop) + ' is not available');
-            }
+            const rpc = window[key];
+            if (!rpc || rpc[flag] || typeof rpc[prop] !== 'function') throw new Error(`${key}.${String(prop)} is not available`);
             return await rpc[prop](...args);
           };
         }
       });
-    }
-    if (!window.__sykiPtyLoopRPC) {
-      window.__sykiPtyLoopRPC = new Proxy({}, {
-        get(_target, prop) {
-          if (prop === '__isSykiPtyLoopStub') return true;
-          if (prop === 'then' || typeof prop === 'symbol') return undefined;
-          return async function (...args) {
-            await ensureDeferredBootScripts();
-            const rpc = window.__sykiPtyLoopRPC;
-            if (!rpc || rpc.__isSykiPtyLoopStub || typeof rpc[prop] !== 'function') {
-              throw new Error('__sykiPtyLoopRPC.' + String(prop) + ' is not available');
-            }
-            return await rpc[prop](...args);
-          };
-        }
-      });
-    }
+    };
+    install('__sykiRPC', '__isSykiRpcStub');
+    install('__sykiPtyLoopRPC', '__isSykiPtyLoopStub');
   }
   installSykiRpcStub();
 
@@ -20765,7 +21020,7 @@
   let pluginPlatformState = null;
 
   function loadPluginPlatformScripts() {
-    if (window.SykiBootstrap && typeof window.SykiBootstrap.createSykiPlatform === 'function') {
+    if (typeof window.SykiBootstrap?.createSykiPlatform === 'function') {
       return Promise.resolve();
     }
     const scripts = [
@@ -21129,7 +21384,7 @@
       };
 
       const filterAllowedPluginPermissions = (perms) => {
-        if (window.SykiPluginRuntime && typeof window.SykiPluginRuntime.filterAllowedPermissions === 'function') {
+        if (typeof window.SykiPluginRuntime?.filterAllowedPermissions === 'function') {
           return window.SykiPluginRuntime.filterAllowedPermissions(perms);
         }
         const allowedExact = new Set(['llm', 'decision', 'voice', 'meeting', 'vision', 'image', 'semantic', 'pty']);
@@ -21144,7 +21399,7 @@
       };
 
       deps.pluginManager = {
-        breaker: (window.SykiPluginRuntime && typeof window.SykiPluginRuntime.createCircuitBreaker === 'function')
+        breaker: (typeof window.SykiPluginRuntime?.createCircuitBreaker === 'function')
           ? window.SykiPluginRuntime.createCircuitBreaker(typeof localStorage !== 'undefined' ? localStorage : null)
           : undefined,
         async policyCheck(entry) {
@@ -21328,7 +21583,7 @@
   }
 
   function hasA11yAnnounce() {
-    return !!(typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function');
+    return !!(typeof window !== 'undefined' && typeof window.A11y?.announce === 'function');
   }
 
   function announcePluginsHub(message, politeness) {
@@ -21477,7 +21732,7 @@
   async function approveAndReloadPlugin(pluginId, sha256, requestedPermissions) {
     const id = String(pluginId);
     const perms = Array.isArray(requestedPermissions) ? requestedPermissions : [];
-    if (window.backend && typeof window.backend.approvePlugin === 'function') {
+    if (typeof window.backend?.approvePlugin === 'function') {
       await window.backend.approvePlugin(id, String(sha256 || ''), perms);
     }
     const { platform } = await ensurePluginPlatform();
@@ -21495,7 +21750,7 @@
 
   async function revokeAndUnloadPlugin(pluginId) {
     const id = String(pluginId);
-    if (window.backend && typeof window.backend.revokePlugin === 'function') {
+    if (typeof window.backend?.revokePlugin === 'function') {
       await window.backend.revokePlugin(id);
     }
     const { platform } = await ensurePluginPlatform();
@@ -21510,7 +21765,7 @@
     const id = String(pluginId);
     const next = Boolean(enabled);
     let ok = true;
-    if (window.backend && typeof window.backend.setPluginDevMode === 'function') {
+    if (typeof window.backend?.setPluginDevMode === 'function') {
       ok = Boolean(await window.backend.setPluginDevMode(id, next));
     }
     if (ok && pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.pluginManager) {
@@ -21619,7 +21874,7 @@
     const openBtn = document.getElementById('btn-plugins-open-folder');
     const rescanBtn = document.getElementById('btn-plugins-rescan');
     if (openBtn) {
-      const canOpenFolder = !!(window.backend && typeof window.backend.openPluginsFolder === 'function');
+      const canOpenFolder = !!(typeof window.backend?.openPluginsFolder === 'function');
       openBtn.classList.toggle('hidden', !canOpenFolder);
       openBtn.disabled = !canOpenFolder;
       openBtn.setAttribute('aria-label', t('pluginBtnOpenFolder'));
@@ -21666,7 +21921,7 @@
     }
     setPluginsHubError('', { announce: false });
     try {
-      const discovered = (window.backend && typeof window.backend.listPlugins === 'function')
+      const discovered = (typeof window.backend?.listPlugins === 'function')
         ? await window.backend.listPlugins()
         : [];
       const entries = Array.isArray(discovered) ? discovered : [];
@@ -22489,7 +22744,7 @@
     const saveFn = (snapshot) => {
       try { Promise.resolve(window.backend.saveQcThemeCache(JSON.stringify(snapshot))).catch(() => {}); } catch (_) {}
     };
-    if (window.ExtThemeSync && typeof window.ExtThemeSync.syncQcThemeIfNeeded === 'function') {
+    if (typeof window.ExtThemeSync?.syncQcThemeIfNeeded === 'function') {
       window.ExtThemeSync.syncQcThemeIfNeeded(window, saveFn);
       return;
     }
@@ -22516,7 +22771,7 @@
   if (window.__sykiPreload && window.__sykiPreload.ext && window.__sykiPreload.ext.hasUserCss && !window.__sykiPreload.ext.safeMode) {
     setTimeout(syncQcThemeCacheIfNeeded, BOOT_POLICY.deferredScriptDelayMs + 50);
   }
-  if (window.FileAnchor && typeof window.FileAnchor.init === 'function') {
+  if (typeof window.FileAnchor?.init === 'function') {
     window.FileAnchor.init();
   }
   scheduleDeferredBootScripts();

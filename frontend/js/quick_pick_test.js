@@ -506,6 +506,38 @@ async function run() {
     console.log('PASS: arrow, Home, and End keypresses execute zero querySelectorAll calls per keypress.');
   }
 
+  // 6. IME composition Enter and Escape (isComposing and keyCode 229) are ignored while non-composing keys work
+  {
+    const h = createHarness();
+    await h.api.openQuickPick('all');
+    assert.strictEqual(h.modal.classList.contains('hidden'), false, 'quick pick opens');
+
+    for (const imeEvent of [
+      { key: 'Enter', isComposing: true },
+      { key: 'Enter', keyCode: 229 },
+      { key: 'Escape', isComposing: true },
+      { key: 'Escape', keyCode: 229 }
+    ]) {
+      const ev = h.input.dispatch('keydown', imeEvent);
+      assert.strictEqual(h.modal.classList.contains('hidden'), false, `IME ${imeEvent.key} must not close quick pick`);
+      assert.strictEqual(h.getRanCommands().length, 0, `IME ${imeEvent.key} must not execute command`);
+      assert.strictEqual(ev.defaultPrevented, false, `IME ${imeEvent.key} must not preventDefault`);
+      assert.strictEqual(ev.propagationStopped, false, `IME ${imeEvent.key} must not stopPropagation`);
+    }
+
+    const escEv = h.input.dispatch('keydown', { key: 'Escape' });
+    assert.strictEqual(h.modal.classList.contains('hidden'), true, 'non-composing Escape closes quick pick');
+    assert.strictEqual(escEv.defaultPrevented, true);
+    assert.strictEqual(escEv.propagationStopped, true);
+
+    await h.api.openQuickPick('all');
+    const enterEv = h.input.dispatch('keydown', { key: 'Enter' });
+    assert.strictEqual(h.modal.classList.contains('hidden'), true, 'non-composing Enter closes quick pick');
+    assert.strictEqual(h.getRanCommands().length, 1, 'non-composing Enter executes selected command');
+    assert.strictEqual(enterEv.defaultPrevented, true);
+    console.log('PASS: IME composition Enter and Escape are ignored in quickPickInput while non-composing keys work.');
+  }
+
   console.log('\nAll quick_pick regression tests PASSED!');
 }
 

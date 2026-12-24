@@ -1372,6 +1372,59 @@ pub fn transcribe_cached_file_with_config(
     res
 }
 
+pub fn transcribe_cached_file_outcome_json(
+    data_dir: &Path,
+    cache_path: &Path,
+    voice_config_json: &str,
+) -> Result<Value, String> {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+    let confined_str = if confined.is_file() {
+        confined.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    };
+    let payload =
+        match transcribe_cached_file_with_config(data_dir, &confined, voice_config_json, false) {
+            Ok(text) if text.trim().is_empty() => {
+                syki_core::voice_error::build_voice_cache_outcome_payload(
+                    "",
+                    NO_SPEECH_ERROR_MSG,
+                    Some(syki_core::voice_error::SPEECH_NO_SPEECH),
+                    true,
+                    &confined_str,
+                    None,
+                )
+            }
+            Ok(text) => syki_core::voice_error::build_voice_cache_outcome_payload(
+                &text,
+                "",
+                None,
+                false,
+                &confined_str,
+                None,
+            ),
+            Err(err) if is_no_speech_error(&err) => {
+                syki_core::voice_error::build_voice_cache_outcome_payload(
+                    "",
+                    &err,
+                    Some(syki_core::voice_error::SPEECH_NO_SPEECH),
+                    true,
+                    &confined_str,
+                    None,
+                )
+            }
+            Err(err) => syki_core::voice_error::build_voice_cache_outcome_payload(
+                "",
+                &err,
+                None,
+                false,
+                &confined_str,
+                None,
+            ),
+        };
+    Ok(payload)
+}
+
 pub fn transcribe_audio_async(
     data_dir: PathBuf,
     req_id: String,
@@ -1812,6 +1865,30 @@ mod tests {
             );
         }
         assert!(redacted.contains("mode=fast"));
+    }
+
+    #[test]
+    fn transcribe_cached_file_outcome_json_rejects_outside_and_structures_missing_file() {
+        let dir = tmp_dir("outcome-json");
+        let outside = dir.join("outside.wav");
+        std::fs::write(&outside, b"RIFF").unwrap();
+        assert!(
+            transcribe_cached_file_outcome_json(&dir, &outside, "{}").is_err(),
+            "outside path must be rejected"
+        );
+
+        let cache_dir = syki_core::speech::voice_cache::voice_cache_dir(&dir);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let missing = cache_dir.join("missing.wav");
+        let payload = transcribe_cached_file_outcome_json(&dir, &missing, "{}")
+            .expect("missing confined cache returns structured failure outcome");
+        assert_eq!(payload["text"], json!(""));
+        assert_eq!(payload["partial"], json!(false));
+        assert_eq!(payload["noSpeech"], json!(false));
+        assert!(!payload["error"].as_str().unwrap_or("").is_empty());
+        assert_eq!(payload["failedChunks"], json!([]));
+        assert_eq!(payload["cachePath"], json!(""));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

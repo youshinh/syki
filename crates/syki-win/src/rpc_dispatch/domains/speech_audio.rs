@@ -127,18 +127,16 @@ fn handle_transcribe_voice_cache(state: &CoreState, req: &RpcRequest) -> RpcResp
     if let Err(e) = dialogs::validate_local_path(p) {
         return RpcResponse::err(&req.id, e);
     }
-    match speech::transcribe_cached_file_with_config(
+    if let Err(e) = speech::resolve_confined_voice_cache_path(&state.workspace.env.data_dir, p) {
+        return RpcResponse::err(&req.id, e);
+    }
+    let outcome = speech::transcribe_cached_file_outcome_with_config(
         &state.workspace.env.data_dir,
         p,
         &voice_cfg,
-        true,
-    ) {
-        Ok(t) => RpcResponse::ok(&req.id, json!(t)),
-        Err(e) => {
-            let detail = speech::error_detail(&e, None);
-            RpcResponse::err_with_detail(&req.id, e, detail)
-        }
-    }
+        false,
+    );
+    RpcResponse::ok(&req.id, outcome.to_transcribe_cache_payload())
 }
 
 fn handle_retry_voice_cache_async(state: &CoreState, req: &RpcRequest) -> RpcResponse {

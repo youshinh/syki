@@ -358,6 +358,7 @@ impl IpcPipeServer {
         F: Fn(IpcEnvelope) -> IpcReply + Send + Sync + 'static,
     {
         let pipe_name = pipe_name_for(env);
+        let _ = super::cleanup_stale_ipc_payloads(env);
         let socket_path = PathBuf::from(&pipe_name);
         let socket_dir = socket_path
             .parent()
@@ -488,6 +489,7 @@ mod tests {
             params: json!({}),
             content: String::new(),
             path: String::new(),
+            payload_path: String::new(),
             cwd: String::new(),
             headless: false,
         };

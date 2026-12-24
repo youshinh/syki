@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, getShortcutsListBody, formatShortcutForDisplay, normalizeComboForCompare, isReservedSystemShortcut, getEffectiveShortcut, getAllShortcutActionKeys, customConfirm, isMac, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, updateCheckAtStartup, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig, isImeComposingKey, customConfirm, createTab, armAutoSave, renderTabs
     } = H;
 
   async function refreshSendToStatus() {
@@ -241,14 +241,6 @@
     const c = ensureGhostController();
     return c ? c.refresh(opts) : Promise.resolve();
   }
-  function startGhostInstall() {
-    const c = ensureGhostController();
-    return c ? c.startInstall() : Promise.resolve();
-  }
-  function executeRemoveGhost() {
-    const c = ensureGhostController();
-    return c ? c.remove() : Promise.resolve();
-  }
   function bindGhostLocalButtons() {
     const c = ensureGhostController();
     if (c) c.bindButtons();
@@ -312,14 +304,6 @@
   function refreshDecisionLocalUi(opts) {
     const c = ensureDecisionController();
     return c ? c.refresh(opts) : Promise.resolve();
-  }
-  function startDecisionInstall() {
-    const c = ensureDecisionController();
-    return c ? c.startInstall() : Promise.resolve();
-  }
-  function executeRemoveDecision() {
-    const c = ensureDecisionController();
-    return c ? c.remove() : Promise.resolve();
   }
   function bindDecisionLocalButtons() {
     const c = ensureDecisionController();
@@ -527,14 +511,6 @@
   function refreshLiteLocalUi(opts) {
     const c = ensureLiteController();
     return c ? c.refresh(opts) : Promise.resolve();
-  }
-  function startLiteInstallFromSettings() {
-    const c = ensureLiteController();
-    return c ? c.startInstall() : Promise.resolve();
-  }
-  function executeRemoveLite() {
-    const c = ensureLiteController();
-    return c ? c.remove() : Promise.resolve();
   }
 
   let diagramController = null;
@@ -964,16 +940,6 @@
     }
   }
 
-  function startDiagramInstallFromSettings() {
-    const c = ensureDiagramController();
-    return c ? c.startInstall({ fromAskBar: false }) : Promise.resolve();
-  }
-
-  function executeRemoveDiagram() {
-    const c = ensureDiagramController();
-    return c ? c.remove() : Promise.resolve();
-  }
-
   function bindLiteLocalButtons() {
     const lite = ensureLiteController();
     if (lite) lite.bindButtons();
@@ -1265,6 +1231,7 @@
       if (dictTermEl) {
         dictTermEl.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
+            if (isImeComposingKey(e)) return;
             e.preventDefault();
             e.stopPropagation();
             addPendingPiiDictionaryEntry();
@@ -1373,14 +1340,6 @@
     return piiFilterController;
   }
 
-  function startPiiFilterInstall() {
-    const c = ensurePiiFilterController();
-    return c ? c.startInstall() : Promise.resolve();
-  }
-  function executeRemovePiiFilter() {
-    const c = ensurePiiFilterController();
-    return c ? c.remove() : Promise.resolve();
-  }
   function refreshPiiFilterLocalUi(opts) {
     const c = ensurePiiFilterController();
     return c ? c.refresh(opts) : Promise.resolve();
@@ -1428,148 +1387,19 @@
     lineEl.textContent = key ? t('llmProtocolDetected', { protocol: t(key) }) : t('llmProtocolUnknown');
   }
 
-  const TEXT_PROVIDER_PRESETS = {
-    gemini: {
-      baseUrl: 'https://generativelanguage.googleapis.com',
-      defaultModel: 'gemini-3.8-flash',
-      fastModel: 'gemini-3.5-flash-lite',
-      thinkingModel: 'gemini-4-argon',
-      models: [
-        { id: 'gemini-4-argon', label: 'Gemini 4 Argon (Google Cloud / Coding & Reasoning)' },
-        { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Google Cloud / Fast Daily & Agentic)' },
-        { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Google Cloud / Fast & High Quality)' },
-        { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Google Cloud / Free Tier & Light)' },
-        { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview (Google Cloud / Deep Reasoning)' }
-      ]
-    },
-    openai: {
-      baseUrl: 'https://api.openai.com/v1',
-      defaultModel: 'gpt-6.1-sol',
-      fastModel: 'gpt-6-luna',
-      thinkingModel: 'gpt-6-astra',
-      models: [
-        { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol (OpenAI / Balanced Flagship)' },
-        { id: 'gpt-6-astra', label: 'GPT-6 Astra (OpenAI / Complex Reasoning & Agents)' },
-        { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra (OpenAI / Visual & Writing)' },
-        { id: 'gpt-6-luna', label: 'GPT-6 Luna (OpenAI / Fast & Cost Effective)' }
-      ]
-    },
-    claude: {
-      baseUrl: 'https://openrouter.ai/api/v1',
-      defaultModel: 'anthropic/claude-sonnet-5-5',
-      fastModel: 'anthropic/claude-haiku-5-5',
-      thinkingModel: 'anthropic/claude-opus-5-5',
-      models: [
-        { id: 'anthropic/claude-sonnet-5-5', label: 'Claude 5.5 Sonnet (Anthropic / Coding & Writing)' },
-        { id: 'anthropic/claude-haiku-5-5', label: 'Claude 5.5 Haiku (Anthropic / Ultra Fast)' },
-        { id: 'anthropic/claude-opus-5-5', label: 'Claude 5.5 Opus (Anthropic / Heavy Knowledge Work)' },
-        { id: 'anthropic/claude-fable-5-2', label: 'Claude 5.2 Fable (Anthropic / Top-Tier Reasoning)' }
-      ]
-    },
-    sakana: {
-      baseUrl: 'https://openrouter.ai/api/v1',
-      defaultModel: 'sakana/evollm-jp-v1-7b',
-      models: [
-        { id: 'sakana/evollm-jp-v1-7b', label: 'EvoLLM-JP (Sakana AI / Japanese Evolutionary Model)' }
-      ]
-    },
-    deepseek: {
-      baseUrl: 'https://api.deepseek.com/v1',
-      defaultModel: 'deepseek-chat',
-      fastModel: 'deepseek-chat',
-      thinkingModel: 'deepseek-reasoner',
-      models: [
-        { id: 'deepseek-chat', label: 'DeepSeek-V4 (DeepSeek / High Performance & Low Cost)' },
-        { id: 'deepseek-reasoner', label: 'DeepSeek-R1 (DeepSeek / Deep Reasoning)' }
-      ]
-    },
-    qwen: {
-      baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-      defaultModel: 'qwen-plus',
-      fastModel: 'qwen-turbo',
-      thinkingModel: 'qwen-max',
-      models: [
-        { id: 'qwen-plus', label: 'Qwen 3.6 Plus (Alibaba / Balanced)' },
-        { id: 'qwen-max', label: 'Qwen Max (Alibaba / Flagship)' },
-        { id: 'qwen-turbo', label: 'Qwen Turbo (Alibaba / Fast)' },
-        { id: 'qwen-coder-plus', label: 'Qwen Coder Plus (Alibaba / Code Specialist)' }
-      ]
-    },
-    moonshot: {
-      baseUrl: 'https://api.moonshot.cn/v1',
-      defaultModel: 'moonshot-v1-8k',
-      models: [
-        { id: 'moonshot-v1-8k', label: 'Moonshot Kimi v1 8K (Moonshot AI)' },
-        { id: 'moonshot-v1-32k', label: 'Moonshot Kimi v1 32K (Moonshot AI / Long Context)' },
-        { id: 'moonshot-v1-128k', label: 'Moonshot Kimi v1 128K (Moonshot AI / Extra Long)' }
-      ]
-    },
-    mistral: {
-      baseUrl: 'https://api.mistral.ai/v1',
-      defaultModel: 'mistral-large-latest',
-      fastModel: 'mistral-small-latest',
-      thinkingModel: 'mistral-large-latest',
-      models: [
-        { id: 'mistral-large-latest', label: 'Mistral Large (Mistral AI / Flagship)' },
-        { id: 'mistral-small-latest', label: 'Mistral Small (Mistral AI / Fast)' },
-        { id: 'codestral-latest', label: 'Codestral (Mistral AI / Coding Specialist)' }
-      ]
-    },
-    openrouter: {
-      baseUrl: 'https://openrouter.ai/api/v1',
-      defaultModel: 'google/gemini-3.8-flash',
-      fastModel: 'google/gemini-4-hydrogen',
-      thinkingModel: 'google/gemini-4-argon',
-      models: [
-        { id: 'google/gemini-4-argon', label: 'Gemini 4 Argon (OpenRouter)' },
-        { id: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (OpenRouter)' },
-        { id: 'google/gemini-3.8-flash', label: 'Gemini 3.8 Flash (OpenRouter)' },
-        { id: 'anthropic/claude-sonnet-5-5', label: 'Claude 5.5 Sonnet (OpenRouter)' },
-        { id: 'openai/gpt-6.1-sol', label: 'GPT-6.1 Sol (OpenRouter)' },
-        { id: 'deepseek/deepseek-chat', label: 'DeepSeek V4 (OpenRouter)' },
-        { id: 'meta-llama/llama-4-maverick', label: 'Llama 4 Maverick (Meta / OpenRouter)' }
-      ]
-    },
-    groq: {
-      baseUrl: 'https://api.groq.com/openai/v1',
-      defaultModel: 'llama-4-maverick-17b-128e-instruct',
-      models: [
-        { id: 'llama-4-maverick-17b-128e-instruct', label: 'Llama 4 Maverick 17B (Meta via Groq / Ultra Fast)' },
-        { id: 'llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B (Meta via Groq / Long Context)' },
-        { id: 'qwen-3-32b', label: 'Qwen 3 32B (Alibaba via Groq)' }
-      ]
-    },
-    ollama: {
-      baseUrl: 'http://localhost:11434',
-      defaultModel: 'gemma4:latest',
-      fastModel: 'qwen3:latest',
-      thinkingModel: 'deepseek-r1:latest',
-      models: [
-        { id: 'gemma4:latest', label: 'Gemma 4 (Ollama / Local Google Open Weights)' },
-        { id: 'qwen3:latest', label: 'Qwen 3 (Ollama / Local Japanese & Coding)' },
-        { id: 'llama4:latest', label: 'Llama 4 (Ollama / Meta)' },
-        { id: 'deepseek-r1:latest', label: 'DeepSeek R1 (Ollama / Reasoning)' }
-      ]
-    },
-    lmstudio: {
-      baseUrl: 'http://localhost:1234/v1',
-      defaultModel: 'local-model',
-      models: [
-        { id: 'local-model', label: 'Currently loaded model in LM Studio' }
-      ]
-    },
-    'syki-lite': {
-      baseUrl: 'syki-lite://local',
-      defaultModel: 'syki-lite-v7',
-      fastModel: 'syki-lite-v7-mini',
-      thinkingModel: 'syki-lite-v7',
-      models: [
-        { id: 'syki-lite-v7', label: 'syki-lite v7 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
-        { id: 'syki-lite-v7-mini', label: 'syki-lite v7-mini (Qwen3.5-2B edama / Q4_K_M Ultra-Light)' },
-        { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Legacy)' }
-      ]
-    }
+  const SYKI_LITE_PRESET = {
+    baseUrl: 'syki-lite://local',
+    defaultModel: 'syki-lite-v7',
+    fastModel: 'syki-lite-v7-mini',
+    thinkingModel: 'syki-lite-v7',
   };
+  const TEXT_PROVIDER_PRESETS = new Proxy({}, {
+    get(_t, k) {
+      const map = window.SykiSettingsModal && window.SykiSettingsModal.TEXT_PROVIDER_PRESETS;
+      if (map && Object.prototype.hasOwnProperty.call(map, k)) return map[k];
+      return k === 'syki-lite' ? SYKI_LITE_PRESET : undefined;
+    },
+  });
 
   function syncTextProviderSelect() {
     const sel = document.getElementById('cfg-text-provider');
@@ -1606,217 +1436,28 @@
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
   }
 
-  function updateModelSuggestionsList(models, datalistId = 'text-model-suggestions') {
-    const dl = document.getElementById(datalistId);
-    if (!dl || !Array.isArray(models)) return;
-    dl.innerHTML = '';
-    models.forEach(m => {
-      const opt = document.createElement('option');
-      opt.value = m.id || m.name || m;
-      if (m.label) opt.textContent = m.label;
-      dl.appendChild(opt);
-    });
-  }
-
-  function bindSettingsProviderControls() {
-    const cfgTextProviderEl = document.getElementById('cfg-text-provider');
-    if (cfgTextProviderEl) {
-      cfgTextProviderEl.addEventListener('change', () => {
-        const val = cfgTextProviderEl.value;
-        const preset = TEXT_PROVIDER_PRESETS[val];
-        if (!preset) return;
-        const baseUrlInput = document.getElementById('cfg-base-url');
-        const modelInput = document.getElementById('cfg-model');
-        const fastModelInput = document.getElementById('cfg-fast-model');
-        const thinkingModelInput = document.getElementById('cfg-thinking-model');
-        if (baseUrlInput) baseUrlInput.value = preset.baseUrl;
-        if (modelInput && val !== 'custom') {
-          modelInput.value = preset.defaultModel;
-        }
-        const fastProviderEl = document.getElementById('cfg-fast-provider');
-        const thinkingProviderEl = document.getElementById('cfg-thinking-provider');
-        if (fastModelInput && val !== 'custom' && (!fastProviderEl || fastProviderEl.value === 'inherit')) {
-          fastModelInput.value = preset.fastModel || preset.defaultModel || '';
-        }
-        if (thinkingModelInput && val !== 'custom' && (!thinkingProviderEl || thinkingProviderEl.value === 'inherit')) {
-          thinkingModelInput.value = preset.thinkingModel || preset.defaultModel || '';
-        }
-        updateModelSuggestionsList(preset.models, 'text-model-suggestions');
-        if (!fastProviderEl || fastProviderEl.value === 'inherit') {
-          updateModelSuggestionsList(preset.models, 'fast-model-suggestions');
-        }
-        if (!thinkingProviderEl || thinkingProviderEl.value === 'inherit') {
-          updateModelSuggestionsList(preset.models, 'thinking-model-suggestions');
-        }
-        syncCloudQuickPickChips(val);
-        debouncedUpdateLLMProviderDetection();
+  function bindSettingsProviderAndModelControls() {
+    if (window.SykiSettingsModal && typeof window.SykiSettingsModal.bindProviderAndModelControls === 'function') {
+      window.SykiSettingsModal.bindProviderAndModelControls({
+        S,
+        getPlatformCapabilities: () => S.platformCapabilities,
+        hasPersistedImeGuardianSetting: () => S.hasPersistedImeGuardianSetting,
+        t,
+        loadScript,
+        borrowedApiKey,
+        showMessage,
+        syncCloudQuickPickChips,
+        applyLanguage,
+        onProviderChanged: () => {
+          const ctrl = ensureSettingsModal();
+          if (ctrl && typeof ctrl.debouncedUpdateLLMProviderDetection === 'function') ctrl.debouncedUpdateLLMProviderDetection();
+        },
+        onModelBaseUrlApplied: () => {
+          syncTextProviderSelect();
+          const ctrl = ensureSettingsModal();
+          if (ctrl && typeof ctrl.debouncedUpdateLLMProviderDetection === 'function') ctrl.debouncedUpdateLLMProviderDetection();
+        },
       });
-    }
-    const quickPicksEl = document.getElementById('ai-cloud-quick-picks');
-    if (quickPicksEl && !quickPicksEl.dataset.bound) {
-      quickPicksEl.dataset.bound = '1';
-      quickPicksEl.addEventListener('click', (e) => {
-        const chip = e.target && e.target.closest ? e.target.closest('.ai-cloud-chip[data-provider]') : null;
-        if (!chip) return;
-        const provider = chip.getAttribute('data-provider');
-        const provSel = document.getElementById('cfg-text-provider');
-        if (provSel && provider) {
-          provSel.value = provider;
-          provSel.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        syncCloudQuickPickChips(provider);
-        const keyInput = document.getElementById('cfg-api-key');
-        if (keyInput) keyInput.focus();
-      });
-    }
-    bindTierProviderSelect('cfg-fast-provider', 'cfg-fast-url', 'cfg-fast-model', 'cfg-fast-key', 'fast-model-suggestions', 'fastModel');
-    bindTierProviderSelect('cfg-thinking-provider', 'cfg-thinking-url', 'cfg-thinking-model', 'cfg-thinking-key', 'thinking-model-suggestions', 'thinkingModel');
-    bindModelBaseUrlAutoFill('cfg-model', 'cfg-base-url', 'llm', (url) => {
-      syncTextProviderDropdown(url);
-      debouncedUpdateLLMProviderDetection();
-    });
-    bindModelBaseUrlAutoFill('cfg-auto-model', 'cfg-auto-base-url', 'llm');
-    bindModelBaseUrlAutoFill('cfg-action-model', 'cfg-action-base-url', 'action');
-    bindModelBaseUrlAutoFill('cfg-vision-model', 'cfg-vision-base-url', 'llm');
-    bindModelBaseUrlAutoFill('cfg-semantic-model', 'cfg-semantic-base-url', 'embed');
-  }
-
-  function bindTierProviderSelect(selectId, urlId, modelId, keyId, datalistId, tierKey) {
-    const selEl = document.getElementById(selectId);
-    if (!selEl) return;
-    selEl.addEventListener('change', () => {
-      const val = selEl.value;
-      const urlEl = document.getElementById(urlId);
-      const modelEl = document.getElementById(modelId);
-      const keyEl = document.getElementById(keyId);
-      if (val === 'inherit') {
-        if (urlEl) urlEl.value = '';
-        if (keyEl) keyEl.value = '';
-        const stdProvider = document.getElementById('cfg-text-provider')?.value;
-        const stdPreset = TEXT_PROVIDER_PRESETS[stdProvider];
-        if (modelEl && stdPreset && stdProvider !== 'custom') {
-          modelEl.value = stdPreset[tierKey] || stdPreset.defaultModel || '';
-          updateModelSuggestionsList(stdPreset.models, datalistId);
-        }
-        return;
-      }
-      const preset = TEXT_PROVIDER_PRESETS[val];
-      if (!preset) return;
-      if (urlEl) urlEl.value = preset.baseUrl || '';
-      if (modelEl) modelEl.value = preset[tierKey] || preset.defaultModel || '';
-      updateModelSuggestionsList(preset.models, datalistId);
-    });
-  }
-
-  function bindModelBaseUrlAutoFill(modelId, baseUrlId, kind, onApplied) {
-    const modelEl = document.getElementById(modelId);
-    const baseEl = document.getElementById(baseUrlId);
-    if (!modelEl || !baseEl) return;
-    const apply = () => {
-      if (!window.SykiSettingsModal) return;
-      const inferred = window.SykiSettingsModal.inferBaseUrlForModel(modelEl.value, { kind });
-      if (!window.SykiSettingsModal.shouldAutoFillBaseUrl(baseEl.value, inferred)) return;
-      if (baseEl.value.trim() === inferred) return;
-      baseEl.value = inferred;
-      baseEl.dispatchEvent(new Event('input', { bubbles: true }));
-      baseEl.dispatchEvent(new Event('change', { bubbles: true }));
-      if (onApplied) onApplied(inferred);
-    };
-    modelEl.addEventListener('input', apply);
-    modelEl.addEventListener('change', apply);
-    modelEl.addEventListener('blur', apply);
-  }
-
-  const GEMINI_BASE = 'https://generativelanguage.googleapis.com';
-  const ensureModelList = () => window.ModelList ? Promise.resolve() : loadScript('js/model_list.js?v=1.0.1');
-  const settingValue = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  const textEndpoint = () => ({ baseUrl: settingValue('cfg-base-url'), apiKey: settingValue('cfg-api-key') });
-  const visionEndpoint = () => {
-    const baseUrl = settingValue('cfg-vision-base-url') || GEMINI_BASE;
-    return { baseUrl, apiKey: settingValue('cfg-vision-api-key') || borrowedApiKey(baseUrl, [textEndpoint()]) };
-  };
-  const imageEndpoint = () => ({
-    baseUrl: GEMINI_BASE,
-    apiKey: settingValue('cfg-image-api-key') || borrowedApiKey(GEMINI_BASE, [visionEndpoint(), textEndpoint()])
-  });
-  const semanticEndpoint = () => ({ baseUrl: settingValue('cfg-semantic-base-url') || 'http://localhost:11434', apiKey: settingValue('cfg-semantic-api-key') });
-  const fastEndpoint = () => ({
-    baseUrl: settingValue('cfg-fast-url') || settingValue('cfg-base-url'),
-    apiKey: settingValue('cfg-fast-key') || settingValue('cfg-api-key')
-  });
-  const thinkingEndpoint = () => ({
-    baseUrl: settingValue('cfg-thinking-url') || settingValue('cfg-base-url'),
-    apiKey: settingValue('cfg-thinking-key') || settingValue('cfg-api-key')
-  });
-  const syncTierPresetSuggestionsOnFocus = (providerSelectId, datalistId) => {
-    const sel = document.getElementById(providerSelectId);
-    const prov = (!sel || sel.value === 'inherit') ? (document.getElementById('cfg-text-provider')?.value || '') : sel.value;
-    const preset = TEXT_PROVIDER_PRESETS[prov];
-    if (preset && Array.isArray(preset.models)) {
-      updateModelSuggestionsList(preset.models, datalistId);
-    }
-  };
-
-  function bindSettingsModelListControls() {
-    const textModelField = { input: document.getElementById('cfg-model'), kind: 'text', endpoint: textEndpoint };
-    [
-      textModelField,
-      { input: document.getElementById('cfg-fast-model'), kind: 'text', tier: 'fast', endpoint: fastEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-fast-provider', 'fast-model-suggestions') },
-      { input: document.getElementById('cfg-thinking-model'), kind: 'text', tier: 'thinking', endpoint: thinkingEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-thinking-provider', 'thinking-model-suggestions') },
-      { input: document.getElementById('cfg-vision-model'), kind: 'text', endpoint: visionEndpoint },
-      { input: document.getElementById('cfg-voice-model-rt'), kind: 'voice', endpoint: visionEndpoint },
-      { input: document.getElementById('cfg-voice-model-bt'), kind: 'voice', endpoint: visionEndpoint },
-      { input: document.getElementById('cfg-voice-refine-model'), kind: 'text', endpoint: visionEndpoint },
-      { input: document.getElementById('cfg-image-model'), kind: 'image', endpoint: imageEndpoint },
-      { input: document.getElementById('cfg-semantic-model'), kind: 'embed', endpoint: semanticEndpoint }
-    ].forEach(field => {
-      if (field.input) field.input.addEventListener('focus', () => {
-        if (field.onFocus) field.onFocus();
-        ensureModelList().then(() => ModelList.refreshIfStale(field), () => {});
-      });
-    });
-
-    const btnFetchModelsEl = document.getElementById('btn-fetch-models');
-    if (btnFetchModelsEl) {
-      btnFetchModelsEl.addEventListener('click', async () => {
-        if (!textEndpoint().baseUrl) {
-          showMessage(t('pleaseEnterBaseUrl') || 'Base URLを入力してください', 3000, { important: true });
-          return;
-        }
-        btnFetchModelsEl.disabled = true;
-        const originalText = btnFetchModelsEl.textContent;
-        btnFetchModelsEl.textContent = '⏳ Fetching...';
-        try {
-          await ensureModelList();
-          const n = await ModelList.refresh(textModelField);
-          if (n > 0) {
-            showMessage(`Found ${n} models! Model list updated.`, 3000);
-            const modelInput = textModelField.input;
-            if (modelInput && !modelInput.value.trim() && modelInput.list && modelInput.list.options[0]) {
-              modelInput.value = modelInput.list.options[0].value;
-            }
-          } else {
-            showMessage('No models returned from endpoint.', 3000, { important: true });
-          }
-        } catch (err) {
-          showMessage(`Fetch models failed: ${err.message || String(err)}`, 4000, { important: true });
-        } finally {
-          btnFetchModelsEl.disabled = false;
-          btnFetchModelsEl.textContent = originalText;
-        }
-      });
-    }
-
-    const cfgLanguageSelect = document.getElementById('cfg-language');
-    if (cfgLanguageSelect) {
-      cfgLanguageSelect.onchange = () => {
-        S.config.general.language = cfgLanguageSelect.value;
-        const imeCheckbox = document.getElementById('cfg-ime-guardian');
-        if (imeCheckbox && S.platformCapabilities.nativeImeSwitch !== false && !S.hasPersistedImeGuardianSetting) {
-          imeCheckbox.checked = (cfgLanguageSelect.value === 'ja');
-        }
-        applyLanguage();
-      };
     }
   }
 
@@ -2148,8 +1789,7 @@
     bindDecisionLocalButtons();
     bindLiteLocalButtons();
     bindPiiFilterLocalButtons();
-    bindSettingsProviderControls();
-    bindSettingsModelListControls();
+    bindSettingsProviderAndModelControls();
     wireAppearanceControls();
     if (typeof bindPluginsHubToolbarOnce === 'function') {
       bindPluginsHubToolbarOnce();
@@ -2523,10 +2163,6 @@
   let updateNoticeQueuedFor = ''; // the version whose "newer version" notice is on screen or waiting its turn (see showStartupNotice)
   let appVersionCache = '';
 
-  function updateCheckAtStartup() {
-    return !(S.config.general && S.config.general.checkUpdates === false);
-  }
-
   async function appVersionString() {
     let currentVersion = '2.0.14';
     if (window.backend && typeof window.backend.getAppVersion === 'function') {
@@ -2858,374 +2494,229 @@
     if (first && typeof first.focus === 'function') first.focus();
   }
 
+  // Pending Voice Recovery Banner (AAA)
+  let voiceRecoveryBarA11y = null;
+  async function checkPendingVoiceCaches() {
+    const be = window.backend;
+    if (!be || typeof be.listVoiceCaches !== 'function') return;
+    try {
+      const caches = await be.listVoiceCaches();
+      if (!Array.isArray(caches) || !caches.length) return;
 
-  const SHORTCUT_GROUPS = [
-    ['shortcutGroupFile', [['newTab','shortcutActionNewTab'],['openFile','shortcutActionOpenFile'],['openFolder','shortcutActionOpenFolder'],['saveFile','shortcutActionSaveFile'],['saveFileAs','shortcutActionSaveFileAs'],['closeTab','shortcutActionCloseTab'],['reopenClosedTab','shortcutActionReopenClosedTab'],['exportPlainText','shortcutActionExportPlainText']]],
-    ['shortcutGroupEdit', [['find','shortcutActionFind'],['searchScraps','searchScrapsTitle'],['replace','shortcutActionReplace'],['gotoLine','shortcutActionGotoLine'],['gotoHeading','shortcutActionGotoHeading'],['quickPick','shortcutActionQuickPick'],['insertDate','shortcutActionInsertDate']]],
-    ['shortcutGroupFormat', [['formatBold','shortcutActionFormatBold'],['formatItalic','shortcutActionFormatItalic'],['formatStrikethrough','shortcutActionFormatStrikethrough'],['formatInlineCode','shortcutActionFormatInlineCode'],['formatLink','shortcutActionFormatLink'],['formatHeading1','shortcutActionFormatHeading1'],['formatHeading2','shortcutActionFormatHeading2'],['formatHeading3','shortcutActionFormatHeading3'],['formatHeading4','shortcutActionFormatHeading4'],['formatHeading5','shortcutActionFormatHeading5'],['formatHeading6','shortcutActionFormatHeading6'],['formatBulletList','shortcutActionFormatBulletList'],['formatOrderedList','shortcutActionFormatOrderedList'],['formatTaskList','shortcutActionFormatTaskList']]],
-    ['shortcutGroupLine', [['moveLineUp','shortcutActionMoveLineUp'],['moveLineDown','shortcutActionMoveLineDown'],['duplicateLineUp','shortcutActionDuplicateLineUp'],['duplicateLineDown','shortcutActionDuplicateLineDown'],['deleteLine','shortcutActionDeleteLine'],['insertLineBelow','shortcutActionInsertLineBelow'],['insertLineAbove','shortcutActionInsertLineAbove'],['commentToggle','shortcutActionCommentToggle']]],
-    ['shortcutGroupResult', [['resultNext','shortcutActionResultNext'],['resultPrev','shortcutActionResultPrev'],['resultCopy','shortcutActionResultCopy'],['resultDelete','shortcutActionResultDelete'],['resultConfirm','shortcutActionResultConfirm']]],
-    ['shortcutGroupCLI', [['commandBar','shortcutActionCommandBar'],['runCliFilter','shortcutActionRunCliFilter'],['runAiCli','shortcutActionRunAiCli']]],
-    ['shortcutGroupView', [['togglePreview','shortcutActionTogglePreview'],['previewToSide','shortcutActionPreviewToSide'],['toggleSplit','shortcutActionToggleSplit'],['zenMode','shortcutActionZenMode'],['focusChrome','shortcutActionFocusChrome'],['toggleFullscreen','shortcutActionToggleFullscreen'],['toggleMaximize','shortcutActionToggleMaximize'],['minimize','shortcutActionMinimize'],['globalSummon','shortcutActionGlobalSummon','updateGlobalShortcut','globalHotkey'],['quickCapture','shortcutActionQuickCapture','openQuickCapture','globalHotkey']]],
-    ['shortcutGroupAI', [['inlinePrompt','shortcutActionInlinePrompt','queryLLMAsync'],['rewriteSelection','shortcutActionRewriteSelection','queryLLMAsync'],['aiCorrection','shortcutActionAICorrection','queryLLMAsync'],['convertMermaid','shortcutActionConvertMermaid','queryLLMAsync'],['mermaidToImage','shortcutActionMermaidToImage','generateImageAsync'],['voiceInput','shortcutActionVoiceInput'],['voiceInputRaw','shortcutActionVoiceInputRaw'],['voiceRefineToggle','shortcutActionVoiceRefineToggle']]],
-    ['shortcutGroupGeneral', [['openSettings','shortcutActionOpenSettings']]]
-  ].map(([titleKey, list]) => ({
-    titleKey,
-    actions: list.map(([key, labelKey, needsBackend, needsCapability]) => Object.assign(
-      { key, labelKey },
-      needsBackend ? { needsBackend } : null,
-      needsCapability ? { needsCapability } : null
-    ))
-  }));
+      await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
+      const byId = (id) => document.getElementById(id);
+      const bar = byId('voice-recovery-bar');
+      const textEl = byId('voice-recovery-text');
+      const progressWrap = byId('voice-recovery-progress-wrap');
+      const progressEl = byId('voice-recovery-progress');
+      const btnTranscribe = byId('btn-voice-recovery-transcribe');
+      const btnRetry = byId('btn-voice-recovery-retry');
+      const btnSettings = byId('btn-voice-recovery-settings');
+      const btnCancel = byId('btn-voice-recovery-cancel');
+      const btnDiscard = byId('btn-voice-recovery-discard');
+      const btnClose = byId('btn-voice-recovery-close');
+      if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
 
-  function getActionLabelKey(actionKey) {
-    for (const group of SHORTCUT_GROUPS) {
-      const found = group.actions.find(a => a.key === actionKey);
-      if (found) return found.labelKey;
-    }
-    return actionKey;
-  }
+      let activeItems = caches.slice();
+      let running = false;
+      let cancelRequested = false;
 
-  function findShortcutConflict(comboStr, excludeKey) {
-    if (!comboStr) return null;
-    const norm = normalizeComboForCompare(comboStr);
-    for (const key of getAllShortcutActionKeys()) {
-      if (key === excludeKey) continue;
-      const existing = getEffectiveShortcut(key);
-      if (existing && normalizeComboForCompare(existing) === norm) return key;
-    }
-    return null;
-  }
+      const hideBar = () => {
+        const wasOpen = !bar.classList.contains('hidden');
+        if (running) cancelRequested = true;
+        bar.classList.add('hidden');
+        if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
+      };
 
-  function commitShortcutAssignment(actionKey, comboOrEmpty, conflictKeyToClear) {
-    if (!S.config.shortcuts) S.config.shortcuts = {};
-    if (conflictKeyToClear) {
-      S.config.shortcuts[conflictKeyToClear] = '';
-    }
-    S.config.shortcuts[actionKey] = comboOrEmpty;
-    clearShortcutParseCache();
-    S.shortcutsTableDirty = true;
-    renderShortcutsTable();
-    updateShortcutLabels();
-  }
+      if (voiceRecoveryBarA11y && typeof voiceRecoveryBarA11y.destroy === 'function') voiceRecoveryBarA11y.destroy();
+      voiceRecoveryBarA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
+        ? window.A11y.bindRecoverySurface(bar, { isOpen: () => !bar.classList.contains('hidden'), onClose: hideBar })
+        : null;
 
-  function getMatchingShortcutsForGroup(group, filterTerms) {
-    const groupTitle = t(group.titleKey);
-    const groupTitleLower = groupTitle.toLowerCase();
-    const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
-
-    const visibleActions = group.actions.filter(act => {
-      if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
-      if (act.needsCapability && S.platformCapabilities && S.platformCapabilities[act.needsCapability] === false) return false;
-      if (filterTerms.length === 0 || groupMatches) return true;
-      const actLabel = t(act.labelKey).toLowerCase();
-      const raw = ((S.config.shortcuts && S.config.shortcuts[act.key] !== undefined)
-        ? S.config.shortcuts[act.key]
-        : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
-      const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
-      return filterTerms.every(term => haystack.includes(term));
-    });
-    return ({ groupTitle, visibleActions });
-  }
-
-  function countMatchingShortcuts(query) {
-    const filterQuery = String(query || '').trim().toLowerCase();
-    const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
-    let total = 0;
-    SHORTCUT_GROUPS.forEach(group => {
-      const { visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
-      total += visibleActions.length;
-    });
-    return total;
-  }
-
-  function renderShortcutsTable(force) {
-    const shortcutsListBody = getShortcutsListBody();
-    if (!shortcutsListBody) return;
-    if (!force && S.shortcutsTableRendered && !S.shortcutsTableDirty && !S.activeRecordingAction) {
-      return;
-    }
-    const shortcutsHintEl = document.getElementById('shortcuts-hint');
-    if (shortcutsHintEl) {
-      shortcutsHintEl.textContent = S.activeRecordingAction ? t('shortcutRecordingHint') : t('shortcutsHint');
-    }
-
-    const filterInput = document.getElementById('cfg-shortcuts-filter');
-    const filterQuery = (filterInput && filterInput.value ? filterInput.value.trim().toLowerCase() : '');
-    const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
-
-    const fragment = document.createDocumentFragment();
-    let totalVisible = 0;
-
-    SHORTCUT_GROUPS.forEach(group => {
-      const { groupTitle, visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
-
-      if (visibleActions.length === 0) return;
-
-      const headerTr = document.createElement('tr');
-      headerTr.className = 'shortcut-category-row';
-      const headerTh = document.createElement('th');
-      headerTh.colSpan = 2;
-      headerTh.textContent = groupTitle;
-      headerTr.appendChild(headerTh);
-      fragment.appendChild(headerTr);
-
-      visibleActions.forEach(act => {
-        totalVisible++;
-        const tr = document.createElement('tr');
-        tr.className = 'shortcut-action-row';
-
-        const tdAction = document.createElement('td');
-        tdAction.textContent = t(act.labelKey);
-
-        const tdKey = document.createElement('td');
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'shortcut-key-btn';
-        if (S.activeRecordingAction === act.key) {
-          btn.classList.add('recording');
-          btn.textContent = t('shortcutPressKey');
-        } else {
-          const raw = (S.config.shortcuts && S.config.shortcuts[act.key] !== undefined)
-            ? S.config.shortcuts[act.key]
-            : (DEFAULT_SHORTCUTS[act.key] || '');
-          if (raw) {
-            btn.textContent = formatShortcutForDisplay(raw);
-          } else {
-            btn.classList.add('empty');
-            btn.textContent = t('shortcutUnassigned');
-            btn.title = t('shortcutClickToAssign');
-          }
+      const setBarMode = (mode) => {
+        const tg = (el, hide) => { if (el) el.classList.toggle('hidden', hide); };
+        tg(progressWrap, mode !== 'running' && mode !== 'failed');
+        btnTranscribe.classList.toggle('hidden', mode !== 'idle');
+        tg(btnRetry, mode !== 'failed');
+        tg(btnSettings, mode !== 'failed');
+        tg(btnCancel, mode !== 'running');
+        btnDiscard.classList.toggle('hidden', mode === 'running');
+        tg(btnClose, mode === 'running');
+        if (voiceRecoveryBarA11y) {
+          voiceRecoveryBarA11y.handoffFocus(
+            mode === 'running' ? [btnCancel]
+              : mode === 'failed' ? [btnRetry, btnSettings, btnDiscard, btnClose]
+                : [btnTranscribe, btnDiscard, btnClose]
+          );
         }
+      };
 
-        btn.onclick = (e) => {
-          e.stopPropagation();
-          if (S.activeRecordingAction === act.key) {
-            S.activeRecordingAction = null;
+      const renderIdle = () => {
+        const n = activeItems.length;
+        const latest = activeItems[0];
+        textEl.textContent = n === 1
+          ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
+          : t('voiceRecoveryMultiple', { count: String(n), timestamp: latest.timestamp, size: latest.sizeStr });
+        if (bar.classList.contains('hidden') && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
+        setBarMode('idle');
+        bar.classList.remove('hidden');
+      };
+
+      renderIdle();
+
+      if (btnClose) btnClose.onclick = hideBar;
+      if (btnSettings) btnSettings.onclick = () => openSettings('media');
+      if (btnCancel) btnCancel.onclick = () => {
+        if (!running) return;
+        cancelRequested = true;
+        btnCancel.disabled = true;
+      };
+
+      btnDiscard.onclick = async () => {
+        if (running) return;
+        if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(activeItems.length) })))) return;
+        try {
+          if (activeItems.length === caches.length && be.discardAllVoiceCaches) {
+            await be.discardAllVoiceCaches();
           } else {
-            S.activeRecordingAction = act.key;
+            for (const c of activeItems) await be.discardVoiceCache(c.path);
           }
-          renderShortcutsTable(true);
+          showMessage(t('voiceDiscardSuccess'), 2500);
+        } catch (e) {
+          showMessage(String((e && e.message) || e), 4000, { important: true });
+        }
+        hideBar();
+      };
+
+      const runBatch = async (itemsToRun) => {
+        if (running || !itemsToRun.length) return;
+        running = true;
+        cancelRequested = false;
+        if (btnCancel) btnCancel.disabled = false;
+        setBarMode('running');
+
+        const jobs = itemsToRun.map((item) => {
+          const isMtg = item.kind === 'meeting';
+          const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
+            ? window.VoiceInput.configJSON(S.config, { timeout: isMtg ? 300 : 0, profile: isMtg ? 'batch' : 'realtime' })
+            : '{}';
+          let engine = '';
+          try { engine = String((JSON.parse(voiceJSON) || {}).engine || '').trim(); } catch (_) {}
+          return { item, voiceJSON, isLocal: engine === 'whisper-local' };
+        });
+
+        const total = jobs.length;
+        if (progressEl) { progressEl.max = total; progressEl.value = 0; }
+
+        const concurrency = jobs.some(j => j.isLocal) ? 1 : Math.min(4, total);
+        const successResults = [];
+        const discardableItems = [];
+        const failedItems = [];
+        const started = new Array(total).fill(false);
+        let completed = 0;
+        let nextJobIdx = 0;
+
+        const normalizeOutcome = (raw) => {
+          if (typeof raw === 'string') {
+            const text = raw.trim();
+            return { kind: text ? 'success' : 'noSpeech', text };
+          }
+          if (!raw || typeof raw !== 'object') return { kind: 'noSpeech', text: '' };
+          const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+          const err = typeof raw.error === 'string' ? raw.error.trim() : '';
+          const noSpeech = raw.noSpeech === true || (typeof raw.errorCode === 'string' && raw.errorCode.trim() === 'SPEECH_NO_SPEECH');
+          if (noSpeech && !text) return { kind: 'noSpeech', text: '' };
+          if (!noSpeech && text && (raw.partial === true || err || (Array.isArray(raw.failedChunks) && raw.failedChunks.length > 0))) {
+            return { kind: 'partial', text };
+          }
+          return text && !err ? { kind: 'success', text } : { kind: 'failure', text };
         };
 
-        tdKey.appendChild(btn);
-        tr.appendChild(tdAction);
-        tr.appendChild(tdKey);
-        fragment.appendChild(tr);
-      });
-    });
+        const updateProgressUi = (cur) => {
+          if (progressEl) progressEl.value = completed;
+          const item = cur || (jobs[Math.min(completed, total - 1)] || {}).item || { timestamp: '', sizeStr: '' };
+          textEl.textContent = t(failedItems.length > 0 ? 'voiceRecoveryProgressWithFailed' : 'voiceRecoveryProgress', {
+            done: String(Math.min(completed + 1, total)),
+            total: String(total),
+            timestamp: item.timestamp || '',
+            size: item.sizeStr || '',
+            failed: String(failedItems.length)
+          });
+        };
 
-    if (totalVisible === 0 && filterQuery) {
-      const emptyTr = document.createElement('tr');
-      emptyTr.className = 'shortcut-empty-row';
-      const emptyTd = document.createElement('td');
-      emptyTd.colSpan = 2;
-      emptyTd.style.textAlign = 'center';
-      emptyTd.style.padding = '16px';
-      emptyTd.style.color = 'var(--text-muted)';
-      emptyTd.textContent = t('quickPickNoMatch') || 'No matching shortcuts';
-      emptyTr.appendChild(emptyTd);
-      fragment.appendChild(emptyTr);
-    }
+        updateProgressUi(jobs[0].item);
 
-    shortcutsListBody.innerHTML = '';
-    shortcutsListBody.appendChild(fragment);
-    S.shortcutsTableRendered = true;
-    S.shortcutsTableDirty = false;
-  }
-
-  function physicalCharFromCode(code) {
-    if (typeof code !== 'string') return '';
-    if (code.slice(0, 3) === 'Key' && code.length === 4) return code.slice(3);
-    if (code.slice(0, 5) === 'Digit' && code.length === 6) return code.slice(5);
-    const PUNCT = {
-      Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
-      Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/'
-    };
-    return PUNCT[code] || '';
-  }
-
-  function comboFromKeyEvent(e) {
-    const parts = [];
-    if (isMac) {
-      if (e.ctrlKey) parts.push('Ctrl');
-      if (e.metaKey) parts.push('Cmd');
-      if (e.altKey) parts.push('Option');
-      if (e.shiftKey) parts.push('Shift');
-    } else {
-      if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
-      if (e.shiftKey) parts.push('Shift');
-      if (e.altKey) parts.push('Alt');
-    }
-
-    let k = e.key;
-    if (e.altKey) {
-      const physical = physicalCharFromCode(e.code);
-      if (physical) k = physical;
-    }
-    if (k === ' ') k = 'Space';
-    else if (k.length === 1) k = k.toUpperCase();
-    parts.push(k);
-    return parts.join('+');
-  }
-
-  window.addEventListener('keydown', (e) => {
-    if (S.activeRecordingAction) {
-      const _sm = getSettingsModal();
-      if (!_sm || _sm.classList.contains('hidden')) {
-        S.activeRecordingAction = null;
-        return;
-      }
-      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-
-      const recordingKey = S.activeRecordingAction;
-
-      if (e.key === 'Escape') {
-        S.activeRecordingAction = null;
-        renderShortcutsTable();
-        return;
-      }
-
-      if (e.key === 'Backspace' || e.key === 'Delete') {
-        S.activeRecordingAction = null;
-        commitShortcutAssignment(recordingKey, '', null);
-        return;
-      }
-
-      const newCombo = comboFromKeyEvent(e);
-
-      S.activeRecordingAction = null;
-
-      if (isReservedSystemShortcut(newCombo)) {
-        renderShortcutsTable();
-        showMessage(t('shortcutReservedByApp', { combo: formatShortcutForDisplay(newCombo) }), 4000);
-        return;
-      }
-
-      const conflictKey = findShortcutConflict(newCombo, recordingKey);
-      if (conflictKey) {
-        renderShortcutsTable();
-        const conflictLabel = t(getActionLabelKey(conflictKey));
-        customConfirm(t('shortcutOverwriteConfirm', { action: conflictLabel })).then((confirmed) => {
-          if (confirmed) {
-            commitShortcutAssignment(recordingKey, newCombo, conflictKey);
+        async function runWorker() {
+          while (nextJobIdx < total && !cancelRequested) {
+            const idx = nextJobIdx++;
+            started[idx] = true;
+            const { item, voiceJSON } = jobs[idx];
+            updateProgressUi(item);
+            const heading = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
+            try {
+              const raw = be.transcribeVoiceCache ? await be.transcribeVoiceCache(item.path, voiceJSON) : '';
+              const out = normalizeOutcome(raw);
+              if (out.kind === 'success' || out.kind === 'noSpeech') {
+                successResults.push({ idx, content: `${heading}\n\n${out.kind === 'success' ? out.text : `> ${t('voiceRecoveryEmpty')}`}` });
+                discardableItems.push(item);
+              } else {
+                if (out.kind === 'partial') successResults.push({ idx, content: `${heading}\n\n${out.text}` });
+                failedItems.push(item);
+              }
+            } catch (_) {
+              failedItems.push(item);
+            }
+            completed++;
+            if (progressEl) progressEl.value = completed;
+            if (!cancelRequested && completed < total) updateProgressUi(jobs[Math.min(nextJobIdx, total - 1)].item);
           }
-        });
-        return;
-      }
-
-      commitShortcutAssignment(recordingKey, newCombo, null);
-    }
-  }, true);
-
-  function initDraggablePanels() {
-    const PANEL_SELECTOR = [
-      '#inline-prompt-bar',
-      '#cli-filter-bar',
-      '#quick-pick-modal .quick-pick-modal',
-      '.scraps-search-dialog',
-      '#tab-list-panel',
-      '#settings-modal .modal-card'
-    ].join(', ');
-
-    const INTERACTIVE_SELECTOR = 'button, input, textarea, a, select, option, details, summary, .quick-pick-item';
-
-    function getTransformXY(el) {
-      const tr = (el && el.style && el.style.transform) || '';
-      const match = tr.match(/translate(?:3d)?\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px/);
-      if (match) {
-        return { x: parseFloat(match[1]) || 0, y: parseFloat(match[2]) || 0 };
-      }
-      return { x: 0, y: 0 };
-    }
-
-    document.addEventListener('dblclick', (e) => {
-      if (!e || !e.target || typeof e.target.closest !== 'function') return;
-      if (e.target.closest(INTERACTIVE_SELECTOR)) return;
-      const panel = e.target.closest(PANEL_SELECTOR);
-      if (!panel || !panel.style) return;
-      panel.style.transform = 'translate3d(0px, 0px, 0px)';
-    });
-
-    let currentPanel = null;
-    let isDragging = false;
-    let startX = 0;
-    let startY = 0;
-    let baseTx = 0;
-    let baseTy = 0;
-
-    document.addEventListener('pointerdown', (e) => {
-      if (!e || e.button !== 0) return;
-      if (!e.target || typeof e.target.closest !== 'function') return;
-      if (e.target.closest(INTERACTIVE_SELECTOR)) return;
-
-      const panel = e.target.closest(PANEL_SELECTOR);
-      if (!panel || !panel.style) return;
-
-      if (panel.matches && panel.matches('#settings-modal .modal-card') && !e.target.closest('.modal-header')) return;
-
-      e.preventDefault();
-
-      currentPanel = panel;
-      isDragging = true;
-      let hasMoved = false;
-      startX = e.clientX;
-      startY = e.clientY;
-
-      const currentXY = getTransformXY(panel);
-      baseTx = currentXY.x;
-      baseTy = currentXY.y;
-
-      document.body.classList.add('is-panel-dragging');
-
-      try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
-
-      const onPointerMove = (ev) => {
-        if (!isDragging || !currentPanel) return;
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-
-        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
-          hasMoved = true;
         }
 
-        const newTx = Math.round(baseTx + dx);
-        const newTy = Math.round(baseTy + dy);
+        await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+        running = false;
 
-        currentPanel.style.transform = `translate3d(${newTx}px, ${newTy}px, 0px)`;
-      };
+        const remaining = failedItems.slice();
+        for (let i = 0; i < total; i++) if (!started[i]) remaining.push(jobs[i].item);
 
-      const onPointerUp = (ev) => {
-        if (!isDragging) return;
-        isDragging = false;
-        document.body.classList.remove('is-panel-dragging');
-        if (hasMoved) {
-          window.__recentlyDraggedPanel = true;
-          setTimeout(() => {
-            window.__recentlyDraggedPanel = false;
-          }, 150);
+        if (successResults.length > 0) {
+          successResults.sort((a, b) => a.idx - b.idx);
+          const tab = createTab(`${t('voiceRecoveryTabPrefix')}${new Date().toISOString().slice(0, 10)}.md`, successResults.map(r => r.content).join('\n\n---\n\n') + '\n');
+          tab.isAutoTitle = false;
+          tab.isDirty = true;
+          armAutoSave(tab);
+          renderTabs();
+
+          if (typeof be.discardVoiceCache === 'function') {
+            for (const done of discardableItems) {
+              try { await be.discardVoiceCache(done.path); } catch (e) { console.warn('discardVoiceCache after recovery failed:', e); }
+            }
+          }
         }
-        try { ev.target.releasePointerCapture(ev.pointerId); } catch (_) {}
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', onPointerUp);
-        window.removeEventListener('pointercancel', onPointerUp);
-        currentPanel = null;
+
+        if (remaining.length > 0) {
+          activeItems = remaining;
+          if (progressEl) progressEl.value = completed;
+          textEl.textContent = cancelRequested
+            ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remaining.length) })
+            : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remaining.length) });
+          setBarMode('failed');
+          bar.classList.remove('hidden');
+        } else {
+          showMessage(successResults.length > 0 ? t('voiceRecoveryRestored', { count: String(successResults.length) }) : t('voiceRecoveryEmpty'), 3500);
+          hideBar();
+        }
       };
 
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', onPointerUp);
-      window.addEventListener('pointercancel', onPointerUp);
-    });
+      btnTranscribe.onclick = () => runBatch(activeItems);
+      if (btnRetry) btnRetry.onclick = () => runBatch(activeItems);
+    } catch (e) {
+      console.warn('checkPendingVoiceCaches failed:', e);
+    }
   }
-  initDraggablePanels();
+
 
     return {
       openSettings,
-      countMatchingShortcuts,
-      renderShortcutsTable,
       isPiiDictionaryDirty,
       syncPiiMaskSettingsUi,
       refreshPiiFilterLocalUi,
@@ -3236,17 +2727,15 @@
       syncTextProviderSelect,
       showAppearanceControls,
       isAppearanceDirty,
-      updateCheckAtStartup,
       checkForAppUpdates,
+      checkPendingVoiceCaches,
       openAboutDialog,
       openHelpMenu,
-      closeHelpMenu,
-      isHelpMenuOpen,
       refreshSendToStatus, updateApiKeyPlaceholders,
-      refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError, clearLocalModelFeedback,
-      refreshDecisionLocalUi, bindDecisionLocalButtons, checkDiagramModelInstalled, refreshLiteLocalUi,
+      refreshGhostLocalUi,
+      refreshDecisionLocalUi, checkDiagramModelInstalled, refreshLiteLocalUi,
       syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-      setInlineDiagramInstallUi, reopenAskBarForDownload, refreshDiagramLocalUi, bindLiteLocalButtons,
+      setInlineDiagramInstallUi, reopenAskBarForDownload, refreshDiagramLocalUi,
     };
   }
 
