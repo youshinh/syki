@@ -1,61 +1,35 @@
 //! Core RPC dispatcher for `#04` (config, session, note I/O, folder scan,
 //! conflict-checked saves, active file watcher push events, and shell/dialogs).
 
-#[allow(unused_imports)]
 use std::collections::{HashMap, HashSet, VecDeque};
-#[allow(unused_imports)]
 use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-#[allow(unused_imports)]
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 
-#[allow(unused_imports)]
 use serde_json::{json, Value};
-#[allow(unused_imports)]
 use syki_core::notes::{
     is_sha256_hex, note_payload_from_decoded as loaded_note_to_json_with_sig, save_result_json,
     save_result_json_with_sig, FolderScanOptions,
 };
-#[allow(unused_imports)]
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
-#[allow(unused_imports)]
-use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse, RuntimeEnv};
-#[allow(unused_imports)]
-use syki_core::rpc_router::{
-    dispatch_core_rpc, param_bool, param_json_str, param_str, param_str_vec, param_u64,
-    param_value, resolve_search_roots, PlatformRpcHost,
-};
-#[allow(unused_imports)]
-use syki_core::search::{
-    filtered_file_paths_for_roots, normalize_path_key, normalize_path_key_str,
-    search_roots_parallel, upsert_search_cache_file, ScrapFilter, SearchResult,
-};
-#[allow(unused_imports)]
+use syki_core::rpc::{RpcEvent, RpcResponse, RuntimeEnv};
+use syki_core::rpc_router::{param_str, param_value, resolve_search_roots, PlatformRpcHost};
+use syki_core::search::{normalize_path_key, upsert_search_cache_file};
 use syki_core::semindex::{
-    embed_local_hash, inspect_local_semantic_index_status, invalidate_semantic_freshness_cache,
-    invalidate_semantic_freshness_cache_for_path, is_semantic_index_fresh_cached,
-    prune_all_semantic_index_generations, resolve_active_index_info, root_index_dir,
-    semantic_status, sync_local_semantic_index_if_stale_with_progress,
-    update_local_semantic_index_with_progress, MmapVectorIndex, SEMANTIC_CANCELLED_ERR,
+    invalidate_semantic_freshness_cache, invalidate_semantic_freshness_cache_for_path,
+    is_semantic_index_fresh_cached, prune_all_semantic_index_generations,
+    resolve_active_index_info, sync_local_semantic_index_if_stale_with_progress, MmapVectorIndex,
+    SEMANTIC_CANCELLED_ERR,
 };
-#[allow(unused_imports)]
 use syki_core::storage::config::{resolve_config_with_defaults, AutoDetectHints};
-#[allow(unused_imports)]
 use syki_core::storage::note::cyrb53_utf16_sig;
-#[allow(unused_imports)]
 use syki_core::storage::{
     normalize_fs_path, ActiveFileWatcher, ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore,
     SessionStore, StorageError, TextSignature,
 };
 
-#[allow(unused_imports)]
 use crate::webview_host::HostHandle;
-#[allow(unused_imports)]
-use crate::{
-    assets_store, clipboard, dialogs, host_lifecycle, ime, llm, meeting_audio, printing, pty,
-    shell_pipe, speech,
-};
+use crate::{dialogs, host_lifecycle, llm, meeting_audio, printing, pty, shell_pipe};
 
 pub type EventSender = Arc<dyn Fn(RpcEvent) + Send + Sync>;
 
@@ -773,33 +747,12 @@ pub struct CoreState {
 }
 
 impl CoreState {
-    #[allow(dead_code)]
-    pub(crate) fn workspace(&self) -> &WorkspaceState {
-        &self.workspace
-    }
-    #[allow(dead_code)]
-    pub(crate) fn config_session(&self) -> &ConfigSessionState {
-        &self.config_session
-    }
-    #[allow(dead_code)]
-    pub(crate) fn policy_trust(&self) -> &PolicyTrustState {
-        &self.policy_trust
-    }
-    #[allow(dead_code)]
-    pub(crate) fn search_semantic(&self) -> &SearchSemanticState {
-        &self.search_semantic
-    }
-    #[allow(dead_code)]
-    pub(crate) fn ai_llm(&self) -> &AiLlmState {
-        &self.ai_llm
-    }
-    #[allow(dead_code)]
-    pub(crate) fn host_ui(&self) -> &HostUiState {
-        &self.host_ui
-    }
-    #[allow(dead_code)]
-    pub(crate) fn media_pty(&self) -> &MediaPtyState {
-        &self.media_pty
+    pub(crate) fn clone_event_sender(&self) -> Option<EventSender> {
+        self.host_ui
+            .event_sender
+            .lock()
+            .expect("event_sender mutex")
+            .clone()
     }
 }
 

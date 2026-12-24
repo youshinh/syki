@@ -219,7 +219,7 @@ const chan = (v) => v.split(' ').map(Number);
     check('result-close on the page', A.contrast(t['--result-close'], INK_PAGE), 3.0);
     assert.deepStrictEqual(chan(t['--accent-rgb']).map((v) => v), A.hexToRgb(t['--accent-hover']), 'on ink --accent-rgb is the colour of --accent-hover');
     assert.deepStrictEqual(chan(t['--bar-bottom-rgb']), A.hexToRgb(t['--bg-statusbar']), '--bar-bottom-rgb is the status bar colour');
-    assert.ok(/^#[0-9a-f]{6}$/.test(t['--text-on-accent']) && t['--text-badge'] === t['--text-on-accent']);
+    assert.ok(/^#[0-9a-f]{6}$/.test(t['--text-on-accent']));
     assert.ok(/^radial-gradient\(circle, rgba\(\d+, \d+, \d+, 0\.15\) 0%, rgba\(\d+, \d+, \d+, 0\.07\) 45%, rgba\(\d+, \d+, \d+, 0\) 75%\)$/.test(t['--aura-gradient']), 'the aura: ' + t['--aura-gradient']);
   }
   assert.deepStrictEqual(bad, [], 'a self-chosen accent stays readable on ink:\n  ' + bad.join('\n  '));

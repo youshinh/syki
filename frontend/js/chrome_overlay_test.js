@@ -811,6 +811,155 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
   console.log('PASS: Zen tabs-top: unified top-edge peek, combined peekEdge.top, menu pin, and stale-pin cleanup.');
 }
 
+// Z12. Live --ov-live-top custom property in Zen mode: hover-peek, menu-pin, focus-within/F6/Escape, tabs-top toggle, resize, and Zen exit cleanup
+{
+  const rootProps = new Map();
+  const winListeners = {};
+  const win = {
+    innerHeight: 720,
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); },
+    fire(type, evt) { (winListeners[type] || []).slice().forEach((fn) => fn(evt || {})); },
+    listenerCount() { return Object.keys(winListeners).reduce((n, k) => n + winListeners[k].length, 0); }
+  };
+
+  const tabAttrs = new Map();
+  let topTabsBottom = 72;
+  let headerBottom = 38;
+  const topTabBtn = { name: 'top-tab-btn', focused: 0, disabled: false, offsetParent: {} };
+  const topTabs = {
+    name: 'tab-index-left',
+    setAttribute: (k, v) => tabAttrs.set(k, v),
+    hasAttribute: (k) => tabAttrs.has(k),
+    removeAttribute: (k) => tabAttrs.delete(k),
+    contains: (n) => n === topTabs || n === topTabBtn,
+    querySelectorAll: () => [topTabBtn],
+    getBoundingClientRect: () => ({ top: headerBottom, bottom: topTabsBottom, left: 0, right: 1050 })
+  };
+
+  const d = makeDom();
+  d.doc.documentElement.style = {
+    setProperty(k, v) { rootProps.set(k, v); },
+    getPropertyValue(k) { return rootProps.get(k) || ''; }
+  };
+  d.header.getBoundingClientRect = () => ({ top: 0, bottom: headerBottom, left: 0, right: 1050 });
+  d.footer.getBoundingClientRect = () => ({ top: 696, bottom: 720, left: 0, right: 1050 });
+  topTabBtn.focus = () => { topTabBtn.focused++; d.doc.activeElement = topTabBtn; };
+
+  const timers = [];
+  const c = CO.create({
+    doc: d.doc,
+    win: Object.assign(win, { MutationObserver: d.FakeObserver }),
+    body: d.doc.body,
+    header: d.header,
+    footer: d.footer,
+    topTabs: topTabs,
+    isEditor: (n) => n === d.editor,
+    scrollers: () => [d.editor],
+    focusNote: () => { d.editor.focus(); },
+    strips: () => [topTabs],
+    setTimeout: (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+    clearTimeout: (t) => { if (t) t.live = false; }
+  });
+  const live = (ms) => timers.filter((t) => t.live && (ms === undefined || t.ms === ms));
+  const fire = (ms) => { const t = live(ms)[0]; assert.ok(t, 'expected timer ' + ms); t.live = false; t.fn(); };
+  const move = (y) => d.doc.fire('pointermove', { clientX: 500, clientY: y });
+  const liveTop = () => rootProps.get('--ov-live-top');
+
+  assert.strictEqual(CO.LIVE_TOP_PROP, '--ov-live-top', 'exports LIVE_TOP_PROP');
+  assert.strictEqual(win.listenerCount(), 0, 'no window listeners before Zen mode');
+
+  // Side-tab Zen hover-peek: 0px -> 38px -> 0px
+  c.setZen(true);
+  assert.strictEqual(liveTop(), '0px', 'Zen entry initializes --ov-live-top to 0px');
+  assert.strictEqual(rootProps.has('--ov-inset-top'), false, 'never mutates --ov-inset-top');
+  assert.strictEqual(rootProps.has('--ov-top'), false, 'never mutates --ov-top');
+  assert.strictEqual(win.listenerCount(), 2, 'attaches focusin and focusout on window in Zen mode (no duplicate resize listener)');
+
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '38px', 'side-tab Zen top-edge peek sets --ov-live-top to 38px');
+  move(200);
+  fire(700);
+  assert.strictEqual(liveTop(), '0px', 'leaving top chrome resets --ov-live-top to 0px');
+
+  // tabs-top Zen hover-peek: 0px -> 72px -> 0px
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '0px', 'tabs-top without active reveal keeps --ov-live-top at 0px');
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '72px', 'tabs-top Zen top-edge peek sets --ov-live-top to 72px');
+
+  // Toggling tabs-top off during active Zen peek updates --ov-live-top immediately from 72px to 38px and back
+  d.doc.body.classList.remove('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '38px', 'toggling tabs-top off during active peek shrinks --ov-live-top to 38px');
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '72px', 'toggling tabs-top back on during active peek expands --ov-live-top to 72px');
+
+  // Window resize during active peek recalculates --ov-live-top via bottomLayout's single resize listener
+  const bl = CO.createBottomLayout({ doc: d.doc, win, footer: d.footer, header: d.header, ResizeObserver: null });
+  bl.start();
+  assert.strictEqual((winListeners.resize || []).length, 1, 'single window resize listener shared with bottomLayout');
+  topTabsBottom = 76;
+  win.fire('resize');
+  assert.strictEqual(liveTop(), '76px', 'window resize recalculates --ov-live-top during active Zen peek');
+  topTabsBottom = 72;
+  win.fire('resize');
+  assert.strictEqual(liveTop(), '72px');
+  bl.stop();
+
+  move(200);
+  fire(700);
+  assert.strictEqual(liveTop(), '0px', 'unpinning after peek resets --ov-live-top to 0px');
+
+  // Open header menu (data-pin) sets --ov-live-top and resets when closed
+  d.header.pinned.add('[aria-expanded="true"]');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '72px', 'open header menu in tabs-top Zen sets --ov-live-top to 72px');
+  d.header.pinned.delete('[aria-expanded="true"]');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '0px', 'closing header menu resets --ov-live-top to 0px');
+
+  // Keyboard focus into #header and #tab-index-left (focusin/focusout + F6/Escape)
+  d.doc.activeElement = d.helpBtn;
+  win.fire('focusin', { target: d.helpBtn });
+  assert.strictEqual(liveTop(), '72px', 'focusin inside #header in tabs-top Zen sets --ov-live-top to 72px');
+  // Moving focus from #header to #tab-index-left keeps --ov-live-top active without dropping to 0px
+  d.doc.activeElement = topTabBtn;
+  win.fire('focusout', { target: d.helpBtn, relatedTarget: topTabBtn });
+  assert.strictEqual(liveTop(), '72px', 'focus moving from #header to #tab-index-left keeps --ov-live-top at 72px');
+  // Focusing back to editor resets --ov-live-top to 0px
+  d.doc.activeElement = d.editor;
+  win.fire('focusout', { target: topTabBtn, relatedTarget: d.editor });
+  assert.strictEqual(liveTop(), '0px', 'focus leaving top chrome to editor resets --ov-live-top to 0px');
+
+  // Side-tab Zen: focusing #tab-index-left (left strip, not top chrome) keeps --ov-live-top at 0px; focusing #header sets 38px
+  d.doc.body.classList.remove('tabs-top');
+  d.observers[0].cb([]);
+  d.doc.activeElement = topTabBtn;
+  win.fire('focusin', { target: topTabBtn });
+  assert.strictEqual(liveTop(), '0px', 'side-tab Zen focus in left tab strip keeps --ov-live-top at 0px');
+  d.doc.activeElement = d.editor;
+  assert.strictEqual(c.focusBar(1), 'header');
+  assert.strictEqual(liveTop(), '38px', 'F6 into #header in side-tab Zen sets --ov-live-top to 38px');
+  assert.strictEqual(c.leaveBar(), true);
+  assert.strictEqual(liveTop(), '0px', 'Escape (leaveBar) resets --ov-live-top to 0px');
+
+  // Exiting Zen mode while peeked resets --ov-live-top to 0px and removes window listeners
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '72px');
+  c.setZen(false);
+  assert.strictEqual(liveTop(), '0px', 'leaving Zen mode resets --ov-live-top to 0px');
+  assert.strictEqual(win.listenerCount(), 0, 'leaving Zen mode removes all window listeners');
+  console.log('PASS: Zen --ov-live-top tracks hover-peek, menu-pin, focus-within/F6/Escape, tabs-top toggle, resize, and Zen exit.');
+}
+
 // ============================================================================================================================
 // Bottom-edge overlay layout registry tests
 // ============================================================================================================================
@@ -818,6 +967,7 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
 function makeLayoutEl(id, rect, hidden) {
   const classes = new Set(hidden ? ['hidden'] : []);
   const props = new Map();
+  const attrs = new Map();
   let curRect = Object.assign({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }, rect || {});
   const el = {
     id,
@@ -825,11 +975,16 @@ function makeLayoutEl(id, rect, hidden) {
     style: {
       bottom: '',
       maxHeight: '',
+      paddingTop: '',
       display: '',
       setProperty(k, v) { props.set(k, v); },
       getPropertyValue(k) { return props.get(k) || ''; }
     },
     classList: createMockClassList(classes),
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    hasAttribute(k) { return attrs.has(k); },
+    removeAttribute(k) { attrs.delete(k); },
     getBoundingClientRect() { return curRect; },
     setRect(r) { curRect = Object.assign({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }, r); }
   };
@@ -1103,6 +1258,121 @@ function makeLayoutEl(id, rect, hidden) {
   }
 
   console.log('PASS: zoom-popover and encoding-popover coordinate with bottomLayout, toast offsets, and auto-hide/Zen status bar pins.');
+}
+
+// 5. Modal-aware top anchoring, top safe clearance on short viewports, computeFloatingToastBottom consistency, and MutationObserver transitions
+{
+  const statusBar = makeLayoutEl('status-bar', { left: 0, right: 800, top: 576, bottom: 600, width: 800, height: 24 }, false);
+  const header = makeLayoutEl('header', { left: 0, right: 800, top: 0, bottom: 38, width: 800, height: 38 }, false);
+  const inlineBar = makeLayoutEl('inline-prompt-bar', { left: 120, right: 680, top: 500, bottom: 568, width: 560, height: 68 }, false);
+  inlineBar.classList.add('panel-dock-bottom');
+  const toast = makeLayoutEl('floating-toast', { left: 260, right: 540, top: 446, bottom: 490, width: 280, height: 44 }, false);
+
+  const settingsCard = makeLayoutEl('settings-card', { left: 120, right: 680, top: 36, bottom: 564, width: 560, height: 528 }, false);
+  settingsCard.classList.add('modal-card');
+  const settingsModal = makeLayoutEl('settings-modal', { left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 }, true);
+  settingsModal.classList.add('modal-backdrop');
+  settingsModal.querySelector = (sel) => (sel === '.modal-card' ? settingsCard : null);
+
+  const shortCard = makeLayoutEl('confirm-card', { left: 210, right: 590, top: 200, bottom: 400, width: 380, height: 200 }, false);
+  shortCard.classList.add('modal-card');
+  const confirmModal = makeLayoutEl('confirm-modal', { left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 }, true);
+  confirmModal.classList.add('modal-backdrop');
+  confirmModal.querySelector = (sel) => (sel === '.modal-card' ? shortCard : null);
+
+  const a11yDialog = makeLayoutEl('mermaid-overlay', { left: 40, right: 760, top: 40, bottom: 560, width: 720, height: 520 }, true);
+  a11yDialog.setAttribute('data-a11y-dialog', 'true');
+
+  const allDialogs = [settingsModal, confirmModal, a11yDialog];
+  const observers = [];
+  class FakeMO {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target, cfg) { this.targets.push({ target, cfg }); }
+    disconnect() { this.disconnected = true; }
+  }
+
+  const body = { id: 'body' };
+  const win = { innerWidth: 800, innerHeight: 600, addEventListener() {}, removeEventListener() {} };
+  const doc = {
+    body,
+    documentElement: { style: { setProperty() {} } },
+    getElementById(id) {
+      return ({ 'status-bar': statusBar, header, 'inline-prompt-bar': inlineBar, 'floating-toast': toast })[id] || null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes(':not(.hidden)')) {
+        return allDialogs.filter((d) => !d.classList.contains('hidden'));
+      }
+      if (sel.includes('.modal-backdrop')) {
+        return allDialogs;
+      }
+      return [];
+    }
+  };
+
+  const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null, MutationObserver: FakeMO });
+  bl.start();
+  assert.strictEqual(observers.length, 2, 'start() attaches dialog class observer and body childList observer');
+
+  // No modal open: toast stacks above bottom-docked inlineBar (600 - 500 + 10 = 110px)
+  bl.recalculate();
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), null, 'no top anchor when no modal is open');
+  assert.strictEqual(toast.style.bottom, '110px', 'toast stacks above docked bar when no modal is open');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), 110, 'computeFloatingToastBottom matches bottom stacking');
+
+  // Opening #settings-modal while toast is already visible triggers MutationObserver -> immediate top anchor + top clearance
+  settingsModal.classList.remove('hidden');
+  observers[0].cb([{ target: settingsModal, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), 'top', 'open .modal-backdrop switches toast to top anchor immediately');
+  assert.strictEqual(toast.style.bottom, '', 'top-anchored toast clears inline bottom override');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), null, 'computeFloatingToastBottom returns null while modal is open');
+  // neededTop = 12 (top) + 44 (height) + 8 (gap) = 64px > settingsCard.top (36px)
+  assert.strictEqual(settingsModal.getAttribute('data-toast-clearance'), 'top', 'tall modal card receives top clearance on 800x600');
+  assert.strictEqual(settingsModal.style.paddingTop, '64px', 'modal backdrop reserves exact top clearance');
+
+  // Repeated recalculate after card shifts down to y=64 does not oscillate or drop clearance
+  settingsCard.setRect({ left: 120, right: 680, top: 64, bottom: 584, width: 560, height: 520 });
+  bl.recalculate();
+  assert.strictEqual(settingsModal.getAttribute('data-toast-clearance'), 'top', 'clearance stays stable after modal card shifts');
+  assert.strictEqual(settingsModal.style.paddingTop, '64px', 'paddingTop stays stable without oscillation');
+
+  // Closing #settings-modal via MutationObserver restores bottom-center stacking and clears backdrop clearance
+  settingsModal.classList.add('hidden');
+  observers[0].cb([{ target: settingsModal, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), null, 'closing modal clears data-modal-anchor');
+  assert.strictEqual(toast.style.bottom, '110px', 'closing modal restores bottom stacking above docked bar');
+  assert.strictEqual(settingsModal.getAttribute('data-toast-clearance'), null, 'closing modal clears data-toast-clearance');
+  assert.strictEqual(settingsModal.style.paddingTop, '', 'closing modal clears inline paddingTop');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), 110, 'computeFloatingToastBottom resumes numeric offset after modal closes');
+
+  // Short modal card (top=200 >= 64) still top-anchors toast without shifting the modal backdrop
+  confirmModal.classList.remove('hidden');
+  observers[0].cb([{ target: confirmModal, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), 'top', 'short modal still top-anchors toast');
+  assert.strictEqual(confirmModal.getAttribute('data-toast-clearance'), null, 'non-intersecting short modal needs no top clearance');
+  assert.strictEqual(confirmModal.style.paddingTop, '', 'non-intersecting short modal keeps default paddingTop');
+  confirmModal.classList.add('hidden');
+  observers[0].cb([{ target: confirmModal, attributeName: 'class' }]);
+
+  // Non-backdrop [data-a11y-dialog="true"]:not(.hidden) also switches toast to top anchor
+  a11yDialog.classList.remove('hidden');
+  observers[0].cb([{ target: a11yDialog, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), 'top', 'data-a11y-dialog="true" switches toast to top anchor');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), null, 'computeFloatingToastBottom returns null for data-a11y-dialog');
+  a11yDialog.classList.add('hidden');
+  observers[0].cb([{ target: a11yDialog, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), null);
+
+  // stop() disconnects both modal observers
+  bl.stop();
+  assert.strictEqual(observers[0].disconnected, true, 'stop() disconnects modal class observer');
+  assert.strictEqual(observers[1].disconnected, true, 'stop() disconnects body dialog observer');
+  console.log('PASS: bottomLayout top-anchors #floating-toast above open modals, reserves safe clearance on short viewports, and reacts to modal open/close transitions.');
 }
 
 // 19. F6 / Shift+F6 visits interactive #floating-toast when visible and skips it when hidden or non-interactive
