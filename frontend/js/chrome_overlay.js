@@ -156,6 +156,7 @@
     let dwellZone = null; // the edge band the pointer is in now, while it is not yet called a bar
     let dwellTimer = null;
     let leaveTimer = null;
+    let lastLiveTop = null;
 
     function trusted(e) { return !!e && e.isTrusted !== false; }
 
@@ -297,12 +298,48 @@
       return bottom;
     }
 
+    function publishLiveTop(height) {
+      const px = Math.max(0, Math.round(height || 0));
+      if (px === lastLiveTop) return px;
+      lastLiveTop = px;
+      const root = doc && doc.documentElement;
+      if (root && root.style && typeof root.style.setProperty === 'function') {
+        root.style.setProperty(LIVE_TOP_PROP, px + 'px');
+      }
+      return px;
+    }
+
+    function isTopChromeFocused(activeEl) {
+      const a = activeEl !== undefined ? activeEl : (doc && doc.activeElement);
+      if (!a) return false;
+      if (isIn(header, a)) return true;
+      if (isTabsTop() && isIn(topTabs, a)) return true;
+      return false;
+    }
+
+    function syncLiveTop(activeEl) {
+      if (!zen) {
+        publishLiveTop(0);
+        return;
+      }
+      const topPinned = peek.top || anyMatch(header, headerPins);
+      const revealed = topPinned || isTopChromeFocused(activeEl);
+      if (revealed) {
+        const bottom = topPeekBottom();
+        if (peek.top) peekEdge.top = bottom;
+        publishLiveTop(bottom);
+      } else {
+        publishLiveTop(0);
+      }
+    }
+
     function syncPins() {
       const topPinned = (zen && peek.top) || anyMatch(header, headerPins);
       setPin(footer, (zen && peek.bottom) || anyMatch(footer, zen ? zenFooterPins : footerPins));
       setPin(header, topPinned);
       setPin(topTabs, !!(zen && isTabsTop() && topPinned));
       if (zen && peek.top) peekEdge.top = topPeekBottom();
+      syncLiveTop();
     }
 
     function watchPins() {
@@ -409,6 +446,16 @@
       if (peek.top || peek.bottom) startLeave();
     }
 
+    function onZenFocusIn(e) {
+      if (!zen) return;
+      syncLiveTop(e && e.target ? e.target : undefined);
+    }
+
+    function onZenFocusOut(e) {
+      if (!zen) return;
+      syncLiveTop(e && 'relatedTarget' in e ? e.relatedTarget : null);
+    }
+
     function setZen(on) {
       const want = !!on;
       if (want === zen || !body) return;
@@ -429,10 +476,19 @@
         unwatchPins();
         listen(zenSet, 'pointermove', zenMove);
         listen(zenSet, 'pointerout', zenOut);
+        if (win && typeof win.addEventListener === 'function') {
+          win.addEventListener('focusin', onZenFocusIn, { capture: true, passive: true });
+          win.addEventListener('focusout', onZenFocusOut, { capture: true, passive: true });
+        }
         watchPins();
       } else {
         unlisten(zenSet);
+        if (win && typeof win.removeEventListener === 'function') {
+          win.removeEventListener('focusin', onZenFocusIn, { capture: true });
+          win.removeEventListener('focusout', onZenFocusOut, { capture: true });
+        }
         unwatchPins();
+        publishLiveTop(0);
         away = false;
         body.classList.remove(AWAY_CLASS);
         intentAt = -Infinity;
@@ -542,9 +598,13 @@
         const stop = stops[(((at + step * n) % stops.length) + stops.length) % stops.length];
         if (stop.name === 'note') {
           if (typeof o.focusNote === 'function') o.focusNote();
+          if (zen) syncLiveTop();
           return 'note';
         }
-        if (focusFirstIn(stop.el)) return stop.name;
+        if (focusFirstIn(stop.el)) {
+          if (zen) syncLiveTop();
+          return stop.name;
+        }
       }
       return null;
     }
@@ -553,6 +613,7 @@
     function leaveBar() {
       if (!focusInBar()) return false;
       if (typeof o.focusNote === 'function') o.focusNote();
+      if (zen) syncLiveTop();
       return true;
     }
 
@@ -569,6 +630,7 @@
       leaveBar: leaveBar,
       // An HTML page in the preview scrolls inside its iframe, where no event reaches this page: app.js tells it so.
       scrolled: goAway,
+      syncLiveTop: () => syncLiveTop(),
       listenerCount: () => attached,
       footerPins: footerPins,
       zenFooterPins: zenFooterPins,
@@ -587,6 +649,7 @@
   const TOAST_GAP = 10;
   const POPOVER_GAP = 6;
   const TOP_SAFE_MARGIN = 8;
+  const LIVE_TOP_PROP = '--ov-live-top';
   const LIVE_BOTTOM_PROP = '--ov-live-bottom';
   const MODAL_DIALOG_ALL_SELECTOR = '.modal-backdrop, [data-a11y-dialog="true"]';
   const MODAL_DIALOG_OPEN_SELECTOR = '.modal-backdrop:not(.hidden), [data-a11y-dialog="true"]:not(.hidden)';
@@ -842,6 +905,9 @@
 
     function onViewportResize() {
       recalculate();
+      if (api.current && typeof api.current.syncLiveTop === 'function') {
+        api.current.syncLiveTop();
+      }
     }
 
     function attachStatusBarObserver() {
@@ -1221,6 +1287,7 @@
     OVERLAY_GAP: OVERLAY_GAP,
     TOAST_GAP: TOAST_GAP,
     POPOVER_GAP: POPOVER_GAP,
+    LIVE_TOP_PROP: LIVE_TOP_PROP,
     LIVE_BOTTOM_PROP: LIVE_BOTTOM_PROP,
     coverage: coverage,
     insets: insets,

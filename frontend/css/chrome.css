@@ -18,6 +18,7 @@
 :root {
   --ov-top: 38px;
   --ov-bottom: 24px;
+  --ov-live-top: 0px;
   --ov-live-bottom: var(--ov-bottom);
   --ov-inset-top: var(--ov-top);
   --ov-inset-bottom: var(--ov-bottom);
@@ -252,6 +253,33 @@ body.zen-mode {
   --pad-x: 32px;
   --pad-y: 24px;
   --linenum-a: 0.3;
+}
+
+/* Zen floating overlays shift smoothly below peeked top chrome via --ov-live-top without mutating --ov-inset-top. */
+body.zen-mode .find-replace-bar {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--target-min) + 12px);
+}
+
+body.zen-mode .inline-prompt-bar:not(.panel-dock-bottom) {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--panel-top, 16px));
+}
+
+body.zen-mode[data-view="side"] .inline-prompt-bar:not(.panel-dock-bottom),
+body.zen-mode[data-view="pair"] .inline-prompt-bar:not(.panel-dock-bottom),
+body.zen-mode[data-view="agent"] .inline-prompt-bar:not(.panel-dock-bottom) {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--pane-band-h, 28px) + 8px);
+}
+
+body.zen-mode .find-replace-bar,
+body.zen-mode .inline-prompt-bar:not(.panel-dock-bottom) {
+  transition: top 0.2s ease, opacity 0.2s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.zen-mode .find-replace-bar,
+  body.zen-mode .inline-prompt-bar:not(.panel-dock-bottom) {
+    transition: none;
+  }
 }
 
 body.zen-mode #line-numbers:hover {

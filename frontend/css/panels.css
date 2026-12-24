@@ -2352,3 +2352,31 @@ body.is-panel-dragging * {
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
 }
+
+/* Zen Mode: shift top-anchored voice and plugin overlays below peeked top chrome via --ov-live-top */
+body.zen-mode .voice-inline-banner {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px));
+}
+
+body.zen-mode .voice-recovery-bar {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + 46px);
+}
+
+body.zen-mode .syki-plugin-panel-host {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + 8px);
+  max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-live-top, 0px) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
+}
+
+body.zen-mode .voice-inline-banner,
+body.zen-mode .voice-recovery-bar,
+body.zen-mode .syki-plugin-panel-host {
+  transition: top 0.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.zen-mode .voice-inline-banner,
+  body.zen-mode .voice-recovery-bar,
+  body.zen-mode .syki-plugin-panel-host {
+    transition: none;
+  }
+}
