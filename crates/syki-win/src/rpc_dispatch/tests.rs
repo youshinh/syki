@@ -1,37 +1,22 @@
 use super::state::*;
 use super::*;
-#[allow(unused_imports)]
-use std::collections::{HashMap, HashSet, VecDeque};
-#[allow(unused_imports)]
-use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-#[allow(unused_imports)]
-use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[allow(unused_imports)]
 use crate::webview_host::HostHandle;
-#[allow(unused_imports)]
 use crate::{host_lifecycle, pty, speech};
-#[allow(unused_imports)]
 use serde_json::{json, Value};
-#[allow(unused_imports)]
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
-#[allow(unused_imports)]
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse, RuntimeEnv};
-#[allow(unused_imports)]
 use syki_core::search::normalize_path_key;
-#[allow(unused_imports)]
 use syki_core::semindex::{
     invalidate_semantic_freshness_cache, resolve_active_index_info, root_index_dir,
 };
-#[allow(unused_imports)]
 use syki_core::storage::note::cyrb53_utf16_sig;
-#[allow(unused_imports)]
-use syki_core::storage::{
-    ConfigStore, JsonConfigStore, NoteFileStore, StorageError, TextSignature,
-};
+use syki_core::storage::{ConfigStore, NoteFileStore, StorageError, TextSignature};
 
 fn lane_methods(lane: RpcLane) -> Vec<&'static str> {
     DOMAIN_ROUTE_TABLES

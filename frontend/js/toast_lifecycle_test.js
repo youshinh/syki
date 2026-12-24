@@ -458,6 +458,69 @@ test('ensureAgentBridge showToast wrapper forwards opts to showMessage', () => {
   assert.strictEqual(h.statMessage.hasAttribute('data-important'), true, 'Zen mode visibility relies on data-important');
 });
 
+test('drawHelpers.showToast forwards ms and opts for important toasts and preserves 2500ms non-important default', () => {
+  const drawHelpersStart = appSrc.indexOf('          const drawHelpers = {');
+  const drawHelpersEnd = appSrc.indexOf('          };', drawHelpersStart);
+  assert.ok(drawHelpersStart > 0 && drawHelpersEnd > drawHelpersStart, 'should locate drawHelpers in app.js');
+  const drawHelpersBlock = appSrc.slice(drawHelpersStart, drawHelpersEnd);
+  const drawToastMatch = drawHelpersBlock.match(/showToast:\s*\(msg,\s*ms,\s*opts\)\s*=>[^\n]+/);
+  assert.ok(drawToastMatch, 'drawHelpers must define showToast wrapper accepting (msg, ms, opts)');
+
+  // 1. Important call on desktop and in Zen mode: floats, applies important styling/attribute, expires at 4000ms
+  for (const zenMode of [false, true]) {
+    const h = createToastHarness({ innerWidth: 1280, zenMode });
+    const calls = [];
+    const wrapper = vm.runInNewContext(`({ ${drawToastMatch[0]} }).showToast`, {
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+    });
+
+    wrapper('Save failed: disk full', 4000, { important: true });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].ms, 4000);
+    assert.deepStrictEqual({ ...calls[0].opts }, { important: true });
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, `important draw toast must float (zenMode=${zenMode})`);
+    assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+    assert.strictEqual(h.floatingToast.textContent, 'Save failed: disk full');
+    assert.strictEqual(h.statMessage.hasAttribute('data-important'), true, 'data-important must be set for Zen mode visibility');
+
+    // Still visible at 2500ms, expires at 4000ms
+    h.advanceBy(2500);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'important draw toast must not expire at 2500ms');
+    h.advanceBy(1500);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'important draw toast must expire at 4000ms');
+    assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+  }
+
+  // 2. Single-argument call stays non-important and defaults to 2500ms
+  {
+    const h = createToastHarness({ innerWidth: 1280 });
+    const calls = [];
+    const wrapper = vm.runInNewContext(`({ ${drawToastMatch[0]} }).showToast`, {
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+    });
+
+    wrapper('Copied image to clipboard');
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].ms, 2500);
+    assert.strictEqual(calls[0].opts, undefined);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'single-argument routine draw toast must not float on desktop');
+    assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), false);
+    assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+    assert.strictEqual(h.statMessage.textContent, 'Copied image to clipboard');
+
+    h.advanceBy(2499);
+    assert.strictEqual(h.statMessage.textContent, 'Copied image to clipboard');
+    h.advanceBy(1);
+    assert.strictEqual(h.statMessage.textContent, '', 'single-argument draw toast must expire at 2500ms');
+  }
+});
+
 test('showAgentMermaidOverlay invokes showMessage without important flag when no Mermaid block is found', async () => {
   const h = createToastHarness();
   const overlayStart = appSrc.indexOf('  async function showAgentMermaidOverlay() {');
@@ -546,3 +609,55 @@ test('single-file non-text drop rejections in openDroppedMediaBatch and drop han
   assert.strictEqual(h.floatingToast.textContent, 'dropNotTextFile:archive.bin');
   assert.strictEqual(h.statMessage.hasAttribute('data-important'), true);
 });
+
+test('showMessage integrates with ChromeOverlay.bottomLayout to top-anchor above open modals and restore on modal close', () => {
+  const ChromeOverlay = require('./chrome_overlay.js');
+  const h = createToastHarness({ innerWidth: 800 });
+  h.win.innerHeight = 600;
+
+  // Wire real ChromeOverlay.createBottomLayout into the toast harness
+  const statusBar = h.makeEl('div', 'status-bar');
+  statusBar.getBoundingClientRect = () => ({ left: 0, right: 800, top: 576, bottom: 600, width: 800, height: 24 });
+  const header = h.makeEl('div', 'header');
+  header.getBoundingClientRect = () => ({ left: 0, right: 800, top: 0, bottom: 38, width: 800, height: 38 });
+  h.floatingToast.getBoundingClientRect = () => ({ left: 260, right: 540, top: 530, bottom: 564, width: 280, height: 34 });
+
+  const modal = h.makeEl('div', 'settings-modal');
+  modal.classList.add('modal-backdrop');
+  modal.getBoundingClientRect = () => ({ left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 });
+  const card = h.makeEl('div', 'settings-card');
+  card.classList.add('modal-card');
+  card.getBoundingClientRect = () => ({ left: 120, right: 680, top: 36, bottom: 564, width: 560, height: 528 });
+  modal.querySelector = (sel) => (sel === '.modal-card' ? card : null);
+  h.setOpenModal(modal);
+
+  const bl = ChromeOverlay.createBottomLayout({
+    doc: h.doc,
+    win: h.win,
+    footer: statusBar,
+    header,
+    ResizeObserver: null,
+    MutationObserver: null,
+  });
+  h.win.ChromeOverlay.bottomLayout = bl;
+
+  // Showing a routine in-modal notice floats it at the top anchor and reserves clearance
+  h.sandbox.showMessage('Shortcut is reserved by the app', 4000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.floatingToast.getAttribute('data-modal-anchor'), 'top');
+  assert.strictEqual(h.floatingToast.style.bottom, '');
+  assert.strictEqual(modal.getAttribute('data-toast-clearance'), 'top');
+  assert.strictEqual(modal.style.paddingTop, '54px');
+
+  // Closing the modal and recalculating restores bottom-center placement and clears backdrop clearance
+  modal.classList.add('hidden');
+  bl.recalculate();
+  assert.strictEqual(h.floatingToast.getAttribute('data-modal-anchor'), null);
+  assert.strictEqual(modal.getAttribute('data-toast-clearance'), null);
+  assert.strictEqual(modal.style.paddingTop, '');
+
+  // Expiring the toast hides it cleanly
+  h.advanceBy(4000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+});
+

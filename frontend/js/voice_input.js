@@ -1337,13 +1337,7 @@
     }
   }
 
-  // The recording is over: hand it to the backend, which stops the devices, transcribes the pieces and answers through
-  // __onVoiceResult like a dictation does.
-  function finishMeeting() {
-    const bridge = global.SykiBridge;
-    const id = currentId;
-    const tabId = currentTabId;
-    const anchorText = currentAnchor;
+  function resetMeetingRecordingState(bridge) {
     recording = false;
     meetingMode = false;
     meetingNoMic = false;
@@ -1352,13 +1346,28 @@
     hideIndicator();
     if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
     notifyState();
-    announceVoice(bridge, 'voiceAnnounceStop');
-    if (!id) return;
+  }
+
+  function handoffTranscribingAnchor(bridge, id, tabId, anchorText) {
     const transcribing = buildTranscribingAnchor(id);
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
       bridge.replaceAnchor(tabId, anchorText, transcribing, undefined, { transient: true });
     }
     pending.set(id, tabId);
+    return transcribing;
+  }
+
+  // The recording is over: hand it to the backend, which stops the devices, transcribes the pieces and answers through
+  // __onVoiceResult like a dictation does.
+  function finishMeeting() {
+    const bridge = global.SykiBridge;
+    const id = currentId;
+    const tabId = currentTabId;
+    const anchorText = currentAnchor;
+    resetMeetingRecordingState(bridge);
+    announceVoice(bridge, 'voiceAnnounceStop');
+    if (!id) return;
+    const transcribing = handoffTranscribingAnchor(bridge, id, tabId, anchorText);
     const backend = global.backend;
     const cfg = resolveVoiceConfig(bridge && bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC }); // a meeting is the batch profile
     rememberWatchdog(id, tabId);
@@ -1502,7 +1511,6 @@
       recorder.ondataavailable = (ev) => { if (mediaRecorder === recorder && ev.data && ev.data.size > 0) chunks.push(ev.data); };
       recorder.onstop = () => { if (mediaRecorder === recorder) onRecorderStop(); };
       recorder.start();
-      logVoice(true);
 
       const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
 
@@ -1545,14 +1553,7 @@
       rememberWatchdog(oldId, tabId);
       armWatchdog(oldId, cfg);
       if (drainingFault) {
-        recording = false;
-        meetingMode = false;
-        meetingNoMic = false;
-        meetingFaulted = false;
-        stopping = false;
-        hideIndicator();
-        if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
-        notifyState();
+        resetMeetingRecordingState(bridge);
       } else {
         currentId = newId;
         currentAnchor = newAnchor;
@@ -1679,14 +1680,7 @@
       const tabId = currentTabId;
       const anchorText = currentAnchor;
       try { if (global.backend && global.backend.abortMeetingRecording) global.backend.abortMeetingRecording('voice_' + id); } catch (e) { /* ignore */ }
-      recording = false;
-      meetingMode = false;
-      meetingNoMic = false;
-      meetingFaulted = false;
-      stopping = false;
-      hideIndicator();
-      if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
-      notifyState();
+      resetMeetingRecordingState(bridge);
       announceVoice(bridge, 'voiceAnnounceAbort');
       if (anchorText) removeMarker(bridge, tabId, anchorText, id);
       return;
@@ -1714,13 +1708,7 @@
     if (anchorText) removeMarker(bridge, tabId, anchorText, currentId);
   }
 
-  // The operation-rhythm log is told only that a recording started and stopped (js/telemetry.js): never the audio, never what was said.
-  function logVoice(on) {
-    
-  }
-
   function onRecorderStop() {
-    logVoice(false);
     recording = false;
     stopping = false;
     hideIndicator();
@@ -1737,11 +1725,7 @@
     chunks = [];
 
     if (!id) return;
-    const transcribing = buildTranscribingAnchor(id);
-    if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-      bridge.replaceAnchor(tabId, anchorText, transcribing, undefined, { transient: true });
-    }
-    pending.set(id, tabId);
+    const transcribing = handoffTranscribingAnchor(bridge, id, tabId, anchorText);
 
     const backend = global.backend;
     if (!backend || typeof backend.transcribeAudioAsync !== 'function') {
@@ -2102,13 +2086,7 @@
     return false;
   }
 
-  function init() {
-    // Listener wiring is done by the integrator (Ctrl/Cmd+Shift+R -> toggle(), ESC -> handleKeydown,
-    // editor click -> handleEditorClick). Nothing here needs to run eagerly.
-  }
-
   global.VoiceInput = {
-    init: init,
     toggle: toggle,
     splitAndContinue: splitAndContinue,
     abort: abort,

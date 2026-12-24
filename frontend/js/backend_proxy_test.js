@@ -589,7 +589,36 @@ async function run() {
     backendNoHook.__dispose();
   }
 
-  // 14. Per-call RPC timeout override: transcribeVoiceCache honors configured timeout + margin while other RPCs keep default
+  // 14. Pruned unemitted topics do not dispatch built-in handlers; host/CLI/E2E contract methods remain in KEPT_METHODS
+  {
+    const wv = makeMockWebView();
+    const calls = [];
+    const targetWindow = {
+      __onDiskTextWritten(p, text) { calls.push(['file:written', p, text]); },
+      __sykiBeforeQuit(p) { calls.push(['beforeQuit', p]); },
+      __onNewTabRequested() { calls.push(['window:newTab']); },
+      __sykiRequestCloseWindow() { calls.push(['window:requestClose']); }
+    };
+    const backend = createPostMessageBackendProxy({ webview: wv, targetWindow });
+
+    wv.emit({ topic: 'file:written', payload: { path: 'a.md', text: 'legacy' } });
+    wv.emit({ topic: 'host:flush', payload: { close: true } });
+    wv.emit({ topic: 'host:flush', payload: { hide: true, token: 11 } });
+    wv.emit({ topic: 'window:newTab', payload: {} });
+    wv.emit({ topic: 'window:requestClose', payload: {} });
+    await new Promise((r) => setImmediate(r));
+
+    assert.deepStrictEqual(calls, [], 'pruned unemitted topics must not invoke built-in window handlers');
+    assert.deepStrictEqual(wv.sent, [], 'pruned host:flush alias must not emit host close/hide acks');
+
+    for (const method of ['uiReady', 'ptyHistory', 'runProgramAsync', 'getPolicyAuditLog']) {
+      assert.ok(KEPT_METHODS.includes(method), `host/CLI/E2E contract method must remain in KEPT_METHODS: ${method}`);
+      assert.strictEqual(typeof backend[method], 'function', `host/CLI/E2E contract method must be exposed on proxy: ${method}`);
+    }
+    backend.__dispose();
+  }
+
+  // 15. Per-call RPC timeout override: transcribeVoiceCache honors configured timeout + margin while other RPCs keep default
   {
     const { resolveCallTimeoutMs } = proxyMod;
     assert.strictEqual(resolveCallTimeoutMs('getConfig', [], 30000), 30000);
