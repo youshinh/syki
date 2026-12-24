@@ -24,6 +24,7 @@ pub mod rpc_router;
 pub mod search;
 #[cfg(feature = "full")]
 pub mod semindex;
+pub mod shutdown;
 #[cfg(feature = "full")]
 pub mod speech;
 pub mod storage;
