@@ -194,15 +194,38 @@ async function run() {
     assert.ok(KEPT_METHODS.includes('saveSessionDeltaSync'));
     assert.ok(KEPT_METHODS.includes('checkFilesDiskSig'));
 
+    // Structured delta objects are forwarded verbatim over WebView2 postMessage without stringifying
+    const structuredDelta = {
+      manifest: { version: 2, activeTabId: 't1', tabs: [{ id: 't1', hasBuffer: true, contentRev: 1 }] },
+      buffers: { t1: 'structured body' },
+      bufferRevs: { t1: 1 },
+      removeBuffers: []
+    };
+    const deltaPromise = backend.saveSessionDelta(structuredDelta);
+    assert.strictEqual(wv.sent.length, 1);
+    assert.strictEqual(wv.sent[0].method, 'saveSessionDelta');
+    assert.strictEqual(wv.sent[0].params[0], structuredDelta);
+    wv.emit({ id: wv.sent[0].id, ok: true, result: true });
+    assert.strictEqual(await deltaPromise, true);
+
+    const deltaSyncPromise = backend.saveSessionDeltaSync(structuredDelta);
+    assert.strictEqual(wv.sent.length, 2);
+    assert.strictEqual(wv.sent[1].method, 'saveSessionDeltaSync');
+    assert.strictEqual(wv.sent[1].params[0], structuredDelta);
+    wv.emit({ id: wv.sent[1].id, ok: true, result: true });
+    assert.strictEqual(await deltaSyncPromise, true);
+
+    wv.sent.length = 0;
+
     // Batch checkFilesDiskSig serializes paths array as positional param
     const batchPromise = backend.checkFilesDiskSig(['C:\\notes\\a.md', 'C:\\notes\\b.md']);
     assert.deepStrictEqual(wv.sent, [{
-      id: '1',
+      id: '3',
       method: 'checkFilesDiskSig',
       params: [['C:\\notes\\a.md', 'C:\\notes\\b.md']]
     }]);
     wv.emit({
-      id: '1',
+      id: '3',
       ok: true,
       result: [
         { path: 'C:\\notes\\a.md', sig: '1-1c2ba782c97901', ok: true },
@@ -616,6 +639,48 @@ async function run() {
       assert.strictEqual(typeof backend[method], 'function', `host/CLI/E2E contract method must be exposed on proxy: ${method}`);
     }
     backend.__dispose();
+  }
+
+  // 15. getSession consumes object or string __sykiPreload.session once and falls back to RPC when null
+  {
+    const sessionObj = {
+      version: 2,
+      activeTabId: 't1',
+      tabs: [{ id: 't1', title: 'draft.md', content: 'native json object' }]
+    };
+    const wvObj = makeMockWebView();
+    const winObj = { __sykiPreload: { session: sessionObj } };
+    const backendObj = createPostMessageBackendProxy({ webview: wvObj, targetWindow: winObj });
+    const first = await backendObj.getSession();
+    assert.strictEqual(first, sessionObj);
+    assert.strictEqual(winObj.__sykiPreload.session, null);
+    assert.deepStrictEqual(wvObj.sent, [], 'first getSession must be served from preload without RPC');
+
+    // Second call after preload is cleared falls back to RPC.
+    const secondPromise = backendObj.getSession();
+    assert.deepStrictEqual(wvObj.sent, [{ id: '1', method: 'getSession', params: {} }]);
+    wvObj.emit({ id: '1', ok: true, result: '{"tabs":[]}' });
+    assert.strictEqual(await secondPromise, '{"tabs":[]}');
+    backendObj.__dispose();
+
+    // Legacy string preload.session continues to work and clears after reading.
+    const wvStr = makeMockWebView();
+    const winStr = { __sykiPreload: { session: '{"activeTabId":"t2","tabs":[]}' } };
+    const backendStr = createPostMessageBackendProxy({ webview: wvStr, targetWindow: winStr });
+    assert.strictEqual(await backendStr.getSession(), '{"activeTabId":"t2","tabs":[]}');
+    assert.strictEqual(winStr.__sykiPreload.session, null);
+    assert.deepStrictEqual(wvStr.sent, []);
+    backendStr.__dispose();
+
+    // Deferred reattach (preload.session === null) goes straight to RPC.
+    const wvNull = makeMockWebView();
+    const winNull = { __sykiPreload: { session: null } };
+    const backendNull = createPostMessageBackendProxy({ webview: wvNull, targetWindow: winNull });
+    const deferredPromise = backendNull.getSession();
+    assert.deepStrictEqual(wvNull.sent, [{ id: '1', method: 'getSession', params: {} }]);
+    wvNull.emit({ id: '1', ok: true, result: '{"activeTabId":"t3","tabs":[]}' });
+    assert.strictEqual(await deferredPromise, '{"activeTabId":"t3","tabs":[]}');
+    backendNull.__dispose();
   }
 
 }
