@@ -256,4 +256,21 @@ function loadPlatform(env) {
   }
 })();
 
+(function testToBase26Label() {
+  const p = loadPlatform('Windows');
+  assert.strictEqual(p.toBase26Label(0), 'A');
+  assert.strictEqual(p.toBase26Label(1), 'B');
+  assert.strictEqual(p.toBase26Label(25), 'Z');
+  assert.strictEqual(p.toBase26Label(26), 'AA');
+  assert.strictEqual(p.toBase26Label(27), 'AB');
+  assert.strictEqual(p.toBase26Label(701), 'ZZ');
+  assert.strictEqual(p.toBase26Label(702), 'AAA');
+  assert.strictEqual(p.toBase26Label(2.9), 'C');
+  assert.strictEqual(p.toBase26Label(-1), '');
+  assert.strictEqual(p.toBase26Label(NaN), '');
+  assert.strictEqual(p.toBase26Label(Infinity), '');
+  assert.strictEqual(p.toBase26Label(undefined), '');
+  assert.strictEqual(p.toBase26Label('invalid'), '');
+})();
+
 console.log('platform_test.js: all assertions passed');
