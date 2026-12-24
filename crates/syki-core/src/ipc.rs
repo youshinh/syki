@@ -68,7 +68,7 @@ use crate::rpc::RuntimeEnv;
 mod common;
 
 #[cfg(feature = "full")]
-pub use common::save_ipc_session;
+pub use common::{constant_time_eq, save_ipc_session};
 
 #[cfg(unix)]
 #[path = "ipc_unix.rs"]

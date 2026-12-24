@@ -11,6 +11,8 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
+use crate::assets_store::MAX_ASSET_BYTES;
+
 const CF_DIB_FMT: u32 = 8;
 
 /// Decodes a `data:image/png;base64,...` URL (or raw base64) into PNG bytes.
@@ -19,13 +21,38 @@ pub fn decode_png_data_url(data_url: &str) -> Result<Vec<u8>, String> {
     if let Some(idx) = s.find(";base64,") {
         s = &s[idx + ";base64,".len()..];
     }
-    let cleaned: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    if cleaned.is_empty() {
-        return Err("empty PNG payload".to_string());
+    let max_encoded_len = MAX_ASSET_BYTES
+        .div_ceil(3)
+        .saturating_mul(4)
+        .saturating_add(8);
+    let bytes = if s.bytes().any(|b| b.is_ascii_whitespace()) {
+        let non_ws_len = s.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+        if non_ws_len == 0 {
+            return Err("empty PNG payload".to_string());
+        }
+        if non_ws_len > max_encoded_len {
+            return Err("PNG payload exceeds maximum size".to_string());
+        }
+        let mut cleaned = Vec::with_capacity(non_ws_len);
+        cleaned.extend(s.bytes().filter(|b| !b.is_ascii_whitespace()));
+        STANDARD
+            .decode(&cleaned)
+            .map_err(|e| format!("decode base64 PNG: {e}"))?
+    } else {
+        if s.is_empty() {
+            return Err("empty PNG payload".to_string());
+        }
+        if s.len() > max_encoded_len {
+            return Err("PNG payload exceeds maximum size".to_string());
+        }
+        STANDARD
+            .decode(s.as_bytes())
+            .map_err(|e| format!("decode base64 PNG: {e}"))?
+    };
+    if bytes.len() > MAX_ASSET_BYTES {
+        return Err("PNG payload exceeds maximum size".to_string());
     }
-    STANDARD
-        .decode(cleaned.as_bytes())
-        .map_err(|e| format!("decode base64 PNG: {e}"))
+    Ok(bytes)
 }
 
 /// Converts PNG bytes into a 24-bit bottom-up BGR `CF_DIB` composited over white.
@@ -166,5 +193,53 @@ mod tests {
         let dib = png_to_dib24(&png_buf).expect("dib");
         assert_eq!(dib.len(), 40 + 4); // 1px 24bpp row padded to 4 bytes
         assert_eq!(&dib[40..43], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn decode_png_data_url_handles_fast_path_whitespace_empty_and_oversized() {
+        // Whitespace-free data URL and raw base64.
+        let encoded = STANDARD.encode(b"\x89PNG\r\n\x1a\n");
+        let data_url = format!("data:image/png;base64,{encoded}");
+        assert_eq!(
+            decode_png_data_url(&data_url).unwrap(),
+            b"\x89PNG\r\n\x1a\n"
+        );
+        assert_eq!(decode_png_data_url(&encoded).unwrap(), b"\x89PNG\r\n\x1a\n");
+
+        // Whitespace-containing base64.
+        let with_ws = format!(
+            "data:image/png;base64, {}\r\n\t{} ",
+            &encoded[..4],
+            &encoded[4..]
+        );
+        assert_eq!(decode_png_data_url(&with_ws).unwrap(), b"\x89PNG\r\n\x1a\n");
+
+        // Empty and whitespace-only payloads.
+        assert_eq!(decode_png_data_url("").unwrap_err(), "empty PNG payload");
+        assert_eq!(
+            decode_png_data_url("   \r\n\t ").unwrap_err(),
+            "empty PNG payload"
+        );
+        assert_eq!(
+            decode_png_data_url("data:image/png;base64,").unwrap_err(),
+            "empty PNG payload"
+        );
+        assert_eq!(
+            decode_png_data_url("data:image/png;base64, \r\n\t ").unwrap_err(),
+            "empty PNG payload"
+        );
+
+        // Oversized whitespace-free and whitespace-padded payloads.
+        let over_len = MAX_ASSET_BYTES.div_ceil(3) * 4 + 16;
+        let oversized = "A".repeat(over_len);
+        assert_eq!(
+            decode_png_data_url(&oversized).unwrap_err(),
+            "PNG payload exceeds maximum size"
+        );
+        let oversized_ws = format!("AAAA\r\n{oversized}");
+        assert_eq!(
+            decode_png_data_url(&oversized_ws).unwrap_err(),
+            "PNG payload exceeds maximum size"
+        );
     }
 }

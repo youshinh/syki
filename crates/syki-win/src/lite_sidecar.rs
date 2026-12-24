@@ -49,6 +49,18 @@ pub const LITE_V3_MODEL_SHA256: &str =
     "ffedd2df1a0b29bc49ef17abfb353f7d0f72cbe2e50d981f2d3836566defc3f0";
 pub const LITE_V3_MODEL_SIZE: u64 = 2_279_667_072;
 
+/// Managed local `syki-lite` GGUF filenames removed by [`remove_lite`] and checked by
+/// [`crate::model_installer::has_any_managed_local_model`]. Excludes [`DIAGRAM_MODEL_FILE`].
+pub const MANAGED_LITE_MODEL_FILES: &[&str] = &[
+    LITE_V7_MODEL_FILE,
+    LITE_V7_MINI_MODEL_FILE,
+    LITE_V6_MODEL_FILE,
+    LITE_V5_MODEL_FILE,
+    "syki-lite-v5-Q4_K_M.gguf",
+    LITE_V4_MODEL_FILE,
+    LITE_V3_MODEL_FILE,
+];
+
 pub const DIAGRAM_PRESET_BASE_URL: &str = "syki-diagram://local";
 pub const DIAGRAM_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-diagram/resolve/main";
 pub const DIAGRAM_MODEL_FILE: &str = "syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf";
@@ -394,15 +406,7 @@ pub fn remove_diagram(data_dir: &Path) -> Result<(), String> {
 pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
     LITE_SIDECAR.stop();
     let models_dir = data_dir.join("models");
-    for filename in [
-        LITE_V7_MODEL_FILE,
-        LITE_V7_MINI_MODEL_FILE,
-        LITE_V6_MODEL_FILE,
-        LITE_V5_MODEL_FILE,
-        "syki-lite-v5-Q4_K_M.gguf",
-        LITE_V4_MODEL_FILE,
-        LITE_V3_MODEL_FILE,
-    ] {
+    for filename in MANAGED_LITE_MODEL_FILES {
         for candidate in [models_dir.join(filename), data_dir.join(filename)] {
             if candidate.is_file() {
                 std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
@@ -752,7 +756,7 @@ mod tests {
         std::fs::write(&trusted_bin, b"stub-runtime").unwrap();
         assert_eq!(
             resolve_lite_runtime_path(Some(&data_dir)),
-            Some(trusted_bin)
+            Some(std::fs::canonicalize(&trusted_bin).unwrap())
         );
 
         let _ = std::fs::remove_dir_all(&root);
@@ -1290,6 +1294,7 @@ mod tests {
         };
         let rt_bin = rt_dir.join(bin_name);
         std::fs::write(&rt_bin, b"shared-runtime").unwrap();
+        let canonical_rt_bin = std::fs::canonicalize(&rt_bin).unwrap();
         std::fs::write(rt_dir.join("ggml.dll"), b"shared-dll").unwrap();
         std::fs::write(
             decision_dir.join(crate::decision::DECISION_MODEL_FILE),
@@ -1309,7 +1314,7 @@ mod tests {
         assert!(!decision_dir.exists());
         assert_eq!(
             resolve_lite_runtime_path(Some(&data_dir)),
-            Some(rt_bin.clone())
+            Some(canonical_rt_bin.clone())
         );
         assert!(crate::ghost::resolve_ghost_runtime_path(Some(&data_dir)).is_some());
 
@@ -1318,12 +1323,15 @@ mod tests {
         assert!(!ghost_dir.exists());
         assert_eq!(
             resolve_lite_runtime_path(Some(&data_dir)),
-            Some(rt_bin.clone())
+            Some(canonical_rt_bin.clone())
         );
 
         // Removing lite leaves runtime intact because diagram is still installed.
         remove_lite(&data_dir).expect("remove_lite should succeed");
-        assert_eq!(resolve_lite_runtime_path(Some(&data_dir)), Some(rt_bin));
+        assert_eq!(
+            resolve_lite_runtime_path(Some(&data_dir)),
+            Some(canonical_rt_bin)
+        );
 
         // Removing the last remaining model removes <data_dir>/runtime cleanly.
         remove_diagram(&data_dir).expect("remove_diagram should succeed");

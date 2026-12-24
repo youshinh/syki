@@ -1442,6 +1442,16 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(directRes.alreadyNotified, true, `${confirmMode}: hash mismatch sets alreadyNotified=true`);
       assert.strictEqual(shownMessages.length, 1);
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, `${confirmMode}: piiHashMismatch must pass { important: true }`);
+
+      if (confirmMode === 'auto') {
+        shownMessages.length = 0;
+        hashCallCount = 0;
+        const quietRes = await sandbox.preparePromptWithPiiMaskAsync('Email alice@example.com', cloudCfg, { nonInteractive: true });
+        assert.strictEqual(quietRes.cancelled, true, 'auto nonInteractive: hash mismatch still cancels');
+        assert.strictEqual(quietRes.alreadyNotified, false, 'auto nonInteractive: hash mismatch returns alreadyNotified=false');
+        assert.strictEqual(shownMessages.length, 0, 'auto nonInteractive: hash mismatch suppresses toast');
+      }
 
       // Now test through dispatchProtectedQueryLLM
       shownMessages.length = 0;
@@ -1453,6 +1463,7 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(llmResults[0].meta && llmResults[0].meta.suppressToast, true, `${confirmMode}: dispatchProtectedQueryLLM passes suppressToast=true on hash mismatch`);
       assert.strictEqual(shownMessages.length, 1, `${confirmMode}: only piiHashMismatch toast is emitted`);
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, `${confirmMode}: dispatchProtectedQueryLLM piiHashMismatch toast must be important`);
     }
 
     // 14b. generateImageFromMermaid passes suppressToast=true on piiHashMismatch and never emits piiSendCancelled
@@ -1509,6 +1520,7 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(llmResults[0].meta && llmResults[0].meta.suppressToast, true, 'generateImageFromMermaid passes suppressToast=true on hash mismatch');
       assert.strictEqual(shownMessages.length, 1, 'generateImageFromMermaid emits only piiHashMismatch toast');
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, 'generateImageFromMermaid piiHashMismatch toast must be important');
     }
 
     // 14c. generateAiCliCommand preserves showPiiFailClosedNotice (with AI Models button) and piiHashMismatch without clobbering with cliError
@@ -1593,11 +1605,196 @@ async function runRoutedScenario(opts) {
       const nonGeneratingHash = hashMismatchRes.shownMessages.filter((m) => m.msg !== I18N.en.aiCliGenerating);
       assert.strictEqual(nonGeneratingHash.length, 1, 'AI CLI hash mismatch emits only piiHashMismatch (no cliError)');
       assert.strictEqual(nonGeneratingHash[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(nonGeneratingHash[0].opts && nonGeneratingHash[0].opts.important), true, 'AI CLI piiHashMismatch toast must be important');
 
       const userCancelRes = await runAiCliCase({ mode: 'userCancel' });
       assert.strictEqual(userCancelRes.resetCalls, 1, 'AI CLI user cancel resets CLI UI');
       const nonGeneratingCancel = userCancelRes.shownMessages.filter((m) => m.msg !== I18N.en.aiCliGenerating);
       assert.strictEqual(nonGeneratingCancel.length, 1, 'AI CLI user cancel without prior toast still reports cliError');
+    }
+
+    // 14c2. generateAiCliCommand masks/redacts contextMeta before cloud dispatch and enforces confirmMode="ask" + fail-closed
+    {
+      const runAiCliContextCase = async ({
+        endpointCfg = cloudCfg,
+        promptValue = 'sort lines alphabetically',
+        tabPath = 'C:\\Users\\alice@example.invalid\\notes\\client-acme-090-1234-5678.md',
+        confirmMode = 'ask',
+        acceptModal = true,
+        entitiesEnabled = false,
+        failLayer2 = false,
+        returnedCmd = 'sort'
+      }) => {
+        const shownMessages = [];
+        const dispatchCalls = [];
+        let confirmModalCalls = 0;
+        let lastModalRes = null;
+        let resetCalls = 0;
+        const t = createTranslator(I18N, 'en');
+        const cliInput = {
+          value: promptValue,
+          title: '',
+          disabled: false,
+          scrollLeft: 0,
+          focus: () => {},
+          setSelectionRange: () => {}
+        };
+        const sandbox = {
+          URL,
+          isAiCliGenerating: false,
+          activeAiCliGenReqId: null,
+          cliBadgeVerdict: '',
+          cliFilterInput: cliInput,
+          cliFilterPreview: null,
+          config: { general: { language: 'en' }, text: endpointCfg, cli: {} },
+          t,
+          goErr: (e) => String(e || ''),
+          genReqId: () => 'aicli_ctx_1',
+          getActiveTab: () => ({ path: tabPath }),
+          getActiveEditor: () => null,
+          borrowedApiKey: () => 'sk-test',
+          updateCliFilterBarModeUI: () => {},
+          updateCliFilterPreview: () => {},
+          setCliMode: () => {},
+          positionCliBar: () => {},
+          resetCliFilterUI: () => {
+            resetCalls++;
+            sandbox.isAiCliGenerating = false;
+            sandbox.cliFilterInput.disabled = false;
+          },
+          showMessage: (msg, duration, opts) => { shownMessages.push({ msg, duration, opts }); },
+          openSettings: () => {},
+          computePayloadFnv1a64: (text) => 'fnv:' + String(text || '').length + ':' + String(text || '').slice(0, 24),
+          showPiiConfirmModalAsync: async (res) => {
+            confirmModalCalls++;
+            lastModalRes = res;
+            if (!acceptModal) return { accepted: false };
+            const h = sandbox.computePayloadFnv1a64(res.maskedText);
+            return {
+              accepted: true,
+              maskedText: res.maskedText,
+              mappings: res.mappings,
+              previewHash: h,
+              sendHash: h
+            };
+          },
+          window: {
+            PiiMasker,
+            __aiCliGenCallbacks: new Map(),
+            localStorage: createMemoryStorage({
+              syki_pii_mask_settings_v1: JSON.stringify({
+                enabled: true,
+                confirmMode,
+                groups: { key: true, contact: true, entities: entitiesEnabled, id: true, fin: true, tech: true }
+              })
+            }),
+            backend: {
+              extractPiiSpans: async () => {
+                if (failLayer2) {
+                  const err = new Error('Layer 2 PII model missing');
+                  err.code = 'PII_MODEL_MISSING';
+                  throw err;
+                }
+                return [];
+              },
+              generateCliCommandAsync: (reqId, prompt, cfgJson, contextMetaJson) => {
+                dispatchCalls.push({ reqId, prompt, cfgJson, contextMetaJson });
+                const cb = sandbox.window.__aiCliGenCallbacks.get(reqId);
+                if (cb) {
+                  sandbox.window.__aiCliGenCallbacks.delete(reqId);
+                  cb(returnedCmd, '', { isSafe: true });
+                }
+              }
+            }
+          },
+          console: { warn: () => {}, log: () => {}, error: () => {} }
+        };
+        sandbox.S = sandbox;
+        vm.createContext(sandbox);
+        vm.runInContext([
+          fnFormatStructured,
+          fnBuildCategorySummary,
+          fnFormatCategoryCount,
+          fnFormatCategoryBreakdown,
+          fnIsCloudEndpoint,
+          fnGetActivePii,
+          fnExtractL2,
+          fnShowNotice,
+          fnPrepare,
+          fnGenerateAiCli
+        ].join('\n'), sandbox);
+
+        await sandbox.generateAiCliCommand();
+        return {
+          dispatchCalls,
+          confirmModalCalls,
+          lastModalRes,
+          shownMessages,
+          resetCalls,
+          finalCmd: cliInput.value
+        };
+      };
+
+      // Cloud endpoint + confirmMode="ask" + PII in path (email in dir, phone in basename) + benign prompt
+      const cloudAsk = await runAiCliContextCase({
+        returnedCmd: 'findstr [[TEL_A]]'
+      });
+      assert.strictEqual(cloudAsk.confirmModalCalls, 1, 'showPiiConfirmModalAsync runs for PII in CLI contextMeta');
+      assert.strictEqual(cloudAsk.dispatchCalls.length, 1, 'dispatches once after modal approval');
+      const call = cloudAsk.dispatchCalls[0];
+      assert.strictEqual(call.prompt, 'sort lines alphabetically', 'promptText is cleanly separated from contextMeta');
+      assert.strictEqual(String(call.contextMetaJson || '').includes('alice@example.invalid'), false, 'contextMeta must not leak email from fileDir/filePath');
+      assert.strictEqual(String(call.contextMetaJson || '').includes('090-1234-5678'), false, 'contextMeta must not leak phone from fileName');
+      const parsedCtx = JSON.parse(call.contextMetaJson);
+      assert.strictEqual(parsedCtx.filePath, '', 'cloud contextMeta redacts full filePath');
+      assert.strictEqual(parsedCtx.fileDir, '', 'cloud contextMeta redacts fileDir');
+      assert.ok(parsedCtx.fileName.includes('[[TEL_A]]'), 'cloud contextMeta masks phone in fileName');
+      assert.strictEqual(cloudAsk.finalCmd, 'findstr [[TEL_A]]', 'context-only placeholder is not unmasked back into generated command');
+
+      // Cloud endpoint + confirmMode="ask" + user cancels -> must not dispatch
+      const cloudCancel = await runAiCliContextCase({ acceptModal: false });
+      assert.strictEqual(cloudCancel.confirmModalCalls, 1);
+      assert.strictEqual(cloudCancel.dispatchCalls.length, 0, 'cancelling modal aborts CLI dispatch');
+      assert.strictEqual(cloudCancel.resetCalls, 1);
+
+      // Cloud endpoint + Layer 2 fail-closed -> must not dispatch
+      const cloudFailClosed = await runAiCliContextCase({ entitiesEnabled: true, failLayer2: true, confirmMode: 'auto' });
+      assert.strictEqual(cloudFailClosed.dispatchCalls.length, 0, 'Layer 2 fail-closed aborts CLI dispatch before backend call');
+      assert.strictEqual(cloudFailClosed.resetCalls, 1);
+
+      // Cloud endpoint + PII in BOTH prompt and path -> prompt PII restored, context-only PII not restored
+      const cloudBoth = await runAiCliContextCase({
+        promptValue: 'grep for bob@example.invalid',
+        confirmMode: 'auto',
+        returnedCmd: 'findstr [[MAIL_A]] [[TEL_A]]'
+      });
+      assert.strictEqual(cloudBoth.dispatchCalls.length, 1);
+      assert.strictEqual(cloudBoth.dispatchCalls[0].prompt, 'grep for [[MAIL_A]]');
+      assert.strictEqual(cloudBoth.dispatchCalls[0].contextMetaJson.includes('alice@example.invalid'), false);
+      assert.strictEqual(cloudBoth.dispatchCalls[0].contextMetaJson.includes('090-1234-5678'), false);
+      assert.strictEqual(cloudBoth.finalCmd, 'findstr bob@example.invalid [[TEL_A]]', 'restores prompt PII while keeping context-only placeholders unexpanded');
+
+      // Cloud endpoint + empty activeTab.path + benign prompt -> no confirm modal
+      const cloudEmptyPath = await runAiCliContextCase({ tabPath: '' });
+      assert.strictEqual(cloudEmptyPath.confirmModalCalls, 0, 'empty activeTab.path does not trigger confirm modal');
+      assert.strictEqual(cloudEmptyPath.dispatchCalls.length, 1);
+      assert.deepStrictEqual(JSON.parse(cloudEmptyPath.dispatchCalls[0].contextMetaJson), {
+        filePath: '',
+        fileDir: '',
+        fileName: ''
+      });
+
+      // Local non-cloud endpoint -> keeps unmasked contextMeta without extra prompts
+      const localRes = await runAiCliContextCase({
+        endpointCfg: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' }
+      });
+      assert.strictEqual(localRes.confirmModalCalls, 0, 'local endpoint bypasses PII confirm modal');
+      assert.strictEqual(localRes.dispatchCalls.length, 1);
+      assert.deepStrictEqual(JSON.parse(localRes.dispatchCalls[0].contextMetaJson), {
+        filePath: 'C:\\Users\\alice@example.invalid\\notes\\client-acme-090-1234-5678.md',
+        fileDir: 'C:\\Users\\alice@example.invalid\\notes',
+        fileName: 'client-acme-090-1234-5678.md'
+      });
     }
 
     // 14d. syncGlobalShortcutsOnSave coalesces rollback savePersistentConfig and toast for 1 or 2 failed OS registrations
@@ -1682,6 +1879,274 @@ async function runRoutedScenario(opts) {
     }
 
     console.log('PASS: explicit notification ownership across PII hash mismatch, AI CLI fail-closed, and global shortcut rollback');
+  }
+
+  // 15. Pre-load regression tests: evaluate frontend/js/app.js ALONE (without prepending deferred_llm_bars.js)
+  {
+    const rawAppSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+    const fnAppIsCloudEndpoint = extractFunctionSource(rawAppSrc, 'function isCloudEndpoint(');
+    const fnAppIsAutocompleteCloud = extractFunctionSource(rawAppSrc, 'function isAutocompleteCloudEndpoint(');
+    const fnAppGetActivePii = extractFunctionSource(rawAppSrc, 'function getActivePiiMaskConfig(');
+    const fnAppTriggerAutocomplete = extractFunctionSource(rawAppSrc, 'function triggerAutocompleteDebounced(');
+    const fnAppOnAutocompleteResult = extractFunctionSource(rawAppSrc, 'window.__onAutocompleteResult = function (');
+    const fnAppResolveDecision = extractFunctionSource(rawAppSrc, 'function resolveEffectiveDecisionConfig(');
+    const fnAppQueryDecision = extractFunctionSource(rawAppSrc, 'async function queryDecisionModel(');
+    const fnAppLlmMod = extractFunctionSource(rawAppSrc, 'function _llmMod(');
+    const fnAppCallLlmAsync = extractFunctionSource(rawAppSrc, 'function _callLlmAsync(');
+    const fnAppExtractL2Stub = extractFunctionSource(rawAppSrc, 'async function extractLayer2PiiSpansAsync(');
+    const fnAppPrepareStub = extractFunctionSource(rawAppSrc, 'async function preparePromptWithPiiMaskAsync(');
+    const fnAppDescribeFailure = extractFunctionSource(rawAppSrc, 'function describeLlmFailure(');
+
+    // 15a. getActivePiiMaskConfig() before window.PiiMasker loads returns { settings: null, enabledCategories: null }
+    {
+      const sb = { window: {}, Object, String, Boolean };
+      vm.createContext(sb);
+      vm.runInContext(fnAppGetActivePii + '\nthis.getActivePiiMaskConfig = getActivePiiMaskConfig;', sb);
+      const preLoadCfg = sb.getActivePiiMaskConfig();
+      assert.deepStrictEqual(
+        Object.assign({}, preLoadCfg),
+        { settings: null, enabledCategories: null },
+        'pre-load getActivePiiMaskConfig() without window.PiiMasker must return { settings: null, enabledCategories: null }'
+      );
+    }
+
+    // 15b. Pre-load cloud triggerAutocompleteDebounced() loads js/pii_masker.js and masks PII (auto) or pauses (ask) instead of local short-circuit
+    {
+      const runPreLoadAutocomplete = async (maskSettings) => {
+        const autocompleteCalls = [];
+        const loadedScripts = [];
+        const predictStatuses = [];
+        const pendingTimers = [];
+        let deferredLoadCalls = 0;
+        let reqSeq = 0;
+
+        const storage = createMemoryStorage();
+        if (maskSettings) {
+          PiiMasker.saveMaskSettings(storage, maskSettings);
+        }
+
+        const line1 = 'Reach alice@example.com with token sk-test123456789012 ';
+        const editorEl = { value: line1, selectionStart: line1.length, selectionEnd: line1.length };
+        const host = { m: Object.create(null) };
+
+        const sb = {
+          URL,
+          deferredHost: host,
+          config: {
+            general: { language: 'en' },
+            autocomplete: { enabled: true, delayMs: 300, baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' }
+          },
+          editorEl,
+          autocompleteTimer: null,
+          isPreviewMode: false,
+          isComposing: false,
+          activeTabId: 'tab-1',
+          activeImeSuggestion: null,
+          currentAutocompleteReqId: null,
+          pendingAutocomplete: null,
+          checkImeSuggestion: () => false,
+          clearGhostText: () => {},
+          renderGhostText: () => {},
+          setPredictStatus: (state, detail) => { predictStatuses.push({ state, detail }); },
+          genReqId: (p) => `${p}${++reqSeq}`,
+          t: (key) => (I18N.en[key] !== undefined ? I18N.en[key] : key),
+          loadScript: async (src) => {
+            loadedScripts.push(src);
+            if (src.startsWith('js/pii_masker.js')) {
+              sb.window.PiiMasker = PiiMasker;
+            }
+          },
+          ensureDeferredBootScripts: async () => {
+            deferredLoadCalls++;
+            host.m.llm = {
+              extractLayer2PiiSpansAsync: async () => ({ spans: [], error: null, ran: false })
+            };
+          },
+          setTimeout: (fn) => {
+            const id = pendingTimers.length + 1;
+            pendingTimers.push({ id, fn, cleared: false });
+            return id;
+          },
+          clearTimeout: (id) => {
+            const entry = pendingTimers.find((item) => item.id === id);
+            if (entry) entry.cleared = true;
+          },
+          console,
+          Promise,
+          JSON,
+          String,
+          Boolean,
+          Array,
+          Math,
+          Error
+        };
+        sb.window = {
+          localStorage: storage,
+          PiiMasker: undefined,
+          backend: {
+            autocompleteAsync: (reqId, prefix, suffix, cfgJson) => {
+              autocompleteCalls.push({ reqId, prefix, suffix, cfgJson });
+              return Promise.resolve();
+            }
+          }
+        };
+
+        vm.createContext(sb);
+        vm.runInContext(
+          [
+            fnAppIsCloudEndpoint,
+            fnAppIsAutocompleteCloud,
+            fnAppGetActivePii,
+            fnAppLlmMod,
+            fnAppCallLlmAsync,
+            fnAppExtractL2Stub,
+            fnAppDescribeFailure,
+            fnAppTriggerAutocomplete,
+            fnAppOnAutocompleteResult
+          ].join('\n\n') +
+          '\nthis.triggerAutocompleteDebounced = triggerAutocompleteDebounced;',
+          sb
+        );
+
+        sb.triggerAutocompleteDebounced();
+        const active = pendingTimers.filter((item) => !item.cleared);
+        pendingTimers.length = 0;
+        for (const item of active) {
+          await item.fn();
+        }
+        await new Promise((r) => setTimeout(r, 10));
+
+        // Verify early autocomplete error uses non-undefined summary before deferred load
+        if (autocompleteCalls.length === 1) {
+          sb.deferredHost.m.llm = undefined;
+          sb.window.__onAutocompleteResult(autocompleteCalls[0].reqId, '', 'network timeout');
+        }
+
+        return { autocompleteCalls, loadedScripts, predictStatuses, deferredLoadCalls };
+      };
+
+      const autoRes = await runPreLoadAutocomplete({
+        enabled: true,
+        confirmMode: 'auto',
+        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+      });
+      assert.ok(autoRes.loadedScripts.some((s) => s.startsWith('js/pii_masker.js')), 'pre-load cloud autocomplete must load js/pii_masker.js');
+      assert.strictEqual(autoRes.autocompleteCalls.length, 1, 'pre-load cloud autocomplete dispatches masked request in auto mode');
+      assert.ok(!autoRes.autocompleteCalls[0].prefix.includes('alice@example.com'), 'pre-load cloud autocomplete must mask email');
+      assert.ok(!autoRes.autocompleteCalls[0].prefix.includes('sk-test123456789012'), 'pre-load cloud autocomplete must mask secret');
+      const errStatus = autoRes.predictStatuses.find((s) => s.state === 'error');
+      assert.ok(errStatus && errStatus.detail === 'network timeout', 'pre-load autocomplete error must pass string summary to setPredictStatus');
+
+      const askRes = await runPreLoadAutocomplete({
+        enabled: true,
+        confirmMode: 'ask',
+        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+      });
+      assert.ok(askRes.loadedScripts.some((s) => s.startsWith('js/pii_masker.js')), 'pre-load cloud autocomplete in ask mode must load js/pii_masker.js');
+      assert.strictEqual(askRes.autocompleteCalls.length, 0, 'pre-load cloud autocomplete in ask mode must block unmasked send when PII is detected');
+      assert.ok(askRes.predictStatuses.some((s) => s.state === 'paused'), 'pre-load cloud autocomplete in ask mode must report paused status');
+    }
+
+    // 15c. Pre-load cloud queryDecisionModel() runs preparePromptWithPiiMaskAsync() and blocks on PII failure
+    {
+      const runPreLoadDecision = async ({ piiResult, piiThrows }) => {
+        const decisionCalls = [];
+        const prepareCalls = [];
+        let deferredLoads = 0;
+        let reqSeq = 0;
+        const host = { m: Object.create(null) };
+        const pendingDecisionRequests = new Map();
+
+        const sb = {
+          URL,
+          Map,
+          Promise,
+          JSON,
+          String,
+          Number,
+          Boolean,
+          Array,
+          Object,
+          Error,
+          setTimeout,
+          clearTimeout,
+          console,
+          deferredHost: host,
+          pendingDecisionRequests,
+          config: {
+            action: { enabled: true, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' },
+            text: {}
+          },
+          genReqId: (p) => `${p}${++reqSeq}`,
+          ensureDeferredBootScripts: async () => {
+            deferredLoads++;
+            host.m.llm = {
+              preparePromptWithPiiMaskAsync: async (text, cfg, opts) => {
+                prepareCalls.push({ text, cfg, opts });
+                if (piiThrows) throw new Error('pii engine unavailable');
+                if (piiResult) return piiResult;
+                return { cancelled: false, failClosed: false, prompt: text.replace(/alice@example\.com/g, '[EMAIL_1]') };
+              }
+            };
+          },
+          window: {
+            backend: {
+              queryDecisionAsync: (reqId, actionCfg, defaultCfg, input, choices, fallback, prompt, timeoutMs) => {
+                decisionCalls.push({ reqId, input, prompt });
+                const settle = pendingDecisionRequests.get(reqId);
+                if (settle) {
+                  pendingDecisionRequests.delete(reqId);
+                  settle({ choiceId: 'c1', reason: 'ok', by: 'decision', ok: true });
+                }
+                return Promise.resolve();
+              }
+            }
+          }
+        };
+
+        vm.createContext(sb);
+        vm.runInContext(
+          [
+            fnAppIsCloudEndpoint,
+            fnAppLlmMod,
+            fnAppCallLlmAsync,
+            fnAppPrepareStub,
+            fnAppResolveDecision,
+            fnAppQueryDecision
+          ].join('\n\n') +
+          '\nthis.queryDecisionModel = queryDecisionModel;',
+          sb
+        );
+
+        const res = await sb.queryDecisionModel({
+          input: 'Email alice@example.com',
+          choices: [{ id: 'c1', label: 'Yes' }],
+          fallback: 'c1',
+          prompt: 'Decide for alice@example.com',
+          timeoutMs: 2000
+        });
+        return { res, decisionCalls, prepareCalls, deferredLoads };
+      };
+
+      const masked = await runPreLoadDecision({});
+      assert.strictEqual(masked.deferredLoads, 1, 'pre-load cloud queryDecisionModel must trigger deferred boot to run preparePromptWithPiiMaskAsync');
+      assert.strictEqual(masked.prepareCalls.length, 2, 'pre-load cloud queryDecisionModel must mask both input and prompt');
+      assert.strictEqual(masked.decisionCalls.length, 1);
+      assert.strictEqual(masked.decisionCalls[0].input, 'Email [EMAIL_1]');
+      assert.strictEqual(masked.decisionCalls[0].prompt, 'Decide for [EMAIL_1]');
+
+      const failClosed = await runPreLoadDecision({ piiResult: { cancelled: false, failClosed: true } });
+      assert.strictEqual(failClosed.decisionCalls.length, 0, 'pre-load cloud queryDecisionModel must NOT call queryDecisionAsync when PII fails closed');
+      assert.strictEqual(failClosed.res.reason, 'pii_blocked');
+      assert.strictEqual(failClosed.res.ok, false);
+
+      const thrown = await runPreLoadDecision({ piiThrows: true });
+      assert.strictEqual(thrown.decisionCalls.length, 0, 'pre-load cloud queryDecisionModel must NOT call queryDecisionAsync when PII throws');
+      assert.strictEqual(thrown.res.reason, 'pii_blocked');
+      assert.strictEqual(thrown.res.ok, false);
+    }
+
+    console.log('PASS: pre-load app.js alone enforces cloud autocomplete and queryDecisionModel PII masking before deferred boot');
   }
 
   console.log('All pii_fail_closed tests passed.');

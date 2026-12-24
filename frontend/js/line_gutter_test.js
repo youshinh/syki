@@ -1361,4 +1361,158 @@ function measureUniformMono(s) {
   });
 })();
 
+(function testVirtualEditorBufferAwareIncrementalZeroValueRead() {
+  withCustomCanvasDom({
+    measureWidth: measureUniformMono
+  }, () => {
+    const lines = ['short 0', 'a'.repeat(45), 'short 2', '\t\tconst x = 1;'];
+    let version = 1;
+    let pendingPatch = null;
+    const buffer = {
+      lines,
+      get totalLength() {
+        let n = Math.max(0, this.lines.length - 1);
+        for (let i = 0; i < this.lines.length; i++) n += this.lines[i].length;
+        return n;
+      },
+      get version() { return version; }
+    };
+    const ve = {
+      buffer,
+      consumeGutterPatch(expectedBaseVersion) {
+        const p = pendingPatch;
+        pendingPatch = null;
+        return (p && p.baseVersion === expectedBaseVersion) ? p : null;
+      }
+    };
+    let valueReads = 0;
+    const editor = {
+      get value() {
+        valueReads++;
+        throw new Error('editor.value must not be read for VirtualEditor hosts');
+      },
+      style: { fontSize: '14px' },
+      clientWidth: 200,
+      clientHeight: 200,
+      scrollTop: 0,
+      __sykiVirtualEditor: ve
+    };
+
+    // Initial full buffer scan (0 editor.value reads)
+    const r0 = LG.rowsFor(editor, 150000);
+    assert.deepStrictEqual(Array.from(r0), [1, 2, 1, 1]);
+    assert.strictEqual(valueReads, 0);
+
+    // Cache hit by buffer.version (0 editor.value reads)
+    const r0Cached = LG.rowsFor(editor, 150000);
+    assert.strictEqual(r0Cached, r0);
+    assert.strictEqual(valueReads, 0);
+
+    // Incremental single-line wrapped edit
+    const prevVer1 = version;
+    lines[1] = 'a'.repeat(70);
+    version++;
+    pendingPatch = { baseVersion: prevVer1, startLine: 1, removedLineCount: 1, insertedLineCount: 1 };
+    const r1 = LG.rowsFor(editor, 150000);
+    assert.deepStrictEqual(Array.from(r1), [1, 3, 1, 1]);
+    assert.strictEqual(valueReads, 0);
+
+    // Incremental newline insertion
+    const prevVer2 = version;
+    lines.splice(2, 1, 'short 2a', 'b'.repeat(45));
+    version++;
+    pendingPatch = { baseVersion: prevVer2, startLine: 2, removedLineCount: 1, insertedLineCount: 2 };
+    const r2 = LG.rowsFor(editor, 150000);
+    assert.deepStrictEqual(Array.from(r2), [1, 3, 1, 2, 1]);
+    assert.strictEqual(valueReads, 0);
+
+    // Coalesced edits (no valid patch) fall back to full buffer scan without reading editor.value
+    lines[1] = 'short 1';
+    lines[3] = 'short 3';
+    lines[4] = 'short 4';
+    version += 2;
+    pendingPatch = null;
+    const rUnwrapped = LG.rowsFor(editor, 150000);
+    assert.strictEqual(rUnwrapped, null, 'all lines short -> unwrapped null');
+    assert.strictEqual(LG.unwrappedLineCount(editor), 5, 'unwrappedLineCount matches buffer.version');
+    version++;
+    assert.strictEqual(LG.unwrappedLineCount(editor), 0, 'unwrappedLineCount returns 0 when buffer.version advances');
+    assert.strictEqual(valueReads, 0);
+  });
+})();
+
+(function testVirtualEditorOverCapAnd135kReconcileZeroValueRead() {
+  withCustomCanvasDom({
+    measureWidth: measureUniformMono
+  }, (env) => {
+    const lines = Array.from({ length: 2950 }, (_, i) => `v_${String(i).padStart(4, '0')}_` + 'a'.repeat(38));
+    let version = 1;
+    let totalLength = lines.join('\n').length;
+    assert.ok(totalLength > 130000 && totalLength < 150000);
+
+    const ve = {
+      buffer: {
+        get lines() { return lines; },
+        get totalLength() { return totalLength; },
+        get version() { return version; }
+      },
+      consumeGutterPatch() { return null; }
+    };
+    const scrollListeners = [];
+    let valueReads = 0;
+    const editor = {
+      get value() {
+        valueReads++;
+        throw new Error('editor.value must not be read for VirtualEditor hosts');
+      },
+      style: { fontSize: '14px' },
+      clientWidth: 200,
+      clientHeight: 200,
+      scrollTop: 0,
+      addEventListener(type, fn) { if (type === 'scroll') scrollListeners.push(fn); },
+      removeEventListener(type, fn) {
+        if (type === 'scroll') {
+          const i = scrollListeners.indexOf(fn);
+          if (i >= 0) scrollListeners.splice(i, 1);
+        }
+      },
+      __sykiVirtualEditor: ve
+    };
+
+    const reconciled = [];
+    LG.onReconcile(editor, (_ed, rows) => reconciled.push(rows));
+
+    // 135k note schedules background chunking without reading editor.value
+    const rSync = LG.rowsFor(editor, 150000);
+    assert.ok(rSync && rSync.length === 2950);
+    assert.strictEqual(rSync[0], 2);
+    assert.strictEqual(rSync[2949], 4);
+    assert.ok(env.pendingCount() > 0);
+    assert.strictEqual(valueReads, 0);
+
+    // Passive scroll re-prioritization validates buffer.version without reading editor.value
+    editor.scrollTop = 1000;
+    for (const fn of scrollListeners.slice()) fn();
+    assert.strictEqual(valueReads, 0);
+
+    // Background flush delivers onReconcile without reading editor.value
+    env.flushDeferred();
+    assert.ok(reconciled.length > 0, 'onReconcile fires for 135k VirtualEditor note');
+    assert.strictEqual(reconciled[reconciled.length - 1][2949], 2);
+    assert.strictEqual(valueReads, 0);
+
+    // exactRowsFor works without reading editor.value
+    const rExact = LG.exactRowsFor(editor, 150000);
+    assert.strictEqual(rExact[2949], 2);
+    assert.strictEqual(valueReads, 0);
+
+    // Crossing above 150k cap resets state cleanly without reading editor.value
+    totalLength = 200000;
+    version++;
+    assert.strictEqual(LG.rowsFor(editor, 150000), null);
+    assert.strictEqual(LG.unwrappedLineCount(editor), 0);
+    assert.strictEqual(valueReads, 0);
+  });
+})();
+
 console.log('line_gutter_test.js: all assertions passed');

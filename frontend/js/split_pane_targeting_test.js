@@ -26,9 +26,12 @@ const FN_SOURCES = [
   'function triggerAmbientContextImmediate(',
   'function summarizeTerminalOutputToLeftNote(',
   'async function copyAsRichText(',
+  'function insertTransientLlmAnchor(',
   'async function triggerAICorrection(',
   'async function triggerClipboardImageOCR(',
   'function updateStatusBar(',
+  'function exitPrimaryPreviewForSplit(',
+  'function activateSecondarySplitPane(',
   'async function prepareSecondaryPane(',
   'async function openAgentPane('
 ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
