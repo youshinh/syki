@@ -106,7 +106,6 @@ function createHarness(opts) {
     clearTimeout(id) {
       if (timers.delete(id)) clearedTimers++;
     },
-    isSecondaryWindow: false,
     config: { general: { restoreSession: true } },
     tabs: [],
     activeTabId: null,

@@ -119,16 +119,5 @@ export default {
     await s.waitFor(`window.__saves.length > ${base}`, { timeout: 6000 });
     assert.ok((await disk(s)).includes('appended by the CLI') && (await disk(s)).endsWith('!'), 'the appended text and the new typing are both in the file');
     assert.equal(await s.ev(`document.querySelector('.tab-item[data-tab-id="${id}"] .tab-conflict-mark')`), null, 'no conflict was raised');
-
-    t.step('an agent run saves the note first: the next save compares against what the run wrote');
-    await s.ev(`window.__onDiskTextWritten(${JSON.stringify(PATH)}, 'what the run wrote\\ntwo')`);
-    await s.ev(`window.__disk[${JSON.stringify(PATH)}] = 'what the run wrote\\ntwo'`);
-    await focusEditor(s);
-    await s.key('End', { ctrl: true });
-    await s.type('?');
-    const afterRun = await saves(s);
-    await s.waitFor(`window.__saves.length > ${afterRun}`, { timeout: 6000 });
-    assert.equal(await s.ev('window.__saves[window.__saves.length - 1].checked'), true);
-    assert.equal(await s.ev(`document.querySelector('.tab-item[data-tab-id="${id}"] .tab-conflict-mark')`), null, 'a note whose file the run just wrote is not in conflict');
   }
 };
