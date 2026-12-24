@@ -59,8 +59,8 @@ gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
 
 ```bash
 # SHA-256 検証
-shasum -a 256 syki-v<ver>-macos-arm64.zip
-grep macos-arm64 SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS-macos-arm64.txt
+gh attestation verify syki-v<ver>-macos-arm64.zip --repo youshinh/syki
 ```
 </details>
 
