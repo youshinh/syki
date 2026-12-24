@@ -333,65 +333,29 @@
       this.win = (this.doc && this.doc.defaultView) || global;
 
       this.buffer = new LineBuffer(this.options.initialValue || '');
-      this._selStart = 0;
-      this._selEnd = 0;
-      this._selDir = 'none';
-      this._desiredCol = -1;
-      this._desiredX = -1;
-      this._focused = false;
-      this._disabled = !!this.options.disabled;
-      this._readOnly = !!this.options.readOnly;
-      this._placeholder = String(this.options.placeholder || '');
-
-      this._isComposing = false;
-      this._compStart = 0;
-      this._compEnd = 0;
-      this._compText = '';
-      this._compPrefixLen = 0;
-      this._compSuffixLen = 0;
-      this._compDedupActive = false;
-      this._compDedupText = '';
-      this._compDedupToken = 0;
-
-      this._mirrorStart = 0;
-      this._mirrorEnd = 0;
-      this._mirrorText = '';
-      this._mirrorSelStart = 0;
-      this._mirrorSelEnd = 0;
-      this._mirrorSelDir = 'none';
-      this._mirrorDirty = false;
-
-      this._metricsValid = false;
-      this._metricsRevision = 0;
-      this._rowsRevision = 0;
-      this._lineHeight = DEFAULT_LINE_HEIGHT;
-      this._fontSize = DEFAULT_FONT_SIZE;
-      this._fontSpec = '400 14px monospace';
-      this._charWidth = 8.4;
-      this._isMonospace = false;
-      this._tabSize = DEFAULT_TAB_SIZE;
-      this._padTop = 0;
-      this._padBottom = 0;
-      this._padLeft = 0;
-      this._padRight = 0;
-      this._clientWidth = 0;
-      this._clientHeight = 0;
-
-      this._rows = null;         // Uint32Array | null (null => all lines are 1 visual row)
-      this._rowOffsets = null;   // Int32Array | null (visual row index of start of each logical line)
-      this._totalRows = this.buffer.getLineCount();
-      this._rowsVersion = -1;
-      this._rowsWidth = -1;
-      this._lastSpacerHeight = -1;
-      this._wrapSliceCache = new Map();
-      this._wrapSliceKey = '';
-      this._reconcileBound = false;
-      this._destroyed = false;
-
-      this.viewport = new ViewportRenderer();
-      this.selectionOverlay = new SelectionOverlay();
-      this.findOverlay = new FindOverlay();
-      this.inputSink = new InputSink(inputEl);
+      Object.assign(this, {
+        _selStart: 0, _selEnd: 0, _selDir: 'none', _desiredCol: -1, _desiredX: -1,
+        _focused: false, _disabled: !!this.options.disabled, _readOnly: !!this.options.readOnly,
+        _placeholder: String(this.options.placeholder || ''),
+        _isComposing: false, _compStart: 0, _compEnd: 0, _compText: '',
+        _compPrefixLen: 0, _compSuffixLen: 0, _compDedupActive: false, _compDedupText: '', _compDedupToken: 0,
+        _mirrorStart: 0, _mirrorEnd: 0, _mirrorText: '', _mirrorSelStart: 0, _mirrorSelEnd: 0, _mirrorSelDir: 'none', _mirrorDirty: false,
+        _metricsValid: false, _metricsRevision: 0, _rowsRevision: 0,
+        _lineHeight: DEFAULT_LINE_HEIGHT, _fontSize: DEFAULT_FONT_SIZE, _fontSpec: '400 14px monospace',
+        _charWidth: 8.4, _isMonospace: false, _tabSize: DEFAULT_TAB_SIZE,
+        _padTop: 0, _padBottom: 0, _padLeft: 0, _padRight: 0, _clientWidth: 0, _clientHeight: 0,
+        _rows: null, _rowOffsets: null, _totalRows: this.buffer.getLineCount(),
+        _rowsVersion: -1, _rowsWidth: -1, _lastSpacerHeight: -1,
+        _wrapSliceCache: new Map(), _wrapSliceKey: '', _reconcileBound: false, _destroyed: false,
+        viewport: new ViewportRenderer(), selectionOverlay: new SelectionOverlay(),
+        findOverlay: new FindOverlay(), inputSink: new InputSink(inputEl),
+        _viewportListeners: new Set(), _viewportState: null, _linkMarkVersion: 0,
+        _rafId: 0, _dirty: true, _dirtyRows: true, _pendingScrollTop: null, _pendingEnsureCaret: false,
+        _cachedScrollTop: 0, _scrollTopSynced: false, _lastEdit: null, _lastEditConsumed: true,
+        _estRows: null, _estMeta: null, _estDirtyLine: -2, _estPatch: null, _gPatch: null, _gActive: false,
+        _roDirty: 0, _syntaxVersion: 0,
+        _dragging: false, _dragAnchor: 0, _dragClientX: 0, _dragClientY: 0, _dragScrollRafId: 0
+      });
       this._linePool = this.viewport.linePool;
       this._activeLines = this.viewport.activeLines;
       this._freeLines = this.viewport.freeLines;
@@ -399,31 +363,6 @@
       this._findPool = this.findOverlay.findPool;
       this._findMatches = this.findOverlay.matches;
       this._findActiveIndex = this.findOverlay.activeIndex;
-      this._viewportListeners = new Set();
-      this._viewportState = null;
-      this._linkMarkVersion = 0;
-      this._rafId = 0;
-      this._dirty = true;
-      this._dirtyRows = true;
-      this._pendingScrollTop = null;
-      this._pendingEnsureCaret = false;
-      this._cachedScrollTop = 0;
-      this._scrollTopSynced = false;
-      this._lastEdit = null;
-      this._lastEditConsumed = true;
-      this._estRows = null;
-      this._estMeta = null;
-      this._estDirtyLine = -2;
-      this._estPatch = null;
-      this._gPatch = null;
-      this._gActive = false;
-      this._roDirty = 0;
-      this._syntaxVersion = 0;
-      this._dragging = false;
-      this._dragAnchor = 0;
-      this._dragClientX = 0;
-      this._dragClientY = 0;
-      this._dragScrollRafId = 0;
 
       this._buildDom();
       this.inputEl.disabled = this._disabled;
@@ -1625,22 +1564,11 @@
       this._renderCaretAndSelection(firstLine, lastLine, cachedCaretCoords);
 
       const vp = {
-        firstLine: firstLine,
-        lastLine: lastLine,
-        visFirstLine: visFirstLine,
-        visLastLine: visLastLine,
-        lineCount: lineCount,
-        lineHeight: lh,
-        padTop: this._padTop,
-        padBottom: this._padBottom,
-        scrollTop: scrollTop,
-        clientHeight: this._clientHeight,
-        rows: this._rows,
-        rowsRevision: this._rowsRevision || 0,
-        rowOffsets: this._rowOffsets,
-        totalRows: this._totalRows,
-        containerY: containerY,
-        bufferVersion: this.buffer.version
+        firstLine, lastLine, visFirstLine, visLastLine, lineCount,
+        lineHeight: lh, padTop: this._padTop, padBottom: this._padBottom,
+        scrollTop, clientHeight: this._clientHeight, rows: this._rows,
+        rowsRevision: this._rowsRevision || 0, rowOffsets: this._rowOffsets,
+        totalRows: this._totalRows, containerY, bufferVersion: this.buffer.version
       };
       this._viewportState = vp;
       if (this._viewportListeners.size > 0) {
@@ -1844,13 +1772,7 @@
         }
 
         const pushRect = (leftPx, topPx, widthPx, heightPx, isActive) => {
-          collected.push({
-            left: _round(leftPx),
-            top: _round(topPx),
-            width: _round(widthPx),
-            height: _round(heightPx),
-            isActive: isActive
-          });
+          collected.push({ left: _round(leftPx), top: _round(topPx), width: _round(widthPx), height: _round(heightPx), isActive });
         };
 
         const canUseRange = !!(
@@ -1965,22 +1887,10 @@
           rectEl.style.display = '';
           rectEl._hidden = false;
         }
-        if (rectEl._lastLeft !== item.left) {
-          rectEl.style.left = item.left + 'px';
-          rectEl._lastLeft = item.left;
-        }
-        if (rectEl._lastTop !== item.top) {
-          rectEl.style.top = item.top + 'px';
-          rectEl._lastTop = item.top;
-        }
-        if (rectEl._lastWidth !== item.width) {
-          rectEl.style.width = item.width + 'px';
-          rectEl._lastWidth = item.width;
-        }
-        if (rectEl._lastHeight !== item.height) {
-          rectEl.style.height = item.height + 'px';
-          rectEl._lastHeight = item.height;
-        }
+        if (rectEl._lastLeft !== item.left) { rectEl.style.left = item.left + 'px'; rectEl._lastLeft = item.left; }
+        if (rectEl._lastTop !== item.top) { rectEl.style.top = item.top + 'px'; rectEl._lastTop = item.top; }
+        if (rectEl._lastWidth !== item.width) { rectEl.style.width = item.width + 'px'; rectEl._lastWidth = item.width; }
+        if (rectEl._lastHeight !== item.height) { rectEl.style.height = item.height + 'px'; rectEl._lastHeight = item.height; }
         poolIdx++;
       }
       if (frag) {
@@ -2330,28 +2240,30 @@
         return true;
       };
 
+      const fireFocus = (type) => {
+        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
+        if (typeof FocusEv === 'function') host.dispatchEvent(new FocusEv(type, { bubbles: false }));
+      };
+      const stopDrag = () => {
+        this._dragging = false;
+        this._stopDragAutoScroll();
+      };
+
       inputEl.addEventListener('focus', () => {
         this._focused = true;
         host.classList.add('syki-ve-focused');
         this._syncMirror();
         this.scheduleRender();
-        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
-        if (typeof FocusEv === 'function') {
-          host.dispatchEvent(new FocusEv('focus', { bubbles: false }));
-        }
+        fireFocus('focus');
       });
 
       inputEl.addEventListener('blur', () => {
         this._focused = false;
-        this._dragging = false;
-        this._stopDragAutoScroll();
+        stopDrag();
         this._resetCompositionState();
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
-        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
-        if (typeof FocusEv === 'function') {
-          host.dispatchEvent(new FocusEv('blur', { bubbles: false }));
-        }
+        fireFocus('blur');
       });
 
       host.addEventListener('scroll', () => {
@@ -2536,14 +2448,10 @@
         }
       };
 
-      this._onMouseUp = () => {
-        this._dragging = false;
-        this._stopDragAutoScroll();
-      };
+      this._onMouseUp = stopDrag;
 
       this._onWindowBlur = () => {
-        this._dragging = false;
-        this._stopDragAutoScroll();
+        stopDrag();
         if (this._isComposing || this._compText || this._compDedupActive) {
           this._resetCompositionState();
           this.scheduleRender();
@@ -2911,6 +2819,8 @@
       host.__sykiVirtualEditor = this;
 
       const prop = (get, set) => (set ? { configurable: true, enumerable: true, get, set } : { configurable: true, enumerable: true, get });
+      const clampOff = (v) => clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
+      const commitSel = () => { self._desiredCol = -1; self._desiredX = -1; self._syncMirror(); self.scheduleRender(); };
       Object.defineProperties(host, {
         value: prop(
           () => self.buffer.getValue(),
@@ -2918,20 +2828,12 @@
             const str = normalizeEol(val);
             self.buffer.setValue(str);
             const end = self.buffer.totalLength;
-            self._selStart = end;
-            self._selEnd = end;
-            self._selDir = 'none';
-            self._desiredCol = -1;
-            self._desiredX = -1;
-            self._dirtyRows = true;
-            self._estDirtyLine = -2;
-            self._estPatch = null;
-            self._gPatch = null;
-            self._roDirty = 0;
+            Object.assign(self, {
+              _selStart: end, _selEnd: end, _selDir: 'none', _desiredCol: -1, _desiredX: -1,
+              _dirtyRows: true, _estDirtyLine: -2, _estPatch: null, _gPatch: null, _roDirty: 0,
+              _scrollTopSynced: false, _lastEdit: null, _lastEditConsumed: true
+            });
             self._wrapSliceCache.clear();
-            self._scrollTopSynced = false;
-            self._lastEdit = null;
-            self._lastEditConsumed = true;
             if (self._findMatches.length > 0) {
               self._findMatches = [];
               self._findActiveIndex = -1;
@@ -2944,25 +2846,19 @@
         selectionStart: prop(
           () => self._selStart,
           (v) => {
-            const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
+            const n = clampOff(v);
             self._selStart = n;
             if (self._selEnd < n) self._selEnd = n;
-            self._desiredCol = -1;
-            self._desiredX = -1;
-            self._syncMirror();
-            self.scheduleRender();
+            commitSel();
           }
         ),
         selectionEnd: prop(
           () => self._selEnd,
           (v) => {
-            const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
+            const n = clampOff(v);
             self._selEnd = n;
             if (self._selStart > n) self._selStart = n;
-            self._desiredCol = -1;
-            self._desiredX = -1;
-            self._syncMirror();
-            self.scheduleRender();
+            commitSel();
           }
         ),
         selectionDirection: prop(
@@ -3020,16 +2916,11 @@
 
       Object.assign(host, {
         setSelectionRange(start, end, direction) {
-          const len = self.buffer.totalLength;
-          const s = clamp(_floor(Number(start) || 0), 0, len);
-          const e = clamp(_floor(Number(end) || 0), s, len);
+          const s = clampOff(start);
           self._selStart = s;
-          self._selEnd = e;
+          self._selEnd = clamp(_floor(Number(end) || 0), s, self.buffer.totalLength);
           self._selDir = (direction === 'forward' || direction === 'backward') ? direction : 'none';
-          self._desiredCol = -1;
-          self._desiredX = -1;
-          self._syncMirror();
-          self.scheduleRender();
+          commitSel();
         },
         select() {
           self._setSel(0, self.buffer.totalLength, 'forward', true);
@@ -3191,12 +3082,7 @@
 
     textareaEl.parentNode.replaceChild(host, textareaEl);
 
-    const instance = new VirtualEditorInstance(host, inputEl, {
-      initialValue: initialValue,
-      placeholder: placeholder,
-      disabled: disabled,
-      readOnly: readOnly
-    });
+    const instance = new VirtualEditorInstance(host, inputEl, { initialValue, placeholder, disabled, readOnly });
 
     const origSetAttribute = host.setAttribute.bind(host);
     host.setAttribute = function (name, val) {
@@ -3228,9 +3114,7 @@
   const veOf = (el) => (el && el.__sykiVirtualEditor) || null;
   const valOf = (el) => (el && typeof el.value === 'string' ? el.value : '');
 
-  function isVirtualEditor(el) {
-    return !!veOf(el);
-  }
+  const isVirtualEditor = (el) => !!veOf(el);
 
   function resolveEditorElement(node) {
     if (!node) return null;
@@ -3242,25 +3126,10 @@
     return null;
   }
 
-  function getLastEdit(el) {
-    const ve = veOf(el);
-    return ve ? ve.getLastEdit() : null;
-  }
-
-  function slice(el, start, end) {
-    const ve = veOf(el);
-    return ve ? ve.slice(start, end) : valOf(el).slice(start, end);
-  }
-
-  function charAt(el, index) {
-    const ve = veOf(el);
-    return ve ? ve.charAt(index) : valOf(el).charAt(index);
-  }
-
-  function charCodeAt(el, index) {
-    const ve = veOf(el);
-    return ve ? ve.charCodeAt(index) : valOf(el).charCodeAt(index);
-  }
+  const getLastEdit = (el) => { const ve = veOf(el); return ve ? ve.getLastEdit() : null; };
+  const slice = (el, start, end) => { const ve = veOf(el); return ve ? ve.slice(start, end) : valOf(el).slice(start, end); };
+  const charAt = (el, index) => { const ve = veOf(el); return ve ? ve.charAt(index) : valOf(el).charAt(index); };
+  const charCodeAt = (el, index) => { const ve = veOf(el); return ve ? ve.charCodeAt(index) : valOf(el).charCodeAt(index); };
 
   function getLineCount(el) {
     const ve = veOf(el);
@@ -3272,10 +3141,7 @@
     return count;
   }
 
-  function getLength(el) {
-    const ve = veOf(el);
-    return ve ? ve.getLength() : valOf(el).length;
-  }
+  const getLength = (el) => { const ve = veOf(el); return ve ? ve.getLength() : valOf(el).length; };
 
   function getCharCount(el) {
     const ve = veOf(el);
@@ -3298,40 +3164,14 @@
     return { line, col: pos - lastNl - 1 };
   }
 
-  function getLineTopPx(el, lineIndex) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLineTopPx(lineIndex);
-    return NaN;
-  }
-
-  function getLayoutRevision(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLayoutRevision();
-    return null;
-  }
+  const getLineTopPx = (el, lineIndex) => { const ve = veOf(el); return ve ? ve.getLineTopPx(lineIndex) : NaN; };
+  const getLayoutRevision = (el) => { const ve = veOf(el); return ve ? ve.getLayoutRevision() : null; };
 
   const api = {
-    OVERSCAN_LINES: OVERSCAN_LINES,
-    MIRROR_FULL_MAX_CHARS: MIRROR_FULL_MAX_CHARS,
-    MIRROR_WINDOW_RADIUS_LINES: MIRROR_WINDOW_RADIUS_LINES,
-    COMPOSITION_RESET_EVENT: COMPOSITION_RESET_EVENT,
-    LineBuffer: LineBuffer,
-    ViewportRenderer: ViewportRenderer,
-    SelectionOverlay: SelectionOverlay,
-    FindOverlay: FindOverlay,
-    InputSink: InputSink,
-    VirtualEditorInstance: VirtualEditorInstance,
-    mount: mount,
-    isVirtualEditor: isVirtualEditor,
-    resolveEditorElement: resolveEditorElement,
-    getLastEdit: getLastEdit,
-    slice: slice,
-    charAt: charAt,
-    charCodeAt: charCodeAt,
-    getLineCount: getLineCount,
-    getLength: getLength,
-    getCharCount: getCharCount,
-    offsetToLineCol: offsetToLineCol,
-    getLineTopPx: getLineTopPx,
-    getLayoutRevision: getLayoutRevision
+    OVERSCAN_LINES, MIRROR_FULL_MAX_CHARS, MIRROR_WINDOW_RADIUS_LINES, COMPOSITION_RESET_EVENT,
+    LineBuffer, ViewportRenderer, SelectionOverlay, FindOverlay, InputSink, VirtualEditorInstance,
+    mount, isVirtualEditor, resolveEditorElement, getLastEdit, slice, charAt, charCodeAt,
+    getLineCount, getLength, getCharCount, offsetToLineCol, getLineTopPx, getLayoutRevision
   };
 
   global.VirtualEditor = api;
