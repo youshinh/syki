@@ -493,6 +493,17 @@ impl SessionStore {
             .map(|_| ())
     }
 
+    /// Same as [`Self::save_delta_raw_with_durability`], accepting an already-parsed
+    /// JSON [`Value`] directly without re-stringifying or re-parsing.
+    pub fn save_delta_value_with_durability(
+        &self,
+        root: &Value,
+        durability: SessionSaveDurability,
+    ) -> Result<(), StorageError> {
+        self.save_delta_value_with_durability_and_preview(root, durability, None)
+            .map(|_| ())
+    }
+
     /// Same as [`Self::save_delta_raw_with_durability`], while reporting whether the delta
     /// committed or aborted as stale, and optionally deriving the active-tab preview directly
     /// from the parsed `manifest` and written `fresh_writes` buffers in memory without
@@ -504,6 +515,18 @@ impl SessionStore {
         preview_max_bytes: Option<usize>,
     ) -> Result<SessionDeltaSaveOutcome, StorageError> {
         let root: Value = serde_json::from_str(delta_json)?;
+        self.save_delta_value_with_durability_and_preview(&root, durability, preview_max_bytes)
+    }
+
+    /// Same as [`Self::save_delta_raw_with_durability_and_preview`], accepting an already-parsed
+    /// JSON [`Value`] directly so callers that receive structured RPC objects avoid re-stringifying
+    /// and re-parsing the delta payload.
+    pub fn save_delta_value_with_durability_and_preview(
+        &self,
+        root: &Value,
+        durability: SessionSaveDurability,
+        preview_max_bytes: Option<usize>,
+    ) -> Result<SessionDeltaSaveOutcome, StorageError> {
         let root_obj = root
             .as_object()
             .ok_or_else(|| invalid_input("session delta payload must be a JSON object"))?;
@@ -1956,6 +1979,92 @@ mod tests {
             SessionDeltaSaveOutcome::Committed { preview: None }
         );
         assert_eq!(store.load_active_tab_preview(1024), None);
+    }
+
+    #[test]
+    fn save_delta_value_commits_structured_payload_with_preview_and_rejects_non_objects() {
+        let dir = tempdir().expect("tempdir");
+        let store = SessionStore::new(dir.path().join("session.json"));
+
+        let delta = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-large",
+                "tabs": [
+                    {
+                        "id": "tab-large",
+                        "title": "large.md",
+                        "path": "",
+                        "isDirty": true,
+                        "cursorPos": 123,
+                        "hasBuffer": true,
+                        "contentRev": 3
+                    }
+                ]
+            },
+            "buffers": { "tab-large": "Structured delta body without re-stringifying" },
+            "bufferRevs": { "tab-large": 3 },
+            "removeBuffers": []
+        });
+
+        let outcome = store
+            .save_delta_value_with_durability_and_preview(
+                &delta,
+                SessionSaveDurability::Autosave,
+                Some(20),
+            )
+            .expect("save structured value delta");
+        assert_eq!(
+            outcome,
+            SessionDeltaSaveOutcome::Committed {
+                preview: Some(("large.md".to_string(), "Structured delta bod".to_string())),
+            }
+        );
+
+        let loaded: Value = serde_json::from_str(&store.load_raw().expect("load")).expect("json");
+        assert_eq!(
+            loaded["tabs"][0]["content"],
+            "Structured delta body without re-stringifying"
+        );
+        assert_eq!(loaded["tabs"][0]["contentRev"], 3);
+        assert_eq!(loaded["tabs"][0]["cursorPos"], 123);
+
+        // Stale structured delta is rejected cleanly.
+        let stale = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-large",
+                "tabs": [
+                    {
+                        "id": "tab-large",
+                        "title": "large.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 2
+                    }
+                ]
+            },
+            "buffers": { "tab-large": "stale body" },
+            "bufferRevs": { "tab-large": 2 },
+            "removeBuffers": []
+        });
+        let stale_outcome = store
+            .save_delta_value_with_durability_and_preview(
+                &stale,
+                SessionSaveDurability::FullSync,
+                Some(20),
+            )
+            .expect("stale delta outcome");
+        assert_eq!(stale_outcome, SessionDeltaSaveOutcome::Stale);
+
+        // Non-object JSON values fail validation.
+        assert!(store
+            .save_delta_value_with_durability(
+                &json!(["not-an-object"]),
+                SessionSaveDurability::Autosave
+            )
+            .is_err());
     }
 
     #[test]

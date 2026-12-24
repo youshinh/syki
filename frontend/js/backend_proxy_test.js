@@ -194,15 +194,38 @@ async function run() {
     assert.ok(KEPT_METHODS.includes('saveSessionDeltaSync'));
     assert.ok(KEPT_METHODS.includes('checkFilesDiskSig'));
 
+    // Structured delta objects are forwarded verbatim over WebView2 postMessage without stringifying
+    const structuredDelta = {
+      manifest: { version: 2, activeTabId: 't1', tabs: [{ id: 't1', hasBuffer: true, contentRev: 1 }] },
+      buffers: { t1: 'structured body' },
+      bufferRevs: { t1: 1 },
+      removeBuffers: []
+    };
+    const deltaPromise = backend.saveSessionDelta(structuredDelta);
+    assert.strictEqual(wv.sent.length, 1);
+    assert.strictEqual(wv.sent[0].method, 'saveSessionDelta');
+    assert.strictEqual(wv.sent[0].params[0], structuredDelta);
+    wv.emit({ id: wv.sent[0].id, ok: true, result: true });
+    assert.strictEqual(await deltaPromise, true);
+
+    const deltaSyncPromise = backend.saveSessionDeltaSync(structuredDelta);
+    assert.strictEqual(wv.sent.length, 2);
+    assert.strictEqual(wv.sent[1].method, 'saveSessionDeltaSync');
+    assert.strictEqual(wv.sent[1].params[0], structuredDelta);
+    wv.emit({ id: wv.sent[1].id, ok: true, result: true });
+    assert.strictEqual(await deltaSyncPromise, true);
+
+    wv.sent.length = 0;
+
     // Batch checkFilesDiskSig serializes paths array as positional param
     const batchPromise = backend.checkFilesDiskSig(['C:\\notes\\a.md', 'C:\\notes\\b.md']);
     assert.deepStrictEqual(wv.sent, [{
-      id: '1',
+      id: '3',
       method: 'checkFilesDiskSig',
       params: [['C:\\notes\\a.md', 'C:\\notes\\b.md']]
     }]);
     wv.emit({
-      id: '1',
+      id: '3',
       ok: true,
       result: [
         { path: 'C:\\notes\\a.md', sig: '1-1c2ba782c97901', ok: true },
