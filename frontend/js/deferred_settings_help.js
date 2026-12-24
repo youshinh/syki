@@ -430,7 +430,7 @@
           const modelEl = document.getElementById('cfg-model');
           const keyEl = document.getElementById('cfg-api-key');
           return {
-            model: (modelEl && modelEl.value.trim()) || 'syki-lite-v7',
+            model: (modelEl && modelEl.value.trim()) || 'syki-lite-v8',
             hfToken: (keyEl && keyEl.value.trim()) || '',
           };
         },
@@ -1499,11 +1499,13 @@
     },
     'syki-lite': {
       baseUrl: 'syki-lite://local',
-      defaultModel: 'syki-lite-v7',
-      fastModel: 'syki-lite-v7-mini',
-      thinkingModel: 'syki-lite-v7',
+      defaultModel: 'syki-lite-v8',
+      fastModel: 'syki-lite-v8-mini',
+      thinkingModel: 'syki-lite-v8',
       models: [
-        { id: 'syki-lite-v7', label: 'syki-lite v7 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
+        { id: 'syki-lite-v8', label: 'syki-lite v8 (Qwen3.5-4B LoRA-Muon / Q4_K_M Recommended)' },
+        { id: 'syki-lite-v8-mini', label: 'syki-lite v8-mini (Qwen3.5-2B LoRA-Muon / Q4_K_M Ultra-Light)' },
+        { id: 'syki-lite-v7', label: 'syki-lite v7 (Qwen3.5-4B edama / Q4_K_M Knowledge Baseline)' },
         { id: 'syki-lite-v7-mini', label: 'syki-lite v7-mini (Qwen3.5-2B edama / Q4_K_M Ultra-Light)' },
         { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Legacy)' }
       ]
