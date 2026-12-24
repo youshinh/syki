@@ -202,4 +202,20 @@ await test('isTransientInfraError classifies infra faults and excludes assertion
   assert.equal(shouldRecycleBrowserError(assertionErr), false);
 });
 
+// 9. Teardown contracts: kit.mjs always closes server in finally with bounded browser grace timeout,
+//    and autotune_bench.mjs flushes stdout and exits cleanly via process.exit(0).
+await test('kit.mjs closes server in finally and autotune_bench.mjs flushes stdout and exits cleanly', async () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const kitSrc = fs.readFileSync(path.join(repoRoot, 'tools', 'explore', 'kit.mjs'), 'utf8');
+  const closeIdx = kitSrc.indexOf('s.close = async function close()');
+  assert.ok(closeIdx >= 0, 'kit.mjs must define s.close');
+  const closeBlock = kitSrc.slice(closeIdx, closeIdx + 1800);
+  assert.match(closeBlock, /withGraceTimeout\(\s*stopBrowser\(browser\)/, 's.close must bound stopBrowser with a grace timeout');
+  assert.match(closeBlock, /finally\s*\{\s*if\s*\(ownsServer\)\s*await\s+closeServer\(server\);\s*\}/, 's.close must always call closeServer(server) in finally');
+
+  const benchSrc = fs.readFileSync(path.join(repoRoot, 'tools', 'perf', 'autotune_bench.mjs'), 'utf8');
+  assert.match(benchSrc, /process\.stdout\.write\(jsonStr \+ '\\n', resolve\)/, 'autotune_bench.mjs must flush stdout before exiting');
+  assert.match(benchSrc, /process\.exit\(0\);/, 'autotune_bench.mjs must exit cleanly with code 0 after teardown');
+});
+
 console.log(`\nsmoke_infra_test: ${passed} passed`);

@@ -236,15 +236,44 @@ function Stop-GuiAndWait($proc, [string]$dataDir = $tmpData, [int]$timeoutMs = 5
   }
 }
 
-function Invoke-CliUi([string]$phase, [string]$subcmd) {
+function Invoke-CliUi([string]$phase, [string]$subcmd, [int]$timeoutMs = 10000) {
   $prevErr = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
     $lastCode = 0
     $lastOut = ''
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
-      $lastOut = (& $cli ui $subcmd 2>&1 | Out-String).Trim()
-      $lastCode = $LASTEXITCODE
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $cli
+      $psi.Arguments = "ui $subcmd"
+      $psi.UseShellExecute = $false
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $psi.CreateNoWindow = $true
+      $proc = [System.Diagnostics.Process]::Start($psi)
+      try {
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($timeoutMs)) {
+          $procId = 0
+          try { $procId = $proc.Id } catch {}
+          if ($procId -gt 0) {
+            try { & taskkill /PID $procId /T /F *> $null } catch {}
+          }
+          try {
+            if (-not $proc.HasExited) { $proc.Kill() }
+          } catch {}
+          try { [void]$proc.WaitForExit(3000) } catch {}
+          throw "Invoke-CliUi timed out after ${timeoutMs}ms during phase '$phase' (ui $subcmd, attempt $($attempt + 1))"
+        }
+        $proc.WaitForExit()
+        $stdout = if ($outTask.Wait(2000)) { $outTask.Result } else { '' }
+        $stderr = if ($errTask.Wait(2000)) { $errTask.Result } else { '' }
+        $lastCode = $proc.ExitCode
+        $lastOut = (($stdout + "`n" + $stderr).Trim())
+      } finally {
+        $proc.Dispose()
+      }
       if ($lastCode -eq 0) { return $null }
       Start-Sleep -Milliseconds 50
     }

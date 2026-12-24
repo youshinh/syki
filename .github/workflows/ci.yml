@@ -402,15 +402,90 @@ jobs:
 
       - name: Deploy Perf & Memory Benchmark & Regression Gate
         if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $diagLog = 'perf-gate-diagnostics.log'
+          Set-Content -Path $diagLog -Value "=== perf-and-cli-gates diagnostics ($([DateTime]::UtcNow.ToString('o'))) ===" -Encoding UTF8
+
+          function Write-DiagLog([string]$Message) {
+            $line = "[$([DateTime]::UtcNow.ToString('o'))] $Message"
+            Write-Host $line
+            Add-Content -Path $diagLog -Value $line -Encoding UTF8
+          }
+
+          function Invoke-BoundedCommand {
+            param(
+              [string]$Phase,
+              [string]$Command,
+              [int]$TimeoutSec,
+              [switch]$ReturnStdout
+            )
+            Write-DiagLog "START phase=$Phase timeout=${TimeoutSec}s cmd=$Command"
+            $parts = $Command.Trim() -split '\s+', 2
+            $exe = $parts[0]
+            $argStr = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $exe
+            $psi.Arguments = $argStr
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            try {
+              $outTask = $proc.StandardOutput.ReadToEndAsync()
+              $errTask = $proc.StandardError.ReadToEndAsync()
+              if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+                $sw.Stop()
+                Write-DiagLog "TIMEOUT phase=$Phase elapsed=$([Math]::Round($sw.Elapsed.TotalSeconds, 1))s pid=$($proc.Id)"
+                try { $proc.Kill($true) } catch {}
+                try { & taskkill /PID $proc.Id /T /F *> $null } catch {}
+                try { [void]$proc.WaitForExit(5000) } catch {}
+                $partialOut = if ($outTask.Wait(2000)) { $outTask.Result } else { '' }
+                $partialErr = if ($errTask.Wait(2000)) { $errTask.Result } else { '' }
+                if (-not [string]::IsNullOrWhiteSpace($partialOut)) {
+                  Add-Content -Path $diagLog -Value "--- $Phase partial stdout ---`n$partialOut" -Encoding UTF8
+                }
+                if (-not [string]::IsNullOrWhiteSpace($partialErr)) {
+                  Add-Content -Path $diagLog -Value "--- $Phase partial stderr ---`n$partialErr" -Encoding UTF8
+                }
+                throw "Phase '$Phase' timed out after ${TimeoutSec}s"
+              }
+              $sw.Stop()
+              $proc.WaitForExit()
+              $stdout = if ($outTask.Wait(5000)) { $outTask.Result } else { '' }
+              $stderr = if ($errTask.Wait(5000)) { $errTask.Result } else { '' }
+              $exitCode = $proc.ExitCode
+              Write-DiagLog "END phase=$Phase exit=$exitCode elapsed=$([Math]::Round($sw.Elapsed.TotalSeconds, 1))s"
+              if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+                Add-Content -Path $diagLog -Value "--- $Phase stdout ---`n$stdout" -Encoding UTF8
+                if (-not $ReturnStdout) { Write-Host $stdout }
+              }
+              if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+                Add-Content -Path $diagLog -Value "--- $Phase stderr ---`n$stderr" -Encoding UTF8
+                Write-Host $stderr
+              }
+              if ($exitCode -ne 0) {
+                $tail = if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+                  (($stderr -split "`r?`n" | Select-Object -Last 6) -join ' | ').Trim()
+                } else { '' }
+                $suffix = if ($tail) { ": $tail" } else { '' }
+                throw "$Phase exited with $exitCode$suffix"
+              }
+              if ($ReturnStdout) { return $stdout }
+            } finally {
+              $proc.Dispose()
+            }
+          }
+
           try {
-            $evalJson = powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest | Out-String
-            if ($LASTEXITCODE -ne 0) { throw "rust_and_perf_eval.ps1 exited with $LASTEXITCODE" }
+            $evalJson = Invoke-BoundedCommand -Phase 'rust_and_perf_eval.ps1' -TimeoutSec 180 -ReturnStdout -Command 'powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest'
             $evalObj = $evalJson | ConvertFrom-Json
-            Write-Host "CLI internal startup: $($evalObj.checks.'cli.cold_start_ms'.detail) | OS spawn: $($evalObj.checks.'cli.os_spawn_ms'.detail)"
+            Write-DiagLog "CLI internal startup: $($evalObj.checks.'cli.cold_start_ms'.detail) | OS spawn: $($evalObj.checks.'cli.os_spawn_ms'.detail)"
             foreach ($gate in @(
               'cli.cold_start_ms',
               'cli.kept_subcommands',
@@ -423,10 +498,9 @@ jobs:
                 throw "CLI/Perf probe gate failed ($gate): $($evalObj.checks.$gate.detail)"
               }
             }
-            powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/native_load_bench.ps1 -OutJson perf-latest.json
-            if ($LASTEXITCODE -ne 0) { throw "native_load_bench.ps1 exited with $LASTEXITCODE" }
+            Invoke-BoundedCommand -Phase 'native_load_bench.ps1' -TimeoutSec 210 -Command 'powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/native_load_bench.ps1 -OutJson perf-latest.json'
             $p = Get-Content perf-latest.json -Raw | ConvertFrom-Json
-            Write-Host "Perf: warm=$($p.warmAppReadyMedianMs)ms, cold=$($p.coldAppReadyMs)ms, suspWake=$($p.suspendedWakeMs)ms, reattach=$($p.reattachWakeMs)ms, appPws=$($p.attached.appPwsMb)/$($p.detached.appPwsMb)MB, totalPws=$($p.attached.totalPwsMb)/$($p.detached.totalPwsMb)MB (detProcs=$($p.detached.procs)), sykiExe=$($p.sykiExeMb)MB"
+            Write-DiagLog "Perf: warm=$($p.warmAppReadyMedianMs)ms, cold=$($p.coldAppReadyMs)ms, suspWake=$($p.suspendedWakeMs)ms, reattach=$($p.reattachWakeMs)ms, appPws=$($p.attached.appPwsMb)/$($p.detached.appPwsMb)MB, totalPws=$($p.attached.totalPwsMb)/$($p.detached.totalPwsMb)MB (detProcs=$($p.detached.procs)), sykiExe=$($p.sykiExeMb)MB"
             if ($null -ne $p.processExit) {
               $cliErrs = @($p.cliErrors | Where-Object { $null -ne $_ })
               $cliDetail = if ($cliErrs.Count -gt 0) {
@@ -445,22 +519,38 @@ jobs:
             if ([double]$p.detached.appPwsMb -gt 5.0) { throw "Detached app PWS regression: $($p.detached.appPwsMb)MB > 5MB" }
             if ([double]$p.attached.totalPwsMb -gt 140.0) { throw "Attached total PWS regression: $($p.attached.totalPwsMb)MB > 140MB" }
             if ([double]$p.detached.totalPwsMb -gt 15.0 -or [int]$p.detached.procs -gt 1) { throw "Detached WebView2 release regression: totalPws=$($p.detached.totalPwsMb)MB, procs=$($p.detached.procs)" }
+            Write-DiagLog "START phase=record_perf_history.mjs"
             node tools/perf/record_perf_history.mjs --in perf-latest.json --jsonl docs/perf-history.jsonl --md docs/PERF_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
             if ($LASTEXITCODE -ne 0) { throw "record_perf_history.mjs exited with $LASTEXITCODE" }
-            node tools/perf/autotune_bench.mjs --mode browser --out autotune-latest.json
-            if ($LASTEXITCODE -ne 0) { throw "autotune_bench.mjs exited with $LASTEXITCODE" }
+            Write-DiagLog "END phase=record_perf_history.mjs"
+            Invoke-BoundedCommand -Phase 'autotune_bench.mjs' -TimeoutSec 180 -Command 'node tools/perf/autotune_bench.mjs --mode browser --out autotune-latest.json'
             $at = Get-Content autotune-latest.json -Raw | ConvertFrom-Json
-            Write-Host "Autotune: typingP95=$($at.browser.keyboard.typingP95Ms)ms, bulkInsert=$($at.browser.keyboard.bulkInsertMs)ms, find=$($at.browser.processing.findMs)ms, script=$($at.browser.processing.scriptMs)ms"
+            Write-DiagLog "Autotune: typingP95=$($at.browser.keyboard.typingP95Ms)ms, bulkInsert=$($at.browser.keyboard.bulkInsertMs)ms, find=$($at.browser.processing.findMs)ms, script=$($at.browser.processing.scriptMs)ms"
             if ([double]$at.browser.keyboard.typingP95Ms -gt 30.0) { throw "Typing P95 regression: $($at.browser.keyboard.typingP95Ms)ms > 30ms" }
             if ([double]$at.browser.keyboard.bulkInsertMs -gt 90.0) { throw "Bulk insert regression: $($at.browser.keyboard.bulkInsertMs)ms > 90ms" }
             if ([double]$at.browser.processing.findMs -gt 2.0) { throw "Find latency regression: $($at.browser.processing.findMs)ms > 2ms" }
             if ([double]$at.browser.keyboard.heartbeatMaxMs -gt 50.0) { throw "Heartbeat max regression: $($at.browser.keyboard.heartbeatMaxMs)ms > 50ms" }
+            Write-DiagLog "START phase=record_autotune_history.mjs"
             node tools/perf/record_autotune_history.mjs --in autotune-latest.json --jsonl docs/autotune-history.jsonl --md docs/AUTOTUNE_HISTORY.md --summary "$env:GITHUB_STEP_SUMMARY"
             if ($LASTEXITCODE -ne 0) { throw "record_autotune_history.mjs exited with $LASTEXITCODE" }
+            Write-DiagLog "END phase=record_autotune_history.mjs"
           } catch {
+            Write-DiagLog "FAIL: $($_.Exception.Message)"
             Write-Host "::error title=Perf Bench Fail::$($_.Exception.Message)"
             exit 1
           }
+
+      - name: Upload Perf Gate Diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-gate-diagnostics-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            perf-gate-diagnostics.log
+            perf-latest.json
+            autotune-latest.json
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Upload Perf Artifacts
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
