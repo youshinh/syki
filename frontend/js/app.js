@@ -1035,30 +1035,31 @@
   let secondaryViewMode = 'editor'; // 'editor' | 'preview'
   let syncScrollEnabled = true;
 
-  const tabsListEl = document.getElementById('tabs-list');
-  const btnNewTab = document.getElementById('btn-new-tab');
-  const btnOpenTab = document.getElementById('btn-open-tab');
-  const btnPinTabs = document.getElementById('btn-pin-tabs');
-  const tabIndexLeft = document.getElementById('tab-index-left');
-  const btnNewFile = document.getElementById('btn-new-file');
-  const btnOpenFile = document.getElementById('btn-open-file');
-  const btnOpenFolder = document.getElementById('btn-open-folder');
-  const btnSaveFile = document.getElementById('btn-save-file');
-  const btnTogglePreview = document.getElementById('btn-toggle-preview');
-  const btnToggleSplit = document.getElementById('btn-toggle-split');
-  const btnPreviewSide = document.getElementById('btn-preview-side');
-  const btnAgentSide = document.getElementById('btn-agent-side');
-  const btnFind = document.getElementById('btn-find');
-  const btnHeaderLLM = document.getElementById('btn-header-llm');
-  const btnSettings = document.getElementById('btn-settings');
-  const btnZen = document.getElementById('btn-zen');
-  const btnFullscreen = document.getElementById('btn-fullscreen');
-  const workspaceEl = document.getElementById('workspace');
-  const editorPane = document.getElementById('editor-pane');
-  const previewPane = document.getElementById('preview-pane');
+  const $id = (id) => document.getElementById(id);
+  const tabsListEl = $id('tabs-list');
+  const btnNewTab = $id('btn-new-tab');
+  const btnOpenTab = $id('btn-open-tab');
+  const btnPinTabs = $id('btn-pin-tabs');
+  const tabIndexLeft = $id('tab-index-left');
+  const btnNewFile = $id('btn-new-file');
+  const btnOpenFile = $id('btn-open-file');
+  const btnOpenFolder = $id('btn-open-folder');
+  const btnSaveFile = $id('btn-save-file');
+  const btnTogglePreview = $id('btn-toggle-preview');
+  const btnToggleSplit = $id('btn-toggle-split');
+  const btnPreviewSide = $id('btn-preview-side');
+  const btnAgentSide = $id('btn-agent-side');
+  const btnFind = $id('btn-find');
+  const btnHeaderLLM = $id('btn-header-llm');
+  const btnSettings = $id('btn-settings');
+  const btnZen = $id('btn-zen');
+  const btnFullscreen = $id('btn-fullscreen');
+  const workspaceEl = $id('workspace');
+  const editorPane = $id('editor-pane');
+  const previewPane = $id('preview-pane');
   const editorEl = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
-    ? window.VirtualEditor.mount(document.getElementById('editor'))
-    : document.getElementById('editor');
+    ? window.VirtualEditor.mount($id('editor'))
+    : $id('editor');
   function resolveEditorHost(node) {
     if (!node) return null;
     if (window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function') {
@@ -1074,9 +1075,9 @@
     const active = document.activeElement;
     return active === ed || resolveEditorHost(active) === ed;
   }
-  const cursorAuraEl = document.getElementById('cursor-aura');
-  const ghostOverlayEl = document.getElementById('ghost-overlay');
-  const lineNumbersEl = document.getElementById('line-numbers');
+  const cursorAuraEl = $id('cursor-aura');
+  const ghostOverlayEl = $id('ghost-overlay');
+  const lineNumbersEl = $id('line-numbers');
 
   // Secondary Pane Elements (lazy — hydrated on first split/preview/agent open)
   let secondaryPane = null;
@@ -1087,7 +1088,7 @@
   let btnSecondaryAgent = null;
   let btnSecondaryPrint = null; // printer button of the side preview (see startPrint)
   let btnSecondaryOverflow = null;
-  const secondaryPaneOverflowMenu = document.getElementById('secondary-pane-overflow-menu');
+  const secondaryPaneOverflowMenu = $id('secondary-pane-overflow-menu');
   let btnSecondaryClose = null;
   let secondaryEditorPane = null;
   let secondaryLineNumbers = null;
@@ -1096,41 +1097,41 @@
   let secondaryAgentPane = null;
   let agentController = null;
   let agentBridge = null;
-  const paneResizer = document.getElementById('pane-resizer');
-  let ctxOpenToSide = document.getElementById('ctx-open-to-side');
-  let ctxPreviewSide = document.getElementById('ctx-preview-side');
-  let ctxSaveAs = document.getElementById('ctx-save-as');
+  const paneResizer = $id('pane-resizer');
+  let ctxOpenToSide = $id('ctx-open-to-side');
+  let ctxPreviewSide = $id('ctx-preview-side');
+  let ctxSaveAs = $id('ctx-save-as');
 
-  const statCursor = document.getElementById('stat-cursor');
-  const statChars = document.getElementById('stat-chars');
-  const statSelection = document.getElementById('stat-selection');
-  const statLlmIndicator = document.getElementById('stat-llm-indicator');
-  const statLlmText = document.getElementById('stat-llm-text');
-  const statMessage = document.getElementById('stat-message');
-  const floatingToast = document.getElementById('floating-toast');
-  const btnHeaderOverflow = document.getElementById('btn-header-overflow');
-  const headerOverflowUpdateBadge = document.getElementById('header-overflow-update-badge');
-  const headerOverflowMenu = document.getElementById('header-overflow-menu');
-  const statOverflowBtn = document.getElementById('stat-overflow-btn');
-  const statusOverflowMenu = document.getElementById('status-overflow-menu');
-  const statHighContrast = document.getElementById('stat-high-contrast');
-  const statZoom = document.getElementById('stat-zoom');
-  const statIme = document.getElementById('stat-ime');
-  const statAutosave = document.getElementById('stat-autosave');
-  const statEncoding = document.getElementById('stat-encoding');
+  const statCursor = $id('stat-cursor');
+  const statChars = $id('stat-chars');
+  const statSelection = $id('stat-selection');
+  const statLlmIndicator = $id('stat-llm-indicator');
+  const statLlmText = $id('stat-llm-text');
+  const statMessage = $id('stat-message');
+  const floatingToast = $id('floating-toast');
+  const btnHeaderOverflow = $id('btn-header-overflow');
+  const headerOverflowUpdateBadge = $id('header-overflow-update-badge');
+  const headerOverflowMenu = $id('header-overflow-menu');
+  const statOverflowBtn = $id('stat-overflow-btn');
+  const statusOverflowMenu = $id('status-overflow-menu');
+  const statHighContrast = $id('stat-high-contrast');
+  const statZoom = $id('stat-zoom');
+  const statIme = $id('stat-ime');
+  const statAutosave = $id('stat-autosave');
+  const statEncoding = $id('stat-encoding');
 
-  let contextMenu = document.getElementById('context-menu');
+  let contextMenu = $id('context-menu');
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
-  const getSettingsModal = () => document.getElementById('settings-modal');
+  const getSettingsModal = () => $id('settings-modal');
 
   // Settings tab elements (5-tab architecture: general, model, media, tools, shortcuts)
-  const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
-  const getTabBtnModel = () => document.getElementById('tab-btn-model');
-  const getTabBtnMedia = () => document.getElementById('tab-btn-media');
-  const getTabBtnTools = () => document.getElementById('tab-btn-tools');
-  const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
-  const btnHelp = document.getElementById('btn-help');
-  const helpUpdateBadge = document.getElementById('help-update-badge');
+  const getTabBtnGeneral = () => $id('tab-btn-general');
+  const getTabBtnModel = () => $id('tab-btn-model');
+  const getTabBtnMedia = () => $id('tab-btn-media');
+  const getTabBtnTools = () => $id('tab-btn-tools');
+  const getTabBtnShortcuts = () => $id('tab-btn-shortcuts');
+  const btnHelp = $id('btn-help');
+  const helpUpdateBadge = $id('help-update-badge');
   let helpMenu = null;
   let helpMenuUpdate = null;
   let helpMenuUpdateText = null;
@@ -1139,18 +1140,18 @@
   let btnHelpMenuShortcuts = null;
   let btnHelpMenuAbout = null;
 
-  const getPaneGeneral = () => document.getElementById('pane-general');
-  const getPaneModel = () => document.getElementById('pane-model');
-  const getPaneMedia = () => document.getElementById('pane-media');
-  const getPaneTools = () => document.getElementById('pane-tools');
-  const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
-  const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
-  const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
+  const getPaneGeneral = () => $id('pane-general');
+  const getPaneModel = () => $id('pane-model');
+  const getPaneMedia = () => $id('pane-media');
+  const getPaneTools = () => $id('pane-tools');
+  const getPaneShortcuts = () => $id('pane-shortcuts');
+  const getShortcutsListBody = () => $id('shortcuts-list-body');
+  const getBtnResetShortcuts = () => $id('btn-reset-shortcuts');
 
-  const btnSearchScraps = document.getElementById('btn-search-scraps');
-  const getScrapsSearchModal = () => document.getElementById('scraps-search-modal');
-  const getScrapsSearchInput = () => document.getElementById('scraps-search-input');
-  const getScrapsSearchResults = () => document.getElementById('scraps-search-results');
+  const btnSearchScraps = $id('btn-search-scraps');
+  const getScrapsSearchModal = () => $id('scraps-search-modal');
+  const getScrapsSearchInput = () => $id('scraps-search-input');
+  const getScrapsSearchResults = () => $id('scraps-search-results');
   let lastPipedCwd = '';
 
   // Find & Replace Elements (lazy — hydrated on first open)
@@ -12326,8 +12327,8 @@ OUTPUT FORMAT:
       renderQuickPickList({ announce: true });
     });
     quickPickInput.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e)) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
-        if (isImeComposingKey(e)) return;
         const itemCount = quickPickRenderedItems.length;
         if (itemCount > 0) {
           e.preventDefault();
@@ -12343,7 +12344,6 @@ OUTPUT FORMAT:
           }
         }
       } else if (e.key === 'Enter') {
-        if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
         const selectedItem = quickPickRenderedItems[quickPickSelectedIndex];
         if (selectedItem && typeof selectedItem.action === 'function') {
@@ -12351,7 +12351,6 @@ OUTPUT FORMAT:
           selectedItem.action();
         }
       } else if (e.key === 'Escape') {
-        if (isImeComposingKey(e)) return;
         e.preventDefault();
         e.stopPropagation(); // one Esc closes one panel (see the ask bar)
         closeQuickPick();
@@ -14130,14 +14129,13 @@ OUTPUT FORMAT:
   if (!findInput || !replaceInput) return;
   findInput.addEventListener('input', searchMatchesDebounced);
   findInput.addEventListener('keydown', (e) => {
+    if (isImeComposingKey(e)) return; // the Enter/Escape during IME composition belongs to the IME
     if (e.key === 'Enter') {
-      if (isImeComposingKey(e)) return; // the Enter that confirms a conversion belongs to the IME (WKWebView sends it as a plain Enter)
       e.preventDefault();
       e.stopPropagation(); // the key is answered here: the note's line shortcuts (Shift+Enter = a line below) must not see it too
       if (e.shiftKey) findPrev();
       else findNext();
     } else if (e.key === 'Escape') {
-      if (isImeComposingKey(e)) return;
       e.preventDefault();
       e.stopPropagation(); // one Esc closes one panel (see the ask bar)
       closeFindBar();
@@ -14145,12 +14143,11 @@ OUTPUT FORMAT:
   });
 
   replaceInput.addEventListener('keydown', (e) => {
+    if (isImeComposingKey(e)) return; // else the half-typed kana is what replaces the match or closes the bar
     if (e.key === 'Enter') {
-      if (isImeComposingKey(e)) return; // else the half-typed kana is what replaces the match
       e.preventDefault();
       replaceOne();
     } else if (e.key === 'Escape') {
-      if (isImeComposingKey(e)) return;
       e.preventDefault();
       e.stopPropagation(); // one Esc closes one panel (see the ask bar)
       closeFindBar();
@@ -14279,12 +14276,11 @@ OUTPUT FORMAT:
     btnGotoCancel.onclick = closeGotoLineModal;
     btnGotoConfirm.onclick = executeGotoLine;
     gotoLineInput.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e)) return;
       if (e.key === 'Enter') {
-        if (isImeComposingKey(e)) return;
         e.preventDefault();
         executeGotoLine();
       } else if (e.key === 'Escape') {
-        if (isImeComposingKey(e)) return;
         e.preventDefault();
         e.stopPropagation(); // one Esc closes one panel (see the ask bar)
         closeGotoLineModal();
