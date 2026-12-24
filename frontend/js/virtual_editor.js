@@ -366,6 +366,7 @@
       this._fontSize = DEFAULT_FONT_SIZE;
       this._fontSpec = '400 14px monospace';
       this._charWidth = 8.4;
+      this._isMonospace = false;
       this._tabSize = DEFAULT_TAB_SIZE;
       this._padTop = 0;
       this._padBottom = 0;
@@ -667,8 +668,12 @@
         if (ctx.font !== this._fontSpec) ctx.font = this._fontSpec;
         const w = ctx.measureText(' ').width;
         this._charWidth = w > 0 ? w : fs * 0.6;
+        const iw = ctx.measureText('i').width;
+        const mw = ctx.measureText('m').width;
+        this._isMonospace = w > 0 && Math.abs(iw - w) < 0.01 && Math.abs(mw - w) < 0.01;
       } else {
         this._charWidth = fs * 0.6;
+        this._isMonospace = false;
       }
 
       this._clientWidth = host.clientWidth || 0;
@@ -1137,6 +1142,9 @@
     _measurePrefixWidth(lineText, col) {
       if (col <= 0 || !lineText) return 0;
       const sub = col >= lineText.length ? lineText : lineText.slice(0, col);
+      if (this._isMonospace && this._charWidth > 0 && isPureAsciiNoTab(sub)) {
+        return sub.length * this._charWidth;
+      }
       const ctx = getMeasureCtx();
       if (!ctx) {
         let w = 0;
