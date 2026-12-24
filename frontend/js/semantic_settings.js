@@ -17,11 +17,8 @@
 
   // 1024-based, like the other sizes in the settings.
   function formatSize(bytes) {
-    const n = Number(bytes) || 0;
-    if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(1) + ' GB';
-    if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MB';
-    if (n >= 1024) return Math.round(n / 1024) + ' KB';
-    return n + ' B';
+    const p = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+    return p && typeof p.formatBytes === 'function' ? p.formatBytes(bytes, { includeGb: true, mbDecimals: 1 }) : (Number(bytes) || 0) + ' B';
   }
 
   // "2026-10-03T08:37:00+09:00" -> "2026-10-03 08:37" (the person's own clock: the backend wrote it in local time).

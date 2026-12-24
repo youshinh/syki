@@ -12,6 +12,30 @@ pub use syki_core::ui_locale::UiLocale;
 /// Error code returned when a native file/folder dialog fails to dispatch or open.
 pub const FILE_DIALOG_FAILED_CODE: &str = "FILE_DIALOG_FAILED";
 
+/// Stable `muda::MenuId` for the custom macOS Quit menu item (`Cmd+Q`).
+pub const MENU_ID_QUIT: &str = "syki.menu.quit";
+
+/// Localized labels for the native macOS menu bar items owned by `syki-mac`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacosMenuLabels {
+    pub quit: &'static str,
+    pub edit_menu: &'static str,
+}
+
+/// Returns localized labels for the macOS Quit menu item and Edit submenu.
+pub fn macos_menu_labels(locale: UiLocale) -> MacosMenuLabels {
+    match locale {
+        UiLocale::En => MacosMenuLabels {
+            quit: "Quit syki",
+            edit_menu: "Edit",
+        },
+        UiLocale::Ja => MacosMenuLabels {
+            quit: "syki を終了",
+            edit_menu: "編集",
+        },
+    }
+}
+
 /// Supported save dialog file kinds, matching `crates/syki-win/src/dialogs.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveFileKind {
@@ -562,5 +586,18 @@ mod tests {
             });
         assert!(selected.ok);
         assert_eq!(selected.result, Some(json!("/tmp/example.md")));
+    }
+
+    #[test]
+    fn macos_menu_labels_are_localized_for_en_and_ja() {
+        assert!(!MENU_ID_QUIT.is_empty());
+
+        let en = macos_menu_labels(UiLocale::En);
+        assert_eq!(en.quit, "Quit syki");
+        assert_eq!(en.edit_menu, "Edit");
+
+        let ja = macos_menu_labels(UiLocale::Ja);
+        assert_eq!(ja.quit, "syki を終了");
+        assert_eq!(ja.edit_menu, "編集");
     }
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { collectFrontendHtmlFiles } from './_lib.mjs';
+import { collectFrontendHtmlFiles, walkNonBinaryFiles } from './_lib.mjs';
 
 const DYNAMIC_I18N_KEY_ALLOWLIST = new Set([
   // frontend/js/app.js (__onMeetingAudioCheck): t(key + 'Ok') / t(key + 'Fail')
@@ -24,35 +24,6 @@ export const RAW_SHORTCUT_I18N_KEY_ALLOWLIST = new Set([
 ]);
 
 const I18N_SCAN_DIRS = ['frontend', 'crates', 'examples', 'tools'];
-
-const BINARY_FILE_EXTS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.bmp',
-  '.wav', '.mp3', '.ogg', '.flac',
-  '.bin', '.exe', '.dll', '.so', '.dylib', '.pdb', '.lib',
-  '.pdf', '.zip', '.gz', '.tar', '.7z',
-  '.woff', '.woff2', '.ttf', '.otf', '.eot',
-]);
-
-function walkNonBinaryFiles(dir, excludePaths, options = {}) {
-  const { skipDirs = null, skipFile = null } = options;
-  const out = [];
-  if (!fs.existsSync(dir)) return out;
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (ent.name === 'node_modules' || ent.name === 'target' || ent.name === '.git') continue;
-    if (ent.isDirectory() && skipDirs && skipDirs.has(ent.name)) continue;
-    const p = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
-      out.push(...walkNonBinaryFiles(p, excludePaths, options));
-    } else {
-      if (excludePaths.has(path.resolve(p))) continue;
-      if (skipFile && skipFile(ent.name, p)) continue;
-      const ext = path.extname(ent.name).toLowerCase();
-      if (BINARY_FILE_EXTS.has(ext)) continue;
-      out.push(p);
-    }
-  }
-  return out;
-}
 
 export function checkI18nContract(repoRoot) {
   const i18nPath = path.join(repoRoot, 'frontend', 'js', 'i18n.js');

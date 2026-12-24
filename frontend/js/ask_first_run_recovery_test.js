@@ -12,9 +12,9 @@ const FirstRun = require('./first_run.js');
 const LocalModelController = require('./local_model_controller.js');
 
 const IS_LLM_CONFIGURED_SRC = extractSlice(
-  LLM_SRC,
+  APP_SRC,
   'const LLM_KEY_HOSTS =',
-  'function finishLlmTask('
+  'function isCloudEndpoint('
 );
 
 const REFRESH_STATUS_AI_SRC = extractSlice(

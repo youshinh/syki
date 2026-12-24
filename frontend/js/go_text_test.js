@@ -70,6 +70,10 @@ check('formatError maps structured error.code for PII, speech, and file I/O with
     ['SPEECH_CLOUD_API_ERROR', 'errCodeSpeechCloudApiError'],
     ['SPEECH_REFINE_TIMEOUT', 'errCodeSpeechRefineTimeout'],
     ['SPEECH_REFINE_FAILED', 'errCodeSpeechRefineFailed'],
+    ['SPEECH_TRANSCODER_MISSING', 'errCodeSpeechTranscoderMissing'],
+    ['SPEECH_BUSY', 'errCodeSpeechBusy'],
+    ['SPEECH_CONFIG_INVALID', 'errCodeSpeechConfigInvalid'],
+    ['SPEECH_CACHE_NOT_FOUND', 'errCodeSpeechCacheNotFound'],
     ['MEETING_STREAM_DEGRADED', 'errCodeMeetingStreamDegraded'],
     ['MEETING_STREAM_STOPPED', 'errCodeMeetingStreamStopped']
   ];
@@ -118,7 +122,14 @@ check('inferCodeFromMessage maps Japanese-prefixed Gemini speech errors and empt
     ['Gemini応答読込エラー: unexpected EOF', 'SPEECH_CLOUD_RESPONSE_READ_FAILED', 'errCodeSpeechCloudResponseReadFailed'],
     ['Gemini応答解析エラー: expected value at line 1', 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED', 'errCodeSpeechCloudResponseParseFailed'],
     ['話し声が検出されませんでした', 'SPEECH_NO_SPEECH', 'errCodeSpeechNoSpeech'],
-    ['文字起こし結果が空でした', 'SPEECH_NO_SPEECH', 'errCodeSpeechNoSpeech']
+    ['文字起こし結果が空でした', 'SPEECH_NO_SPEECH', 'errCodeSpeechNoSpeech'],
+    ['audio transcoder missing (ffmpeg required for non-WAV input): unsupported', 'SPEECH_TRANSCODER_MISSING', 'errCodeSpeechTranscoderMissing'],
+    ['speech model installation already in progress', 'SPEECH_BUSY', 'errCodeSpeechBusy'],
+    ['invalid speech config: baseUrl host is invalid', 'SPEECH_CONFIG_INVALID', 'errCodeSpeechConfigInvalid'],
+    ['voice cache file not found', 'SPEECH_CACHE_NOT_FOUND', 'errCodeSpeechCacheNotFound'],
+    ['Gemini connection error: connection reset', 'SPEECH_CLOUD_CONNECT_FAILED', 'errCodeSpeechCloudConnectFailed'],
+    ['Gemini API error (500): internal', 'SPEECH_CLOUD_API_FAILED', 'errCodeSpeechCloudApiFailed'],
+    ['Gemini response parse error: invalid json', 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED', 'errCodeSpeechCloudResponseParseFailed']
   ];
   for (const [raw, expectedCode, expectedKey] of cases) {
     const enRes = GoText.formatError(raw, 'en', en);

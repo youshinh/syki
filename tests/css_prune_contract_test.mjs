@@ -231,4 +231,51 @@ const REPO_ROOT = path.resolve(HERE, '..');
   }
 }
 
+// 10. checkUnusedCssTokens fails on write-only JS property assignments, setProperty/removeProperty, and frontend *_test.js assertions.
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-css-tokens-write-only-'));
+  try {
+    const cssDir = path.join(tmpRoot, 'frontend', 'css');
+    const jsDir = path.join(tmpRoot, 'frontend', 'js');
+    fs.mkdirSync(cssDir, { recursive: true });
+    fs.mkdirSync(jsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cssDir, 'tokens.css'),
+      [
+        ':root {',
+        '  --write-only-map: #111111;',
+        '  --write-only-setprop: #222222;',
+        '  --write-only-obj: #333333;',
+        '  --test-assert-only: #444444;',
+        '  --runtime-read: #555555;',
+        '}',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(jsDir, 'appearance.js'),
+      [
+        "out['--write-only-map'] = '#111111';",
+        "el.style.setProperty('--write-only-setprop', '#222222');",
+        "el.style.removeProperty('--write-only-setprop');",
+        "const defaults = { '--write-only-obj': '#333333' };",
+        "const val = getComputedStyle(document.body).getPropertyValue('--runtime-read');",
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(jsDir, 'appearance_test.js'),
+      "assert.strictEqual(t['--test-assert-only'], '#444444');\n",
+    );
+    const res = checkUnusedCssTokens(tmpRoot);
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'fail');
+    assert.match(res.detail, /--write-only-map/);
+    assert.match(res.detail, /--write-only-setprop/);
+    assert.match(res.detail, /--write-only-obj/);
+    assert.match(res.detail, /--test-assert-only/);
+    assert.doesNotMatch(res.detail, /--runtime-read/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 console.log('css_prune_contract_test.mjs: all assertions passed');
