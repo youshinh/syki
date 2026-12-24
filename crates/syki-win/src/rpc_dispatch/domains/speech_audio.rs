@@ -141,26 +141,25 @@ fn handle_transcribe_audio_async(state: &CoreState, req: &RpcRequest) -> RpcResp
 
 fn handle_transcribe_voice_cache(state: &CoreState, req: &RpcRequest) -> RpcResponse {
     {
-                let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
-                let voice_cfg =
-                    param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
-                let p = Path::new(cache_path.trim());
-                if let Err(e) = dialogs::validate_local_path(p) {
-                    return RpcResponse::err(&req.id, e);
-                }
-                match speech::transcribe_cached_file_with_config(
-                    &state.workspace.env.data_dir,
-                    p,
-                    &voice_cfg,
-                    true,
-                ) {
-                    Ok(t) => RpcResponse::ok(&req.id, json!(t)),
-                    Err(e) => {
-                        let detail = speech::error_detail(&e, None);
-                        RpcResponse::err_with_detail(&req.id, e, detail)
-                    }
-                }
-            }
+        let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
+        let voice_cfg =
+            param_str(&req.params, 1, "voiceConfigJson").unwrap_or_else(|| "{}".into());
+        let p = Path::new(cache_path.trim());
+        if let Err(e) = dialogs::validate_local_path(p) {
+            return RpcResponse::err(&req.id, e);
+        }
+        if let Err(e) = speech::resolve_confined_voice_cache_path(&state.workspace.env.data_dir, p)
+        {
+            return RpcResponse::err(&req.id, e);
+        }
+        let outcome = speech::transcribe_cached_file_outcome_with_config(
+            &state.workspace.env.data_dir,
+            p,
+            &voice_cfg,
+            false,
+        );
+        RpcResponse::ok(&req.id, outcome.to_transcribe_cache_payload())
+    }
 }
 
 fn handle_retry_voice_cache_async(state: &CoreState, req: &RpcRequest) -> RpcResponse {

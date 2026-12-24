@@ -365,6 +365,37 @@
     }
   }
 
+  const VOICE_CACHE_RPC_DEFAULT_SEC = 300;
+  const VOICE_CACHE_RPC_MARGIN_MS = 30000;
+
+  function resolveCallTimeoutMs(method, args, defaultTimeoutMs, customResolver) {
+    if (typeof customResolver === 'function') {
+      const custom = Number(customResolver(method, args, defaultTimeoutMs));
+      if (Number.isFinite(custom) && custom > 0) return custom;
+    }
+    if (method === 'transcribeVoiceCache') {
+      let configuredSec = 0;
+      const rawCfg = args && args.length > 1 ? args[1] : null;
+      if (typeof rawCfg === 'string' && rawCfg.trim()) {
+        try {
+          const parsed = JSON.parse(rawCfg);
+          if (parsed && typeof parsed === 'object') {
+            const n = Number(parsed.timeout);
+            if (Number.isFinite(n) && n > 0) configuredSec = n;
+          }
+        } catch (_) {
+          // fall back to default voice cache timeout
+        }
+      } else if (rawCfg && typeof rawCfg === 'object') {
+        const n = Number(rawCfg.timeout);
+        if (Number.isFinite(n) && n > 0) configuredSec = n;
+      }
+      const baseSec = configuredSec > 0 ? configuredSec : VOICE_CACHE_RPC_DEFAULT_SEC;
+      return Math.max(defaultTimeoutMs, Math.ceil(baseSec * 1000) + VOICE_CACHE_RPC_MARGIN_MS);
+    }
+    return defaultTimeoutMs;
+  }
+
   function createPostMessageBackendProxy(options) {
     const opts = options || {};
     const targetWindow = opts.targetWindow !== undefined
@@ -453,19 +484,21 @@
         return Promise.reject(new Error('WebView2 postMessage bridge unavailable'));
       }
       const params = args.length === 0 ? {} : Array.prototype.slice.call(args);
-      return sendRpc(method, (id) => webview.postMessage({ id, method, params }));
+      const callTimeoutMs = resolveCallTimeoutMs(method, args, timeoutMs, opts.resolveTimeoutMs);
+      return sendRpc(method, (id) => webview.postMessage({ id, method, params }), callTimeoutMs);
     }
 
-    function sendRpc(method, dispatchFn) {
+    function sendRpc(method, dispatchFn, callTimeoutMs) {
       const id = String(nextSeq++);
+      const effectiveTimeoutMs = Number(callTimeoutMs) > 0 ? Number(callTimeoutMs) : timeoutMs;
       return new Promise((resolve, reject) => {
         const entry = { resolve, reject, timer: null };
-        if (timeoutMs > 0) {
+        if (effectiveTimeoutMs > 0) {
           entry.timer = setTimeout(() => {
             if (!pending.has(id)) return;
             pending.delete(id);
-            reject(new Error(`RPC timeout after ${timeoutMs}ms: ${method}`));
-          }, timeoutMs);
+            reject(new Error(`RPC timeout after ${effectiveTimeoutMs}ms: ${method}`));
+          }, effectiveTimeoutMs);
         }
         pending.set(id, entry);
         try {
@@ -542,7 +575,7 @@
     return proxy;
   }
 
-  const api = { createPostMessageBackendProxy, KEPT_METHODS };
+  const api = { createPostMessageBackendProxy, KEPT_METHODS, resolveCallTimeoutMs };
   if (global) global.SykiBackendProxy = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 

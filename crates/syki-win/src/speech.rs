@@ -153,6 +153,17 @@ impl TranscriptionOutcome {
             self.failed_chunks.as_deref(),
         )
     }
+
+    pub fn to_transcribe_cache_payload(&self) -> Value {
+        voice_error::build_voice_cache_outcome_payload(
+            &self.text,
+            &self.error,
+            self.error_code,
+            self.no_speech,
+            &self.cache_path,
+            self.failed_chunks.as_deref(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2641,7 +2652,7 @@ pub fn transcribe_cached_file_outcome_with_config(
             let _ = std::fs::remove_file(kept);
         }
         outcome.cache_path.clear();
-    } else if !outcome.is_success() && confined.is_file() {
+    } else if confined.is_file() {
         outcome.cache_path = confined.to_string_lossy().into_owned();
     }
     outcome

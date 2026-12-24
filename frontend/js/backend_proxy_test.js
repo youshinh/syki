@@ -589,6 +589,74 @@ async function run() {
     backendNoHook.__dispose();
   }
 
+  // 14. Per-call RPC timeout override: transcribeVoiceCache honors configured timeout + margin while other RPCs keep default
+  {
+    const { resolveCallTimeoutMs } = proxyMod;
+    assert.strictEqual(resolveCallTimeoutMs('getConfig', [], 30000), 30000);
+    assert.strictEqual(
+      resolveCallTimeoutMs('transcribeVoiceCache', ['meeting.wav', JSON.stringify({ timeout: 300 })], 30000),
+      330000
+    );
+    assert.strictEqual(
+      resolveCallTimeoutMs('transcribeVoiceCache', ['meeting.wav', JSON.stringify({ timeout: 600 })], 30000),
+      630000
+    );
+    assert.strictEqual(
+      resolveCallTimeoutMs('transcribeVoiceCache', ['voice.wav', JSON.stringify({ timeout: 0 })], 30000),
+      330000
+    );
+    assert.strictEqual(
+      resolveCallTimeoutMs('transcribeVoiceCache', ['voice.wav', '{invalid'], 30000),
+      330000
+    );
+
+    // With a short default timeout (20ms), normal RPCs time out at 20ms,
+    // while transcribeVoiceCache waits beyond 20ms and resolves a delayed response.
+    const wv = makeMockWebView();
+    const backend = createPostMessageBackendProxy({ webview: wv, targetWindow: {}, timeoutMs: 20 });
+    await assert.rejects(backend.getConfig(), /RPC timeout after 20ms: getConfig/);
+
+    const transcribePromise = backend.transcribeVoiceCache(
+      'meeting.wav',
+      JSON.stringify({ timeout: 300, engine: 'whisper-local' })
+    );
+    const sentReq = wv.sent[wv.sent.length - 1];
+    assert.strictEqual(sentReq.method, 'transcribeVoiceCache');
+    await new Promise((r) => setTimeout(r, 45));
+    wv.emit({
+      id: sentReq.id,
+      ok: true,
+      result: {
+        text: 'recovered meeting transcript',
+        partial: false,
+        noSpeech: false,
+        error: '',
+        errorCode: '',
+        failedChunks: [],
+        cachePath: 'meeting.wav'
+      }
+    });
+    const outcome = await transcribePromise;
+    assert.strictEqual(outcome.text, 'recovered meeting transcript');
+    assert.strictEqual(outcome.partial, false);
+    assert.strictEqual(outcome.noSpeech, false);
+    backend.__dispose();
+
+    // Custom resolveTimeoutMs override rejects at the overridden per-call timeout.
+    const wvCustom = makeMockWebView();
+    const backendCustom = createPostMessageBackendProxy({
+      webview: wvCustom,
+      targetWindow: {},
+      timeoutMs: 200,
+      resolveTimeoutMs: (method) => (method === 'transcribeVoiceCache' ? 25 : null)
+    });
+    await assert.rejects(
+      backendCustom.transcribeVoiceCache('short.wav', '{}'),
+      /RPC timeout after 25ms: transcribeVoiceCache/
+    );
+    backendCustom.__dispose();
+  }
+
 }
 
 run().catch((err) => {

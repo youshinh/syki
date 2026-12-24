@@ -20558,10 +20558,63 @@ OUTPUT FORMAT:
         const hasLocal = jobs.some(j => j.isLocal);
         const concurrency = hasLocal ? 1 : Math.min(4, total);
         const successResults = [];
+        const discardableItems = [];
         const failedItems = [];
         const started = new Array(total).fill(false);
         let completed = 0;
         let nextJobIdx = 0;
+
+        const normalizeTranscribeOutcome = (raw, fallbackPath) => {
+          if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            return {
+              kind: trimmed ? 'success' : 'noSpeech',
+              text: trimmed,
+              partial: false,
+              noSpeech: !trimmed,
+              error: '',
+              errorCode: '',
+              failedChunks: [],
+              cachePath: fallbackPath || ''
+            };
+          }
+          if (raw && typeof raw === 'object') {
+            const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+            const error = typeof raw.error === 'string' ? raw.error.trim() : '';
+            const errorCode = typeof raw.errorCode === 'string' ? raw.errorCode.trim() : '';
+            const failedChunks = Array.isArray(raw.failedChunks) ? raw.failedChunks : [];
+            const isNoSpeech = raw.noSpeech === true || errorCode === 'SPEECH_NO_SPEECH';
+            const isPartial = !isNoSpeech && text.length > 0 && (raw.partial === true || error.length > 0 || failedChunks.length > 0);
+            let kind = 'failure';
+            if (isNoSpeech && text.length === 0) {
+              kind = 'noSpeech';
+            } else if (isPartial) {
+              kind = 'partial';
+            } else if (text.length > 0 && error.length === 0) {
+              kind = 'success';
+            }
+            return {
+              kind,
+              text,
+              partial: isPartial,
+              noSpeech: kind === 'noSpeech',
+              error,
+              errorCode,
+              failedChunks,
+              cachePath: (typeof raw.cachePath === 'string' && raw.cachePath.trim()) ? raw.cachePath.trim() : (fallbackPath || '')
+            };
+          }
+          return {
+            kind: 'noSpeech',
+            text: '',
+            partial: false,
+            noSpeech: true,
+            error: '',
+            errorCode: '',
+            failedChunks: [],
+            cachePath: fallbackPath || ''
+          };
+        };
 
         const updateProgressUi = (currentItem) => {
           if (progressEl) progressEl.value = completed;
@@ -20588,14 +20641,22 @@ OUTPUT FORMAT:
             updateProgressUi(item);
             const headingLine = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
             try {
-              let text = '';
+              let rawResult = '';
               if (window.backend.transcribeVoiceCache) {
-                text = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
+                rawResult = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
               }
-              if (text && text.trim()) {
-                successResults.push({ idx, content: `${headingLine}\n\n${text.trim()}` });
-              } else {
+              const outcome = normalizeTranscribeOutcome(rawResult, item.path);
+              if (outcome.kind === 'success') {
+                successResults.push({ idx, content: `${headingLine}\n\n${outcome.text}` });
+                discardableItems.push(item);
+              } else if (outcome.kind === 'noSpeech') {
                 successResults.push({ idx, content: `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}` });
+                discardableItems.push(item);
+              } else if (outcome.kind === 'partial') {
+                successResults.push({ idx, content: `${headingLine}\n\n${outcome.text}` });
+                failedItems.push(item);
+              } else {
+                failedItems.push(item);
               }
             } catch (err) {
               failedItems.push(item);
@@ -20627,6 +20688,16 @@ OUTPUT FORMAT:
           tab.isDirty = true;
           armAutoSave(tab);
           renderTabs();
+
+          if (window.backend && typeof window.backend.discardVoiceCache === 'function') {
+            for (const doneItem of discardableItems) {
+              try {
+                await window.backend.discardVoiceCache(doneItem.path);
+              } catch (e) {
+                console.warn('discardVoiceCache after recovery failed:', e);
+              }
+            }
+          }
         }
 
         if (remainingItems.length > 0) {

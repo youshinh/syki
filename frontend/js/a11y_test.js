@@ -3153,9 +3153,9 @@ console.log('a11y_test: all assertions passed');
           setTimeout: o.setTimeout || setTimeout,
           showMessage: () => {},
           customConfirm: async () => true,
-          createTab: () => ({}),
-          armAutoSave: () => {},
-          renderTabs: () => {},
+          createTab: o.createTab || (() => ({})),
+          armAutoSave: o.armAutoSave || (() => {}),
+          renderTabs: o.renderTabs || (() => {}),
           openSettings: async (tab) => {
             settingsCalls.push(tab);
             dom.settingsInput.focus();
@@ -3311,6 +3311,116 @@ console.log('a11y_test: all assertions passed');
         h.bar.dispatch('keydown', { key: 'Escape' });
         assert.ok(h.bar.classList.contains('hidden'));
         assert.strictEqual(h.dom.doc.activeElement, h.dom.openerBtn, 'Escape on recovery bar restores focus to opener');
+      }
+
+      // Voice recovery bar: structured outcomes (full success, partial, noSpeech, hard failure) + legacy string compatibility
+      {
+        const events = [];
+        const createdTabs = [];
+        const discardedPaths = [];
+        const h = createRecoveryHarness({
+          createTab: (title, body) => {
+            events.push('createTab');
+            const tab = { title, body };
+            createdTabs.push(tab);
+            return tab;
+          },
+          armAutoSave: () => {
+            events.push('armAutoSave');
+          },
+          renderTabs: () => {
+            events.push('renderTabs');
+          },
+          backend: {
+            listVoiceCaches: async () => [
+              { path: 'full.wav', timestamp: '10:00', sizeStr: '1MB', kind: 'meeting' },
+              { path: 'partial.wav', timestamp: '10:05', sizeStr: '2MB', kind: 'meeting' },
+              { path: 'silent.wav', timestamp: '10:10', sizeStr: '100KB', kind: 'voice' },
+              { path: 'fail.wav', timestamp: '10:15', sizeStr: '500KB', kind: 'voice' },
+              { path: 'legacy.wav', timestamp: '10:20', sizeStr: '300KB', kind: 'voice' }
+            ],
+            transcribeVoiceCache: async (cachePath) => {
+              if (cachePath === 'full.wav') {
+                return {
+                  text: 'Full meeting transcript',
+                  partial: false,
+                  noSpeech: false,
+                  error: '',
+                  errorCode: '',
+                  failedChunks: [],
+                  cachePath
+                };
+              }
+              if (cachePath === 'partial.wav') {
+                return {
+                  text: 'Recovered chunk one',
+                  partial: true,
+                  noSpeech: false,
+                  error: 'chunk 2 timed out',
+                  errorCode: 'SPEECH_CLOUD_TRANSPORT',
+                  failedChunks: [1],
+                  cachePath
+                };
+              }
+              if (cachePath === 'silent.wav') {
+                return {
+                  text: '',
+                  partial: false,
+                  noSpeech: true,
+                  error: 'no speech detected',
+                  errorCode: 'SPEECH_NO_SPEECH',
+                  failedChunks: [],
+                  cachePath
+                };
+              }
+              if (cachePath === 'fail.wav') {
+                return {
+                  text: '',
+                  partial: false,
+                  noSpeech: false,
+                  error: 'API error',
+                  errorCode: 'SPEECH_CLOUD_API_ERROR',
+                  failedChunks: [],
+                  cachePath
+                };
+              }
+              // Legacy string response compatibility
+              return 'Legacy string transcript';
+            },
+            discardVoiceCache: async (cachePath) => {
+              events.push(`discard:${cachePath}`);
+              discardedPaths.push(cachePath);
+            }
+          }
+        });
+
+        await h.sandbox.checkPendingVoiceCaches();
+        await h.btnTranscribe.onclick();
+
+        assert.strictEqual(createdTabs.length, 1, 'recovery tab should be created for recovered items');
+        const body = createdTabs[0].body;
+        assert.ok(body.includes('Full meeting transcript'), 'full success text must be in recovery tab');
+        assert.ok(body.includes('Recovered chunk one'), 'partial transcript text must be preserved in recovery tab');
+        assert.ok(body.includes('> voiceRecoveryEmpty'), 'noSpeech item must render voiceRecoveryEmpty note');
+        assert.ok(body.includes('Legacy string transcript'), 'legacy string response must still be supported');
+
+        // Only full success, noSpeech, and legacy success caches are discarded; partial and hard-failure caches stay on disk.
+        assert.deepStrictEqual(
+          discardedPaths.slice().sort(),
+          ['full.wav', 'legacy.wav', 'silent.wav'],
+          'only full-success and noSpeech caches should be discarded'
+        );
+
+        // discardVoiceCache must happen strictly after createTab and armAutoSave.
+        const tabIdx = events.indexOf('createTab');
+        const autoSaveIdx = events.indexOf('armAutoSave');
+        const firstDiscardIdx = events.findIndex((e) => e.startsWith('discard:'));
+        assert.ok(tabIdx >= 0 && autoSaveIdx > tabIdx && firstDiscardIdx > autoSaveIdx,
+          `expected createTab -> armAutoSave -> discard ordering, got: ${JSON.stringify(events)}`);
+
+        // Partial and hard-failure items remain for retry, keeping the bar in failed mode.
+        assert.ok(!h.bar.classList.contains('hidden'), 'bar should stay visible for partial/failed retry');
+        assert.ok(!h.btnRetry.classList.contains('hidden'), 'Retry button should be visible for partial/failed items');
       }
 
       console.log('PASS: bindRecoverySurface, #voice-inline-banner announcements, and #voice-recovery-bar focus handoff verified.');
