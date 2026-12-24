@@ -21,6 +21,7 @@ assert.ok(presetsMatch, 'INLINE_REWRITE_PRESETS must exist in app.js');
 
 const isJaFnSrc = extractFunctionSource(appSrc, /function\s+isJapanesePromptContext\s*\(/);
 const resolvePresetFnSrc = extractFunctionSource(appSrc, /function\s+resolveInlineRewritePresetInstruction\s*\(/);
+const insertTransientFnSrc = extractFunctionSource(appSrc, /function\s+insertTransientLlmAnchor\s*\(/);
 const execFnSrc = extractFunctionSource(appSrc, /async\s+function\s+executeInlinePromptQuery\s*\(/);
 
 function makeHarness({
@@ -276,7 +277,7 @@ function makeHarness({
   ctx.S = ctx;
   vm.createContext(ctx);
   vm.runInContext(
-    `${presetsMatch[0]}\n${isJaFnSrc}\n${resolvePresetFnSrc}\n${execFnSrc}\nthis.executeInlinePromptQuery = executeInlinePromptQuery;`,
+    `${presetsMatch[0]}\n${isJaFnSrc}\n${resolvePresetFnSrc}\n${insertTransientFnSrc}\n${execFnSrc}\nthis.executeInlinePromptQuery = executeInlinePromptQuery;`,
     ctx
   );
 

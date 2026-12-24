@@ -776,4 +776,392 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: reset restores 5 calm toolbar buttons (0 overflow at 640px) and 11 calm context menu items');
 }
 
-console.log('\nAll chrome layout tests PASSED!');
+// 20. On-demand #context-menu hydration before rendering #cfg-layout-context (layout section open,
+//     Customize toolbar, Settings search, Reset to default, concurrency, failure, and detached host).
+(async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+
+  const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const ctxHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'context-menu.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const settingsHelpSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
+
+  // Cold start: index.html must keep #context-menu lazy (absent from initial markup).
+  assert.strictEqual(/id="context-menu"/.test(indexHtml), false, 'index.html must omit #context-menu on cold start');
+
+  function populateHeaderFromIndex(doc) {
+    const headerMatch = indexHtml.match(/<div id="header-actions">([\s\S]*?)<\/div>\s*<\/header>/);
+    assert.ok(headerMatch, '#header-actions block exists in index.html');
+    const header = doc.register(doc.createNode('header', 'header'));
+    const title = doc.register(doc.createNode('div', 'header-title'));
+    const toolbar = doc.register(doc.createNode('div', 'header-actions'));
+    header.appendChild(title);
+    header.appendChild(toolbar);
+    const re = /<(button|div)\b([^>]*)>/g;
+    let m;
+    while ((m = re.exec(headerMatch[1])) !== null) {
+      const tag = m[1];
+      const attrs = m[2];
+      const idMatch = attrs.match(/\bid="([^"]+)"/);
+      const clsMatch = attrs.match(/\bclass="([^"]+)"/);
+      const titleMatch = attrs.match(/\btitle="([^"]+)"/);
+      if (tag === 'div' && clsMatch && clsMatch[1].includes('header-divider')) {
+        toolbar.appendChild(doc.createNode('div', '', { className: clsMatch[1] }));
+      } else if (tag === 'button' && idMatch) {
+        const btn = doc.createNode('button', idMatch[1], {
+          className: clsMatch ? clsMatch[1] : '',
+          title: titleMatch ? titleMatch[1] : idMatch[1]
+        });
+        toolbar.appendChild(btn);
+        doc.register(btn);
+      }
+    }
+    return toolbar;
+  }
+
+  function hydrateContextMenuIntoDoc(doc) {
+    if (doc.getElementById('context-menu')) return doc.getElementById('context-menu');
+    const ctxMatch = ctxHtml.match(/<div id="context-menu"[^>]*>([\s\S]*?)<\/div>\s*<!-- Context Submenu/);
+    assert.ok(ctxMatch, '#context-menu block exists in partials/context-menu.html');
+    const menu = doc.register(doc.createNode('div', 'context-menu'));
+    const re = /<div class="([^"]*)"(?:\s+id="([^"]+)")?[^>]*>/g;
+    let m;
+    while ((m = re.exec(ctxMatch[1])) !== null) {
+      const cls = m[1];
+      const id = m[2] || '';
+      if (cls.includes('menu-divider')) {
+        menu.appendChild(doc.createNode('div', '', { className: cls }));
+      } else if (cls.includes('menu-item') && id) {
+        const item = doc.createNode('div', id, { className: cls });
+        item.appendChild(doc.createNode('span', '', { className: 'menu-label', text: id }));
+        menu.appendChild(item);
+        doc.register(item);
+      }
+    }
+    return menu;
+  }
+
+  function extractSnippet(src, startAnchor, endAnchor) {
+    const start = src.indexOf(startAnchor);
+    assert.ok(start >= 0, `anchor not found: ${startAnchor}`);
+    const end = src.indexOf(endAnchor, start);
+    assert.ok(end > start, `end anchor not found: ${endAnchor}`);
+    return src.slice(start, end);
+  }
+
+  const layoutEditorsSnippet = extractSnippet(
+    appSrc,
+    '  let layoutEditorsRenderToken = 0;',
+    '  // --- Go to Line Modal ---'
+  );
+  const customizeToolbarSnippet = extractSnippet(
+    appSrc,
+    '  async function openCustomizeToolbarSettings()',
+    '  function populateHeaderOverflowMenu()'
+  );
+  const searchHooksSnippet = extractSnippet(
+    settingsHelpSrc,
+    '  let settingsSearchHooksBound = false;',
+    '  let settingsControlsBound = false;'
+  );
+  const resetHandlerSnippet = extractSnippet(
+    settingsHelpSrc,
+    '    const btnLayoutReset = getBtnLayoutReset();',
+    '    const shortcutsFilterEl = document.getElementById(\'cfg-shortcuts-filter\');'
+  );
+
+  function createHarness(opts = {}) {
+    fresh();
+    const doc = makeDoc();
+    globalThis.document = doc;
+    populateHeaderFromIndex(doc);
+
+    const section = doc.register(doc.createNode('details', 'layout-section', { className: 'settings-section' }));
+    section.open = false;
+    section.matches = (sel) => sel === 'details.settings-section';
+    section.contains = (child) => child === layoutDetailsEl;
+
+    const layoutDetailsEl = doc.register(doc.createNode('div', 'cfg-layout-details'));
+    layoutDetailsEl.closest = (sel) => (sel === 'details.settings-section' ? section : null);
+
+    const toolbarHost = doc.register(doc.createNode('div', 'cfg-layout-toolbar'));
+    toolbarHost.isConnected = true;
+    const contextHost = doc.register(doc.createNode('div', 'cfg-layout-context'));
+    contextHost.isConnected = true;
+
+    const searchEl = doc.register(doc.createNode('input', 'cfg-settings-search'));
+    searchEl.value = '';
+
+    const btnLayoutReset = doc.register(doc.createNode('button', 'btn-layout-reset'));
+
+    const docListeners = new Map();
+    doc.addEventListener = (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    };
+    doc.dispatch = (type, event) => {
+      for (const fn of (docListeners.get(type) || [])) fn(event);
+    };
+
+    const config = opts.config || {
+      general: {
+        toolbarLayout: CL.calmToolbarLayout(),
+        contextMenuLayout: CL.calmContextMenuLayout()
+      }
+    };
+    CL.applyAll(config, doc, { deferContext: true });
+
+    let hydrateCalls = 0;
+    let inFlightHydration = null;
+    let scrollCalls = [];
+    let reapplySearchCalls = 0;
+    let dirtyUiUpdates = 0;
+    let errorLogs = [];
+    let searchHooks = null;
+
+    section.scrollIntoView = (arg) => {
+      scrollCalls.push({
+        arg,
+        contextRows: contextHost.children.flatMap((g) => g.children).length,
+        hasContextMenu: !!doc.getElementById('context-menu')
+      });
+    };
+
+    const sandbox = {
+      document: doc,
+      window: {
+        ChromeLayout: CL,
+        SettingsCompact: {
+          setSearchHooks(hooks) { searchHooks = hooks; },
+          reapplySearch() { reapplySearchCalls++; }
+        }
+      },
+      console: {
+        error(...args) { errorLogs.push(args.join(' ')); }
+      },
+      config,
+      S: { config },
+      t: (k) => k,
+      getLayoutDetailsEl: () => layoutDetailsEl,
+      getLayoutToolbarHostEl: () => toolbarHost,
+      getLayoutContextHostEl: () => contextHost,
+      getBtnLayoutReset: () => btnLayoutReset,
+      openSettings: async () => {},
+      ensureSettingsModal: () => ({ updateDirtyUi() { dirtyUiUpdates++; } }),
+      getPaneShortcuts: () => null,
+      countMatchingShortcuts: () => 0,
+      renderShortcutsTable: () => {},
+      ensureContextMenuHydrated: () => {
+        if (doc.getElementById('context-menu')) return Promise.resolve(doc.getElementById('context-menu'));
+        if (inFlightHydration) return inFlightHydration;
+        hydrateCalls++;
+        const run = async () => {
+          if (opts.hydrateGate) await opts.hydrateGate();
+          if (opts.failHydration) throw new Error('network failed');
+          const menu = hydrateContextMenuIntoDoc(doc);
+          CL.applyAll(config, doc);
+          return menu;
+        };
+        inFlightHydration = run().finally(() => { inFlightHydration = null; });
+        return inFlightHydration;
+      }
+    };
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(
+      `${layoutEditorsSnippet}\n${customizeToolbarSnippet}\n${searchHooksSnippet}\nfunction bindReset(){\n${resetHandlerSnippet}\n}\nbindSettingsSearchHooksOnce();\nbindReset();\nthis.__exports = { renderLayoutEditors, openCustomizeToolbarSettings };`,
+      ctx
+    );
+
+    const getContextRows = () => contextHost.children.flatMap((g) => g.children);
+    const getToolbarRows = () => toolbarHost.children.flatMap((g) => g.children);
+
+    return {
+      doc, section, toolbarHost, contextHost, searchEl, btnLayoutReset, config,
+      exports: sandbox.__exports,
+      getSearchHooks: () => searchHooks,
+      getHydrateCalls: () => hydrateCalls,
+      getScrollCalls: () => scrollCalls,
+      getReapplySearchCalls: () => reapplySearchCalls,
+      getDirtyUiUpdates: () => dirtyUiUpdates,
+      getErrorLogs: () => errorLogs,
+      getContextRows,
+      getToolbarRows
+    };
+  }
+
+  // 20a. Opening layout section (toggle) before any right-click hydrates #context-menu and renders all 36 rows.
+  {
+    let releaseHydration;
+    const h = createHarness({
+      hydrateGate: () => new Promise((resolve) => { releaseHydration = resolve; })
+    });
+    assert.strictEqual(h.doc.getElementById('context-menu'), null, 'cold start leaves #context-menu unhydrated');
+
+    h.section.open = true;
+    h.doc.dispatch('toggle', { target: h.section });
+    // Toolbar renders synchronously before context menu hydration finishes.
+    assert.strictEqual(h.getToolbarRows().length, 17, 'toolbar editor renders synchronously');
+    assert.strictEqual(h.getContextRows().length, 0, 'context editor awaits hydration');
+    assert.strictEqual(h.getHydrateCalls(), 1, 'hydration triggered once on section open');
+
+    releaseHydration();
+    await new Promise((r) => setImmediate(r));
+
+    assert.ok(h.doc.getElementById('context-menu'), '#context-menu hydrated on demand');
+    const rows = h.getContextRows();
+    assert.strictEqual(rows.length, 36, 'all 36 context menu rows are rendered');
+    const unchecked = rows.filter((r) => !r.children[0].checked).map((r) => r.children[0].id.replace('layout-context-', ''));
+    assert.deepStrictEqual(unchecked.slice().sort(), CL.CALM_CONTEXT_MENU_HIDDEN.slice().sort(), '18 calm-hidden items are unchecked');
+  }
+
+  // 20b. Saved custom contextMenuLayout is applied when hydrating on demand.
+  {
+    const h = createHarness({
+      config: {
+        general: {
+          toolbarLayout: CL.calmToolbarLayout(),
+          contextMenuLayout: { order: [], hidden: ['ctx-undo', 'ctx-find'] }
+        }
+      }
+    });
+    await h.exports.renderLayoutEditors();
+    const rows = h.getContextRows();
+    assert.strictEqual(rows.length, 36, 'all 36 rows rendered with saved custom layout');
+    const unchecked = rows.filter((r) => !r.children[0].checked).map((r) => r.children[0].id.replace('layout-context-', ''));
+    assert.deepStrictEqual(unchecked.slice().sort(), ['ctx-find', 'ctx-undo'], 'saved custom hidden items are reflected in checkboxes');
+  }
+
+  // 20c. Clicking Customize toolbar awaits renderLayoutEditors before scrollIntoView.
+  {
+    let releaseHydration;
+    const h = createHarness({
+      hydrateGate: () => new Promise((resolve) => { releaseHydration = resolve; })
+    });
+    const p = h.exports.openCustomizeToolbarSettings();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(h.getScrollCalls().length, 0, 'scrollIntoView waits for context hydration');
+    releaseHydration();
+    await p;
+    assert.strictEqual(h.getScrollCalls().length, 1, 'scrollIntoView called once after renderLayoutEditors resolves');
+    assert.strictEqual(h.getScrollCalls()[0].hasContextMenu, true, '#context-menu hydrated before scrollIntoView');
+    assert.strictEqual(h.getScrollCalls()[0].contextRows, 36, 'all 36 context rows rendered before scrollIntoView');
+  }
+
+  // 20d. Settings search (prepareSearch) hydrates #context-menu even if toolbar is already rendered,
+  //      and calls SettingsCompact.reapplySearch() only if query is still non-empty.
+  {
+    const h = createHarness();
+    // Simulate toolbar already rendered while context host is still empty.
+    CL.renderEditor('toolbar', h.toolbarHost, CL.ensureLayout(h.config, 'toolbar'), { doc: h.doc });
+    assert.strictEqual(h.getToolbarRows().length, 17);
+    assert.strictEqual(h.getContextRows().length, 0);
+
+    // Toggle listener during active search must NOT skip when contextHost is empty.
+    h.searchEl.value = 'copy';
+    h.section.open = true;
+    h.doc.dispatch('toggle', { target: h.section });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(h.getContextRows().length, 36, 'toggle during active search renders missing context host');
+
+    // Fresh harness for prepareSearch + reapplySearch.
+    const h2 = createHarness();
+    CL.renderEditor('toolbar', h2.toolbarHost, CL.ensureLayout(h2.config, 'toolbar'), { doc: h2.doc });
+    h2.searchEl.value = 'copy';
+    h2.getSearchHooks().prepareSearch();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(h2.getContextRows().length, 36, 'prepareSearch hydrates and renders context rows');
+    assert.strictEqual(h2.getReapplySearchCalls(), 1, 'SettingsCompact.reapplySearch called after async hydration');
+
+    // Clearing the search query during hydration suppresses reapplySearch.
+    let releaseHydration;
+    const h3 = createHarness({
+      hydrateGate: () => new Promise((resolve) => { releaseHydration = resolve; })
+    });
+    h3.searchEl.value = 'copy';
+    h3.getSearchHooks().prepareSearch();
+    h3.searchEl.value = '   ';
+    releaseHydration();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(h3.getContextRows().length, 36, 'context rows still populated');
+    assert.strictEqual(h3.getReapplySearchCalls(), 0, 'reapplySearch skipped when query was cleared');
+  }
+
+  // 20e. Clicking Reset to default (#btn-layout-reset) before right-click hydrates #context-menu with calm defaults.
+  {
+    const h = createHarness({
+      config: {
+        general: {
+          toolbarLayout: { order: ['btn-help', 'btn-settings'], hidden: [] },
+          contextMenuLayout: { order: ['ctx-replace', 'ctx-find'], hidden: ['ctx-undo'] }
+        }
+      }
+    });
+    assert.strictEqual(h.doc.getElementById('context-menu'), null);
+    await h.btnLayoutReset.onclick();
+    assert.ok(h.doc.getElementById('context-menu'), '#context-menu hydrated on reset');
+    const rows = h.getContextRows();
+    assert.strictEqual(rows.length, 36, 'reset renders all 36 context rows');
+    const unchecked = rows.filter((r) => !r.children[0].checked).map((r) => r.children[0].id.replace('layout-context-', ''));
+    assert.deepStrictEqual(unchecked.slice().sort(), CL.CALM_CONTEXT_MENU_HIDDEN.slice().sort(), 'reset unchecks the 18 calm-hidden items');
+    assert.strictEqual(h.getDirtyUiUpdates(), 1, 'dirty UI updated after reset completes');
+  }
+
+  // 20f. Concurrent renderLayoutEditors calls share hydration and discard stale render via token.
+  {
+    let releaseHydration;
+    const h = createHarness({
+      hydrateGate: () => new Promise((resolve) => { releaseHydration = resolve; })
+    });
+    const origRenderEditor = CL.renderEditor;
+    let contextRenderCount = 0;
+    CL.renderEditor = function (name, ...rest) {
+      if (name === 'context') contextRenderCount++;
+      return origRenderEditor.call(this, name, ...rest);
+    };
+    try {
+      const p1 = h.exports.renderLayoutEditors();
+      const p2 = h.exports.renderLayoutEditors();
+      assert.strictEqual(h.getHydrateCalls(), 1, 'concurrent calls share single hydration promise');
+      releaseHydration();
+      await Promise.all([p1, p2]);
+      assert.strictEqual(contextRenderCount, 1, 'stale concurrent call discarded by render token');
+      assert.strictEqual(h.getContextRows().length, 36);
+    } finally {
+      CL.renderEditor = origRenderEditor;
+    }
+  }
+
+  // 20g. Hydration failure keeps #cfg-layout-toolbar intact and does not trigger reapplySearch loop.
+  {
+    const h = createHarness({ failHydration: true });
+    h.searchEl.value = 'copy';
+    h.getSearchHooks().prepareSearch();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(h.getToolbarRows().length, 17, 'toolbar editor remains intact when context hydration fails');
+    assert.strictEqual(h.getContextRows().length, 0, 'context host stays empty on hydration failure');
+    assert.strictEqual(h.getReapplySearchCalls(), 0, 'reapplySearch is not called when context hydration fails');
+    assert.strictEqual(h.getErrorLogs().length, 1, 'hydration error is logged');
+  }
+
+  // 20h. Disconnected host during hydration exits cleanly without rendering into detached DOM.
+  {
+    let releaseHydration;
+    const h = createHarness({
+      hydrateGate: () => new Promise((resolve) => { releaseHydration = resolve; })
+    });
+    const p = h.exports.renderLayoutEditors();
+    h.contextHost.isConnected = false;
+    releaseHydration();
+    await p;
+    assert.strictEqual(h.getContextRows().length, 0, 'disconnected context host is not mutated after hydration');
+  }
+
+  console.log('PASS: on-demand context menu hydration works across layout open, customize toolbar, settings search, reset, concurrency, and failure');
+  console.log('\nAll chrome layout tests PASSED!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
