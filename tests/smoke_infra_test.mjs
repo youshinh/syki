@@ -192,7 +192,29 @@ await test('isTransientInfraError classifies infra faults and excludes assertion
   let assertionErr;
   try { assert.equal(1, 2, 'boom'); } catch (e) { assertionErr = e; }
   assert.equal(isTransientInfraError(assertionErr), false);
+  assert.equal(
+    isTransientInfraError(new Error('the page logged errors:\n  network: Failed to load resource: net::ERR_NO_BUFFER_SPACE (http://127.0.0.1:1/js/app.js)')),
+    true
+  );
+  assert.equal(
+    isTransientInfraError(new Error(
+      'the page logged errors:\n' +
+      '  network: Failed to load resource: net::ERR_NO_BUFFER_SPACE (http://127.0.0.1:1/js/app.js)\n' +
+      '  network: Failed to load resource: net::ERR_CONNECTION_RESET (http://127.0.0.1:1/css/style.css)'
+    )),
+    true
+  );
   assert.equal(isTransientInfraError(new Error('the page logged errors:\n  TypeError: cannot read property')), false);
+  assert.equal(
+    isTransientInfraError(new Error(
+      'the page logged errors:\n' +
+      '  network: Failed to load resource: net::ERR_NO_BUFFER_SPACE (http://127.0.0.1:1/js/app.js)\n' +
+      '  TypeError: cannot read property'
+    )),
+    false
+  );
+  assert.equal(isTransientInfraError(new Error('the page logged errors:')), false);
+  assert.equal(isTransientInfraError(new Error('the page logged errors:\n  \n   ')), false);
   assert.equal(isTransientInfraError(new Error('page eval failed: ReferenceError: x is not defined')), false);
   assert.equal(isTransientInfraError(new Error('timed out waiting for: #editor')), false);
   assert.equal(isTransientInfraError(new Error('msedge.exe not found (set EDGE_PATH)')), false);
