@@ -568,16 +568,16 @@
   user-select: none;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
   max-width: calc(100% - var(--tab-open-w) - 40px);
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-row,
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .replace-row {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .find-row,
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .replace-row {
   flex-wrap: wrap;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-input-wrap {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .find-input-wrap {
   min-width: 0;
 }
 
@@ -738,7 +738,7 @@ body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-inpu
     right: 8px;
     max-width: calc(100% - 16px);
   }
-  body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar {
+  body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
     left: calc(var(--tab-open-w) + 8px);
     max-width: calc(100% - var(--tab-open-w) - 16px);
   }
@@ -771,7 +771,7 @@ body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-inpu
   animation: promptFadeIn 0.12s ease-out;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .inline-prompt-bar {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .inline-prompt-bar {
   left: var(--tab-open-w);
   right: 0;
   width: min(var(--panel-width, 560px), calc(100% - var(--tab-open-w) - 32px));

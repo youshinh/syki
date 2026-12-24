@@ -700,7 +700,7 @@ body.zen-mode.high-contrast {
   right: calc(max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) + var(--tab-hit-w) + 10px);
 }
 
-body.tabs-pinned[data-view="pair"] .pane-header {
+body.tabs-pinned:not(.tabs-top)[data-view="pair"] .pane-header {
   right: calc(max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) + var(--tab-open-w) + var(--tab-strip-w));
   max-width: calc(100% - max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) - var(--tab-open-w) - var(--tab-strip-w) - var(--pad-x));
 }

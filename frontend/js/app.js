@@ -757,6 +757,8 @@
   function applyTabBarTop() {
     const on = !!(config.general && config.general.tabBarTop);
     document.body.classList.toggle('tabs-top', on);
+    document.body.classList.toggle('tabs-pinned', isTabsPinned && !on);
+    if (tabIndexLeft) tabIndexLeft.classList.toggle('is-pinned', isTabsPinned && !on);
     if (on && tabDock) { tabDock.destroy(); tabDock = null; tabDockLoading = false; }
     const leftScroll = document.getElementById('tabs-scroll');
     if (leftScroll) {
@@ -11153,10 +11155,11 @@
   function setPinTabs(pinned) {
     const wasPinned = isTabsPinned;
     isTabsPinned = !!pinned;
+    const isTopBar = !!(config.general && config.general.tabBarTop);
     if (wasPinned && !isTabsPinned) closeStripsAfterUnpin();
-    document.body.classList.toggle('tabs-pinned', isTabsPinned);
+    document.body.classList.toggle('tabs-pinned', isTabsPinned && !isTopBar);
     if (isTabsPinned && tabDock) { tabDock.destroy(); tabDock = null; tabDockLoading = false; }
-    if (tabIndexLeft) tabIndexLeft.classList.toggle('is-pinned', isTabsPinned);
+    if (tabIndexLeft) tabIndexLeft.classList.toggle('is-pinned', isTabsPinned && !isTopBar);
     if (btnPinTabs) {
       btnPinTabs.classList.toggle('active', isTabsPinned);
       btnPinTabs.setAttribute('aria-pressed', isTabsPinned ? 'true' : 'false');

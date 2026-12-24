@@ -506,38 +506,38 @@ body.dark-theme {
 
 /* Pinned Index Tabs: keep open as a persistent sidebar. Its width is --tab-pinned-w (dragged by the handle at its edge, app.js
    initTabResizer; the least that holds the foot's buttons is TabStrip.PINNED_MIN), the same 200px as before until it is dragged. */
-body.tabs-pinned {
+body.tabs-pinned:not(.tabs-top) {
   --tab-open-w: var(--tab-pinned-w, 200px);
 }
-body.tabs-pinned .tab-index {
+body.tabs-pinned:not(.tabs-top) .tab-index {
   width: var(--tab-open-w) !important;
   transition: none !important;
   pointer-events: auto !important;
 }
-body.tabs-pinned .tab-index .tab-item {
+body.tabs-pinned:not(.tabs-top) .tab-index .tab-item {
   background-color: var(--tab-base) !important;
 }
-body.tabs-pinned .tab-index .tab-item::before {
+body.tabs-pinned:not(.tabs-top) .tab-index .tab-item::before {
   width: 100% !important;
 }
-body.tabs-pinned .tab-index .tab-title {
+body.tabs-pinned:not(.tabs-top) .tab-index .tab-title {
   opacity: 1 !important;
   pointer-events: auto !important;
   transition: none !important;
 }
-body.tabs-pinned .tab-index .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
+body.tabs-pinned:not(.tabs-top) .tab-index .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1 !important;
   pointer-events: auto !important;
 }
-body.tabs-pinned .tab-index .tab-index-btn {
+body.tabs-pinned:not(.tabs-top) .tab-index .tab-index-btn {
   width: calc(100% / 3);
   background-color: var(--tab-base) !important;
 }
-body.tabs-pinned .tab-index .tab-index-btn::before {
+body.tabs-pinned:not(.tabs-top) .tab-index .tab-index-btn::before {
   opacity: 0.2 !important;
   transition: none !important;
 }
-body.tabs-pinned .tab-index .tab-index-btn svg {
+body.tabs-pinned:not(.tabs-top) .tab-index .tab-index-btn svg {
   opacity: 1 !important;
   transition: none !important;
 }
@@ -553,7 +553,7 @@ body.tabs-pinned .tab-index .tab-index-btn svg {
   cursor: col-resize;
   touch-action: none;
 }
-body.tabs-pinned #tab-index-left .tab-index-resizer {
+body.tabs-pinned:not(.tabs-top) #tab-index-left .tab-index-resizer {
   display: block;
 }
 .tab-index-resizer::after {
@@ -580,10 +580,10 @@ body.tabs-resizing {
 body.tabs-resizing .tab-index {
   transition: none !important;
 }
-body.tabs-pinned #workspace #editor-pane {
+body.tabs-pinned:not(.tabs-top) #workspace #editor-pane {
   padding-left: var(--tab-open-w) !important;
 }
-body.tabs-pinned #header #header-title {
+body.tabs-pinned:not(.tabs-top) #header #header-title {
   margin-left: calc(var(--tab-open-w) + var(--linenum-w) + var(--pad-x)) !important;
 }
 
