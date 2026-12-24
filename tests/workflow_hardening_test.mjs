@@ -236,9 +236,18 @@ steps:
     ci,
     /  commit-perf-history:\r?\n    needs: \[node-checks, rust-lint-and-test, build-release, smoke-tests, perf-and-cli-gates\]/
   );
+  assert.doesNotMatch(
+    ci,
+    /^  publish-release:/m,
+    'ci.yml must replace the coupled publish-release job with independent platform publish jobs'
+  );
   assert.match(
     ci,
-    /  publish-release:\r?\n    needs: \[node-checks, rust-lint-and-test, build-release, build-macos, smoke-tests, perf-and-cli-gates\]/
+    /  publish-windows-release:\r?\n    needs: \[node-checks, rust-lint-and-test, build-release, smoke-tests, perf-and-cli-gates\]/
+  );
+  assert.match(
+    ci,
+    /  publish-macos-release:\r?\n    needs: \[node-checks, build-macos\]/
   );
 
   // rust-lint-and-test runs lint/tests in parallel with build-release and caches on failure.
@@ -361,13 +370,18 @@ steps:
   );
   assert.match(
     packageStepBlock,
+    /\$env:GITHUB_EVENT_NAME -eq 'push' -or \$env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'/,
+    'Package Release Artifact must treat both push and workflow_dispatch on v* tags as tag releases'
+  );
+  assert.match(
+    packageStepBlock,
     /GITHUB_REF_NAME/,
-    'Package Release Artifact must read GITHUB_REF_NAME for v* tag pushes'
+    'Package Release Artifact must read GITHUB_REF_NAME for v* tag releases'
   );
   assert.match(
     packageStepBlock,
     /tools\/ci\/package_release\.ps1\s+-Version\s+\$ver\s+-OutDir\s+\$outDir\s+-SkipBuild\b/,
-    'Package Release Artifact must pass -Version on v* tag pushes'
+    'Package Release Artifact must pass -Version on v* tag releases'
   );
   assert.match(
     packageStepBlock,
@@ -385,15 +399,19 @@ steps:
     'Package Release Artifact must verify the release zip SHA-256 digest with Get-FileHash'
   );
 
+  const expectedTagReleaseIf =
+    "startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')";
   const uploadReleaseStepMatch = /^      - name: Upload Release Artifact\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
     buildReleaseBlock
   );
   assert.ok(uploadReleaseStepMatch, 'build-release must define Upload Release Artifact step');
   const uploadReleaseStepBlock = uploadReleaseStepMatch[1];
-  assert.match(
-    uploadReleaseStepBlock,
-    /^        if:\s*github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m,
-    'Upload Release Artifact must remain gated to v* tag pushes'
+  const uploadReleaseIfMatch = /^        if:\s*(.+)$/m.exec(uploadReleaseStepBlock);
+  assert.ok(uploadReleaseIfMatch, 'Upload Release Artifact must define an if: gate');
+  assert.equal(
+    uploadReleaseIfMatch[1].trim(),
+    expectedTagReleaseIf,
+    'Upload Release Artifact must be gated to v* tag push or workflow_dispatch'
   );
   assert.match(
     uploadReleaseStepBlock,
@@ -412,6 +430,10 @@ steps:
   );
   assert.match(
     ci,
+    /release_mac_zip_artifact:\s*release-mac-zip-\$\{\{\s*github\.sha\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}/
+  );
+  assert.match(
+    ci,
     /perf_history_artifact:\s*perf-history-\$\{\{\s*github\.sha\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}/
   );
   assert.match(
@@ -426,13 +448,17 @@ steps:
     ci,
     /name:\s*\$\{\{\s*needs\.build-release\.outputs\.release_zip_artifact\s*\}\}/
   );
+  assert.match(
+    ci,
+    /name:\s*\$\{\{\s*needs\.build-macos\.outputs\.release_mac_zip_artifact\s*\}\}/
+  );
 
   // commit-perf-history runs on ubuntu-latest with a job-level concurrency lock,
   // must not request attestation or OIDC write permissions,
   // must mint a SHA-pinned GitHub App token for checkout and gh CLI, must omit [skip ci],
   // must guard against recursive perf-history push loops, and must keep auto-merge non-fatal.
-  const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
-  assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
+  const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-windows-release:)/m.exec(ci);
+  assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-windows-release');
   const commitPerfBlock = commitPerfMatch[1];
   assert.match(
     commitPerfBlock,
@@ -567,44 +593,120 @@ steps:
     'commit-perf-history must use bash on ubuntu-latest'
   );
 
-  // publish-release runs on ubuntu-latest, grants least-privilege attestation permissions,
-  // verifies SHA256SUMS.txt with sha256sum, attests build provenance with a 40-char SHA,
-  // and uploads both ZIP and SHA256SUMS.txt.
-  const publishReleaseMatch = /^  publish-release:\r?\n([\s\S]*)$/m.exec(ci);
-  assert.ok(publishReleaseMatch, 'ci.yml must define publish-release');
-  const publishBlock = publishReleaseMatch[1];
+  // publish-windows-release and publish-macos-release run independently on ubuntu-latest,
+  // serialize GitHub Release creation/uploads under a shared per-tag concurrency group,
+  // grant least-privilege attestation permissions, verify checksums with sha256sum,
+  // attest build provenance with a 40-char SHA, and publish platform assets + checksums.
+  const publishWindowsMatch =
+    /^  publish-windows-release:\r?\n([\s\S]*?)(?=\r?\n  publish-macos-release:)/m.exec(ci);
+  assert.ok(
+    publishWindowsMatch,
+    'ci.yml must define publish-windows-release before publish-macos-release'
+  );
+  const publishWindowsBlock = publishWindowsMatch[1];
+  const publishWindowsNeedsMatch = /^    needs:\s*(.+)$/m.exec(publishWindowsBlock);
+  assert.ok(publishWindowsNeedsMatch, 'publish-windows-release must declare needs:');
+  assert.doesNotMatch(
+    publishWindowsNeedsMatch[1],
+    /\bbuild-macos\b/,
+    'publish-windows-release must not depend on build-macos'
+  );
   assert.match(
-    publishBlock,
+    publishWindowsBlock,
     /^    runs-on:\s*ubuntu-latest$/m,
-    'publish-release must run on ubuntu-latest'
+    'publish-windows-release must run on ubuntu-latest'
+  );
+  const publishWindowsIfMatch = /^    if:\s*(.+)$/m.exec(publishWindowsBlock);
+  assert.ok(publishWindowsIfMatch, 'publish-windows-release must define an if: gate');
+  assert.equal(
+    publishWindowsIfMatch[1].trim(),
+    expectedTagReleaseIf,
+    'publish-windows-release must be gated to v* tag push or workflow_dispatch'
   );
   assert.match(
-    publishBlock,
-    /^    if:\s*github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m,
-    'publish-release must remain gated to v* tag pushes'
+    publishWindowsBlock,
+    /^    concurrency:\r?\n      group: release-\$\{\{ github\.ref \}\}\r?\n      cancel-in-progress: false$/m,
+    'publish-windows-release must serialize per-tag release writes under release-${{ github.ref }}'
   );
-  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/);
-  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+id-token:\s*write/);
-  assert.match(publishBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+attestations:\s*write/);
+  assert.match(publishWindowsBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/);
+  assert.match(publishWindowsBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+id-token:\s*write/);
   assert.match(
-    publishBlock,
+    publishWindowsBlock,
+    /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+attestations:\s*write/
+  );
+  assert.match(
+    publishWindowsBlock,
     /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}\b/,
-    'publish-release must pin actions/attest-build-provenance to a 40-char commit SHA'
+    'publish-windows-release must pin actions/attest-build-provenance to a 40-char commit SHA'
   );
   assert.match(
-    publishBlock,
+    publishWindowsBlock,
     /\bsha256sum\b/,
-    'publish-release must verify the release zip SHA-256 against SHA256SUMS.txt with sha256sum'
+    'publish-windows-release must verify the release zip SHA-256 against SHA256SUMS.txt with sha256sum'
   );
   assert.match(
-    publishBlock,
-    /gh release upload "\$\{tag\}" "\$\{zip\}" "\$\{mac_zip\}" "\$\{sums\}"(?:\s|$)/,
-    'publish-release must upload both $zip and $sums on existing releases'
+    publishWindowsBlock,
+    /gh release upload "\$\{tag\}" "\$\{zip\}" "\$\{sums\}" --repo "\$\{GITHUB_REPOSITORY\}" --clobber\b/,
+    'publish-windows-release must upload $zip and $sums with --clobber on existing releases'
   );
   assert.match(
-    publishBlock,
-    /gh release create "\$\{tag\}" "\$\{zip\}" "\$\{mac_zip\}" "\$\{sums\}"(?:\s|$)/,
-    'publish-release must attach both $zip and $sums on new releases'
+    publishWindowsBlock,
+    /gh release create "\$\{tag\}" "\$\{zip\}" "\$\{sums\}" --repo "\$\{GITHUB_REPOSITORY\}" --title "syki \$\{tag\}" --generate-notes\b/,
+    'publish-windows-release must attach $zip and $sums on new releases'
+  );
+  assert.doesNotMatch(
+    publishWindowsBlock,
+    /\bmac_zip\b|dist-release-mac/,
+    'publish-windows-release must not couple to macOS release artifacts'
+  );
+
+  const publishMacosMatch = /^  publish-macos-release:\r?\n([\s\S]*)$/m.exec(ci);
+  assert.ok(publishMacosMatch, 'ci.yml must define publish-macos-release');
+  const publishMacosBlock = publishMacosMatch[1];
+  assert.match(
+    publishMacosBlock,
+    /^    runs-on:\s*ubuntu-latest$/m,
+    'publish-macos-release must run on ubuntu-latest'
+  );
+  const publishMacosIfMatch = /^    if:\s*(.+)$/m.exec(publishMacosBlock);
+  assert.ok(publishMacosIfMatch, 'publish-macos-release must define an if: gate');
+  assert.equal(
+    publishMacosIfMatch[1].trim(),
+    expectedTagReleaseIf,
+    'publish-macos-release must be gated to v* tag push or workflow_dispatch'
+  );
+  assert.match(
+    publishMacosBlock,
+    /^    concurrency:\r?\n      group: release-\$\{\{ github\.ref \}\}\r?\n      cancel-in-progress: false$/m,
+    'publish-macos-release must share per-tag concurrency group release-${{ github.ref }} with cancel-in-progress: false'
+  );
+  assert.match(publishMacosBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/);
+  assert.match(publishMacosBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+id-token:\s*write/);
+  assert.match(publishMacosBlock, /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+attestations:\s*write/);
+  assert.match(
+    publishMacosBlock,
+    /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}\b/,
+    'publish-macos-release must pin actions/attest-build-provenance to a 40-char commit SHA'
+  );
+  assert.match(
+    publishMacosBlock,
+    /\bsha256sum\b/,
+    'publish-macos-release must verify the macOS release zip SHA-256 against SHA256SUMS-macos-arm64.txt with sha256sum'
+  );
+  assert.match(
+    publishMacosBlock,
+    /SHA256SUMS-macos-arm64\.txt/,
+    'publish-macos-release must verify and publish SHA256SUMS-macos-arm64.txt'
+  );
+  assert.match(
+    publishMacosBlock,
+    /gh release upload "\$\{tag\}" "\$\{mac_zip\}" "\$\{mac_sums\}" --repo "\$\{GITHUB_REPOSITORY\}" --clobber\b/,
+    'publish-macos-release must upload $mac_zip and $mac_sums with --clobber on existing releases'
+  );
+  assert.match(
+    publishMacosBlock,
+    /gh release create "\$\{tag\}" "\$\{mac_zip\}" "\$\{mac_sums\}" --repo "\$\{GITHUB_REPOSITORY\}" --title "syki \$\{tag\}" --generate-notes\b/,
+    'publish-macos-release must attach $mac_zip and $mac_sums on new releases'
   );
 
   // package_release.ps1 always enforces Cargo.toml [workspace.package] version and writes SHA256SUMS.txt.
@@ -639,8 +741,24 @@ steps:
   // build-macos job and scripts/build_mac.sh enforce --locked, [workspace.package] version parity, and Info.plist verification.
   assert.match(
     buildMacosBlock,
+    /"\$\{\{ github\.event_name \}\}" == "push" \|\| "\$\{\{ github\.event_name \}\}" == "workflow_dispatch"/,
+    'build-macos must treat both push and workflow_dispatch on v* tags as tag releases'
+  );
+  assert.match(
+    buildMacosBlock,
     /bash scripts\/build_mac\.sh --version "\$\{VER\}"/,
-    'build-macos must pass --version "${VER}" to scripts/build_mac.sh on v* tag pushes'
+    'build-macos must pass --version "${VER}" to scripts/build_mac.sh on v* tag releases'
+  );
+  const uploadMacosStepMatch = /^      - name: Upload macOS Release Artifact\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
+    buildMacosBlock
+  );
+  assert.ok(uploadMacosStepMatch, 'build-macos must define Upload macOS Release Artifact step');
+  const uploadMacosIfMatch = /^        if:\s*(.+)$/m.exec(uploadMacosStepMatch[1]);
+  assert.ok(uploadMacosIfMatch, 'Upload macOS Release Artifact must define an if: gate');
+  assert.equal(
+    uploadMacosIfMatch[1].trim(),
+    expectedTagReleaseIf,
+    'Upload macOS Release Artifact must be gated to v* tag push or workflow_dispatch'
   );
   assert.match(
     buildMacosBlock,
