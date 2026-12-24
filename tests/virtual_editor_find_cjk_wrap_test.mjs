@@ -369,7 +369,7 @@ function getVisibleSelRects(ve) {
   assert.ok(findRects[0].className.includes('syki-ve-find-rect-active'), 'Active match must carry active class');
 }
 
-// 2. URL + CJK line with FileAnchor (lineEl._hadLinks = true) skips DOM Range and uses _getLineWrapSlices
+// 2. URL + CJK line with FileAnchor (lineEl._hadLinks = true) falls back to _getLineWrapSlices when DOM Range returns empty rects
 {
   const prevFileAnchor = globalThis.FileAnchor;
   globalThis.FileAnchor = FileAnchor;
@@ -380,6 +380,7 @@ function getVisibleSelRects(ve) {
       padRight: 8,
       padTop: 16,
       withRange: true,
+      rangeRects: () => [],
     });
     const line = '参考リンク https://example.com/very/long/path/segment/alpha/beta 確認対象キーワードと日本語テキスト';
     ed.value = line;
@@ -397,7 +398,7 @@ function getVisibleSelRects(ve) {
     ed.setSearchMatches([{ start: matchStart, end: matchEnd }], 0);
     flushRaf();
 
-    assert.equal(getRangeCalls(), 0, 'lineEl._hadLinks must skip DOM Range.getClientRects()');
+    assert.equal(getRangeCalls(), 1, 'lineEl._hadLinks attempts DOM Range before falling back on empty rects');
 
     const findRects = getVisibleFindRects(ve);
     const selRects = getVisibleSelRects(ve);

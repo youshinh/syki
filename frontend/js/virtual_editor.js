@@ -1655,24 +1655,20 @@
           const colB = l === endLC.line ? endLC.col : lineText.length;
           if (colA === colB && l === endLC.line) continue;
 
-          this._emitWrappedLineRects(
-            lineText, colA, colB, l < endLC.line, contentWidth,
-            this._padTop + this._lineTopPx(l), lh, 1e9,
-            (leftPx, topPx, widthPx) => {
-              let rectEl = this._selPool[selPoolIdx];
-              if (!rectEl) {
-                rectEl = this.doc.createElement('div');
-                rectEl.className = 'syki-ve-sel-rect';
-                this.selLayerEl.appendChild(rectEl);
-                this._selPool.push(rectEl);
-              }
-              rectEl.style.display = '';
-              rectEl.style.transform = 'translate3d(' + _round(leftPx) + 'px,' + _round(topPx) + 'px,0)';
-              rectEl.style.width = _round(widthPx) + 'px';
-              rectEl.style.height = lh + 'px';
-              selPoolIdx++;
+          this._forEachLineSliceRect(l, lineText, colA, colB, l < endLC.line, contentWidth, Infinity, (leftPx, topPx, widthPx, h) => {
+            let rectEl = this._selPool[selPoolIdx];
+            if (!rectEl) {
+              rectEl = this.doc.createElement('div');
+              rectEl.className = 'syki-ve-sel-rect';
+              this.selLayerEl.appendChild(rectEl);
+              this._selPool.push(rectEl);
             }
-          );
+            rectEl.style.display = '';
+            rectEl.style.transform = 'translate3d(' + _round(leftPx) + 'px,' + _round(topPx) + 'px,0)';
+            rectEl.style.width = _round(widthPx) + 'px';
+            rectEl.style.height = h + 'px';
+            selPoolIdx++;
+          });
         }
       }
       for (; selPoolIdx < this._selPool.length; selPoolIdx++) {
@@ -1680,40 +1676,6 @@
       }
 
       this._renderFindMatches(firstLine, lastLine);
-    }
-
-    _emitWrappedLineRects(lineText, colA, colB, hasTail, contentWidth, lineTop, lh, maxRows, emitFn) {
-      const slices = this._getLineWrapSlices(lineText, contentWidth);
-      const clampX = (x) => (contentWidth > 0 ? _min(contentWidth, x) : x);
-      const clampW = (x, w) => (contentWidth > 0 && x + w > contentWidth ? _max(0, contentWidth - x) : w);
-
-      if (colA === colB && !hasTail) {
-        if (maxRows <= 0) return 0;
-        const r = this._colToWrapRow(slices, colA);
-        const slice = slices[r];
-        const startX = clampX(this._measurePrefixWidth(lineText.slice(slice.start, slice.end), colA - slice.start));
-        emitFn(this._padLeft + startX, lineTop + r * lh, clampW(startX, 2));
-        return 1;
-      }
-
-      let emitted = 0;
-      for (let r = 0; r < slices.length && emitted < maxRows; r++) {
-        const slice = slices[r];
-        const isLastSlice = r === slices.length - 1;
-        if (colB < slice.start) break;
-        if (colA > slice.end) continue;
-        if (colA === slice.end && !isLastSlice) continue;
-        if (colB === slice.start && colA < colB) break;
-
-        const rowText = lineText.slice(slice.start, slice.end);
-        const startX = clampX(this._measurePrefixWidth(rowText, _max(colA, slice.start) - slice.start));
-        const widthPx = hasTail && isLastSlice
-          ? _max(this._charWidth, contentWidth - startX)
-          : _max(2, clampX(this._measurePrefixWidth(rowText, _min(colB, slice.end) - slice.start)) - startX);
-        emitFn(this._padLeft + startX, lineTop + r * lh, clampW(startX, widthPx));
-        emitted++;
-      }
-      return emitted;
     }
 
     getRenderedLineEl(i) { return this.viewport.getRenderedLineEl(i); }
@@ -1724,6 +1686,98 @@
       this._findActiveIndex = this.findOverlay.activeIndex;
       this._dirty = true;
       this.renderNow();
+    }
+
+    _forEachLineSliceRect(lineIdx, lineText, colA, colB, extendsToNextLine, contentWidth, maxRows, onRect) {
+      const slices = this._getLineWrapSlices(lineText, contentWidth);
+      const lineTopPx = this._padTop + this._lineTopPx(lineIdx);
+      const lh = this._lineHeight;
+      let count = 0;
+      for (let r = 0; r < slices.length && count < maxRows; r++) {
+        const slice = slices[r];
+        const isLastSlice = r === slices.length - 1;
+        if (colB < slice.start) break;
+        if (colA > slice.end) continue;
+        if (colA === slice.end && !isLastSlice) continue;
+        if (colB === slice.start && colA < colB) break;
+
+        const rowStartCol = _max(colA, slice.start);
+        const rowEndCol = _min(colB, slice.end);
+        const rowText = lineText.slice(slice.start, slice.end);
+        const startX = _min(contentWidth, this._measurePrefixWidth(rowText, rowStartCol - slice.start));
+        let widthPx;
+        if (extendsToNextLine && isLastSlice) {
+          widthPx = _max(this._charWidth, contentWidth - startX);
+        } else {
+          const endX = _min(contentWidth, this._measurePrefixWidth(rowText, rowEndCol - slice.start));
+          widthPx = _max(2, endX - startX);
+        }
+        if (startX + widthPx > contentWidth) widthPx = _max(0, contentWidth - startX);
+        onRect(this._padLeft + startX, lineTopPx + r * lh, widthPx, lh);
+        count++;
+      }
+      return count;
+    }
+
+    _resolveLineTextRange(lineEl, colA, colB) {
+      if (!lineEl || colA < 0 || colB <= colA) return null;
+      if (!lineEl._hadLinks) {
+        const first = lineEl.firstChild;
+        if (first && first.nodeType === 3) {
+          const val = first.nodeValue;
+          if (typeof val === 'string' && colB <= val.length) {
+            return { startNode: first, startOffset: colA, endNode: first, endOffset: colB };
+          }
+        }
+        return null;
+      }
+
+      const children = lineEl.childNodes;
+      if (!children || !children.length) return null;
+
+      let pos = 0;
+      let startNode = null;
+      let startOffset = 0;
+      let endNode = null;
+      let endOffset = 0;
+
+      const visitTextNode = (node) => {
+        const val = node.nodeValue;
+        const len = typeof val === 'string' ? val.length : 0;
+        if (len <= 0) return false;
+        const nextPos = pos + len;
+        if (!startNode && colA < nextPos) {
+          startNode = node;
+          startOffset = colA - pos;
+        }
+        if (startNode && colB <= nextPos) {
+          endNode = node;
+          endOffset = colB - pos;
+          return true;
+        }
+        pos = nextPos;
+        return false;
+      };
+
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (!child) continue;
+        if (child.nodeType === 3) {
+          if (visitTextNode(child)) {
+            return { startNode, startOffset, endNode, endOffset };
+          }
+        } else if (child.nodeType === 1 && child.childNodes && child.childNodes.length) {
+          const sub = child.childNodes;
+          for (let j = 0; j < sub.length; j++) {
+            const subNode = sub[j];
+            if (subNode && subNode.nodeType === 3 && visitTextNode(subNode)) {
+              return { startNode, startOffset, endNode, endOffset };
+            }
+          }
+        }
+      }
+
+      return null;
     }
 
     _renderFindMatches(firstLine, lastLine) {
@@ -1796,12 +1850,15 @@
             const lineText = this.buffer.getLine(l);
             const colA = l === startLC.line ? startLC.col : 0;
             const colB = l === endLC.line ? endLC.col : lineText.length;
+            if (colA === colB && l === endLC.line && startLC.line < endLC.line) continue;
 
             let usedDomRects = false;
             if (canUseRange && colB > colA) {
               const lineEl = this.findOverlay.resolveLineEl(this.viewport, l);
-              const textNode = lineEl && !lineEl._hidden && !lineEl._hadComp && !lineEl._hadLinks ? lineEl.firstChild : null;
-              if (textNode && textNode.nodeType === 3 && colB <= textNode.nodeValue.length) {
+              const domRange = lineEl && !lineEl._hidden && !lineEl._hadComp
+                ? this._resolveLineTextRange(lineEl, colA, colB)
+                : null;
+              if (domRange) {
                 if (!findRange) {
                   findRange = this._findRange || (this._findRange = this.doc.createRange());
                   hostRect = this.host.getBoundingClientRect();
@@ -1811,29 +1868,39 @@
                   clientTop = this.host.clientTop || 0;
                 }
                 if (hostRect && (hostRect.width > 0 || hostRect.height > 0)) {
-                  findRange.setStart(textNode, colA);
-                  findRange.setEnd(textNode, colB);
-                  const rects = typeof findRange.getClientRects === 'function' ? findRange.getClientRects() : null;
-                  if (rects && rects.length > 0) {
-                    for (let ri = 0; ri < rects.length && emittedRows < maxRowsPerMatch; ri++) {
-                      const r = rects[ri];
-                      if (r.width <= 0 && r.height <= 0) continue;
-                      const leftPx = r.left - hostRect.left - clientLeft + scrollLeft;
-                      const topPx = r.top - hostRect.top - clientTop + scrollTop;
-                      emitRect(leftPx, topPx, _max(2, r.width), r.height || lh, isActive);
-                      emittedRows++;
+                  try {
+                    findRange.setStart(domRange.startNode, domRange.startOffset);
+                    findRange.setEnd(domRange.endNode, domRange.endOffset);
+                    const rects = typeof findRange.getClientRects === 'function' ? findRange.getClientRects() : null;
+                    if (rects && rects.length > 0) {
+                      let emittedDom = 0;
+                      for (let ri = 0; ri < rects.length && emittedRows < maxRowsPerMatch; ri++) {
+                        const r = rects[ri];
+                        if (r.width <= 0 && r.height <= 0) continue;
+                        const leftPx = r.left - hostRect.left - clientLeft + scrollLeft;
+                        const topPx = r.top - hostRect.top - clientTop + scrollTop;
+                        emitRect(leftPx, topPx, _max(2, r.width), r.height || lh, isActive);
+                        emittedRows++;
+                        emittedDom++;
+                      }
+                      if (emittedDom > 0) usedDomRects = true;
                     }
-                    usedDomRects = true;
+                  } catch (_) {
                   }
                 }
               }
             }
             if (usedDomRects) continue;
 
-            emittedRows += this._emitWrappedLineRects(
-              lineText, colA, colB, l < endLC.line, contentWidth,
-              this._padTop + this._lineTopPx(l), lh, maxRowsPerMatch - emittedRows,
-              (leftPx, topPx, widthPx) => emitRect(leftPx, topPx, widthPx, lh, isActive)
+            emittedRows += this._forEachLineSliceRect(
+              l,
+              lineText,
+              colA,
+              colB,
+              l < endLC.line,
+              contentWidth,
+              maxRowsPerMatch - emittedRows,
+              (leftPx, topPx, widthPx, h) => emitRect(leftPx, topPx, widthPx, h, isActive)
             );
           }
         }
