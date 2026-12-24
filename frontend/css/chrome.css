@@ -18,6 +18,7 @@
 :root {
   --ov-top: 38px;
   --ov-bottom: 24px;
+  --ov-live-top: 0px;
   --ov-live-bottom: var(--ov-bottom);
   --ov-top-banner-h: 0px;
   --ov-voice-banner-h: 0px;
@@ -261,6 +262,33 @@ body.zen-mode {
   --pad-x: 32px;
   --pad-y: 24px;
   --linenum-a: 0.3;
+}
+
+/* Zen floating overlays shift smoothly below peeked top chrome via --ov-live-top without mutating --ov-inset-top. */
+body.zen-mode .find-replace-bar {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--target-min) + 12px);
+}
+
+body.zen-mode .inline-prompt-bar:not(.panel-dock-bottom) {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--panel-top, 16px));
+}
+
+body.zen-mode[data-view="side"] .inline-prompt-bar:not(.panel-dock-bottom),
+body.zen-mode[data-view="pair"] .inline-prompt-bar:not(.panel-dock-bottom),
+body.zen-mode[data-view="agent"] .inline-prompt-bar:not(.panel-dock-bottom) {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--pane-band-h, 28px) + 8px);
+}
+
+body.zen-mode .find-replace-bar,
+body.zen-mode .inline-prompt-bar:not(.panel-dock-bottom) {
+  transition: top 0.2s ease, opacity 0.2s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.zen-mode .find-replace-bar,
+  body.zen-mode .inline-prompt-bar:not(.panel-dock-bottom) {
+    transition: none;
+  }
 }
 
 body.zen-mode #line-numbers:hover {
@@ -658,43 +686,6 @@ body.zen-mode.high-contrast {
   padding-left: 8px;
 }
 
-/* 3. Low-contrast quiet scrollbars */
-#editor,
-#editor-secondary,
-#preview-pane,
-.secondary-preview-pane {
-  scrollbar-color: rgb(var(--ink-rgb) / 0.2) transparent;
-}
-
-#editor::-webkit-scrollbar,
-#editor-secondary::-webkit-scrollbar,
-#preview-pane::-webkit-scrollbar,
-.secondary-preview-pane::-webkit-scrollbar {
-  width: 8px;
-}
-
-#editor::-webkit-scrollbar-track,
-#editor-secondary::-webkit-scrollbar-track,
-#preview-pane::-webkit-scrollbar-track,
-.secondary-preview-pane::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-#editor::-webkit-scrollbar-thumb,
-#editor-secondary::-webkit-scrollbar-thumb,
-#preview-pane::-webkit-scrollbar-thumb,
-.secondary-preview-pane::-webkit-scrollbar-thumb {
-  background: rgb(var(--ink-rgb) / 0.2);
-  border-radius: 4px;
-}
-
-#editor::-webkit-scrollbar-thumb:hover,
-#editor-secondary::-webkit-scrollbar-thumb:hover,
-#preview-pane::-webkit-scrollbar-thumb:hover,
-.secondary-preview-pane::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--ink-rgb) / 0.35);
-}
-
 /* 4. Status bar text: calm contrast foreground token & quiet badge borders */
 #status-bar .status-left,
 #status-bar .status-center,
@@ -746,7 +737,7 @@ body.zen-mode.high-contrast {
   right: calc(max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) + var(--tab-hit-w) + 10px);
 }
 
-body.tabs-pinned[data-view="pair"] .pane-header {
+body.tabs-pinned:not(.tabs-top)[data-view="pair"] .pane-header {
   right: calc(max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) + var(--tab-open-w) + var(--tab-strip-w));
   max-width: calc(100% - max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) - var(--tab-open-w) - var(--tab-strip-w) - var(--pad-x));
 }

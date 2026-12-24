@@ -25,7 +25,7 @@ body.tabs-top[data-view="agent"] #workspace .tab-index[data-side="right"] {
   top: calc(var(--ov-inset-top, var(--ov-top)) + var(--pane-band-h, 28px) + 6px);
 }
 
-body.tabs-pinned[data-view="agent"] .secondary-agent-pane {
+body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
   padding-right: calc(var(--tab-open-w, 200px) + var(--tab-strip-gap-right, 9px));
 }
 
@@ -553,8 +553,8 @@ body.tabs-pinned[data-view="agent"] .secondary-agent-pane {
   pointer-events: none;
 }
 
-body.tabs-pinned .tab-index[data-side="right"] .tab-loop-badge,
-body.tabs-pinned .tab-index[data-side="right"] .agent-tab-plus {
+body.tabs-pinned:not(.tabs-top) .tab-index[data-side="right"] .tab-loop-badge,
+body.tabs-pinned:not(.tabs-top) .tab-index[data-side="right"] .agent-tab-plus {
   opacity: 1;
 }
 
@@ -641,11 +641,12 @@ body.tabs-pinned .tab-index[data-side="right"] .agent-tab-plus {
   color: var(--text-muted);
 }
 
-body:not(.tabs-pinned)[data-view="agent"] .agent-mermaid-bar {
+body:not(.tabs-pinned)[data-view="agent"] .agent-mermaid-bar,
+body.tabs-top[data-view="agent"] .agent-mermaid-bar {
   padding-right: calc(var(--tab-fill-w, 24px) + var(--tab-strip-gap-right, 9px) + 10px);
 }
 
-body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
+body.tabs-pinned:not(.tabs-top)[data-view="agent"] .agent-mermaid-bar {
   padding-right: calc(var(--tab-open-w, 200px) + var(--tab-strip-gap-right, 9px) + 10px);
 }
 

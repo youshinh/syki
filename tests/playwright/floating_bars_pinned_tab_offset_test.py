@@ -343,6 +343,7 @@ def main():
                 # 7. Verify voice bars (#voice-inline-banner & #voice-recovery-bar) with pinned tabs and top overlays
                 #    across 960x640, 800x500, and 640x480
                 close_all_bars(page)
+                page.mouse.move(400, 300)
                 page.evaluate("() => { if (!document.body.classList.contains('tabs-pinned')) document.getElementById('btn-pin-tabs')?.click(); }")
                 page.wait_for_function("() => document.body.classList.contains('tabs-pinned')", timeout=5000)
 
@@ -472,6 +473,224 @@ def main():
                 print(
                     f"PASS [960x640 voice bars closed]: --ov-top-banner-h={top_banner_h}, "
                     f"find.top={restored_find_top:.1f}, prompt.top={restored_prompt_top:.1f}"
+                )
+
+                # 8. Top tab mode with saved vertical pin preference:
+                #    Pin vertical tabs + save custom width, then enable tabBarTop via Settings.
+                close_all_bars(page)
+                page.mouse.move(400, 300)
+                ensure_tabs_pinned(page, True)
+                page.evaluate(
+                    """() => {
+                        localStorage.setItem('syki-tabs-pinned-w', '240');
+                        document.documentElement.style.setProperty('--tab-pinned-w', '240px');
+                    }"""
+                )
+                assert page.evaluate("() => localStorage.getItem('syki-tabs-pinned')") == "1"
+
+                def set_tab_bar_top_via_settings(enable):
+                    page.evaluate("() => document.getElementById('btn-settings').click()")
+                    page.wait_for_selector("#settings-modal:not(.hidden)", state="visible", timeout=10000)
+                    page.wait_for_selector("#cfg-tab-bar-top", state="attached", timeout=10000)
+                    page.evaluate(
+                        """(want) => {
+                            const cb = document.getElementById('cfg-tab-bar-top');
+                            if (cb) {
+                                cb.checked = !!want;
+                                cb.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                            const saveBtn = document.getElementById('btn-save-settings');
+                            if (saveBtn) saveBtn.click();
+                        }""",
+                        enable,
+                    )
+                    page.wait_for_function(
+                        "(want) => document.body.classList.contains('tabs-top') === want",
+                        arg=enable,
+                        timeout=5000,
+                    )
+
+                def assert_top_tab_no_phantom_offsets(phase):
+                    state = page.evaluate(
+                        """() => {
+                            const body = document.body;
+                            const editorPane = document.getElementById('editor-pane');
+                            const headerTitle = document.getElementById('header-title');
+                            return {
+                                hasTabsTop: body.classList.contains('tabs-top'),
+                                hasTabsPinned: body.classList.contains('tabs-pinned'),
+                                savedPinned: localStorage.getItem('syki-tabs-pinned'),
+                                editorPadLeft: parseFloat(getComputedStyle(editorPane).paddingLeft) || 0,
+                                headerMarginLeft: parseFloat(getComputedStyle(headerTitle).marginLeft) || 0,
+                            };
+                        }"""
+                    )
+                    assert state["hasTabsTop"] is True, f"[{phase}] Expected body.tabs-top to be active"
+                    assert state["hasTabsPinned"] is False, f"[{phase}] Expected body.tabs-pinned to be suppressed in top tab mode"
+                    assert state["savedPinned"] == "1", f"[{phase}] Expected localStorage syki-tabs-pinned to remain '1', got {state['savedPinned']}"
+                    assert state["editorPadLeft"] == 0.0, f"[{phase}] Expected #editor-pane padding-left 0px, got {state['editorPadLeft']}px"
+                    assert state["headerMarginLeft"] < 120.0, (
+                        f"[{phase}] Expected #header-title margin-left without pinned --tab-open-w offset, got {state['headerMarginLeft']}px"
+                    )
+
+                    # Desktop 800x540: floating bars align to full workspace width
+                    page.set_viewport_size({"width": 800, "height": 540})
+                    page.wait_for_timeout(50)
+                    open_bar(page, "inline-prompt-bar")
+                    top_inline = get_rect(page, "#inline-prompt-bar")
+                    inline_center = (top_inline["left"] + top_inline["right"]) / 2.0
+                    assert abs(inline_center - 400.0) <= 2.0, (
+                        f"[{phase}] Expected #inline-prompt-bar centered at ~400px in top tab mode, got {inline_center:.1f}px"
+                    )
+                    if shots_dir and phase == "after-reload":
+                        page.screenshot(path=str(shots_dir / "top_tab_saved_pin_800x540.png"))
+
+                    open_bar(page, "find-replace-bar", with_replace=True)
+                    top_find_desktop = get_rect(page, "#find-replace-bar")
+                    assert top_find_desktop["right"] <= 800.5, (
+                        f"[{phase}] #find-replace-bar overflows 800px viewport: right={top_find_desktop['right']:.1f}"
+                    )
+
+                    # Narrow <= 520px (480x540): find-replace-bar aligns flush to full workspace width (left ~8px, not +200px)
+                    page.set_viewport_size({"width": 480, "height": 540})
+                    page.wait_for_timeout(50)
+                    open_bar(page, "find-replace-bar", with_replace=True)
+                    top_find_narrow = get_rect(page, "#find-replace-bar")
+                    assert top_find_narrow["left"] <= 12.0, (
+                        f"[{phase}] Expected #find-replace-bar left <= 12px at 480px in top tab mode, got {top_find_narrow['left']:.1f}px"
+                    )
+                    assert top_find_narrow["width"] >= 450.0, (
+                        f"[{phase}] Expected #find-replace-bar full width >= 450px at 480px in top tab mode, got {top_find_narrow['width']:.1f}px"
+                    )
+                    if shots_dir and phase == "after-reload":
+                        page.screenshot(path=str(shots_dir / "top_tab_find_replace_480x540.png"))
+
+                    # Split-view (data-view="pair") .pane-header has no pinned right-rail offset
+                    page.set_viewport_size({"width": 800, "height": 540})
+                    close_all_bars(page)
+                    pair_right = page.evaluate(
+                        """() => {
+                            const prev = document.body.getAttribute('data-view');
+                            document.body.setAttribute('data-view', 'pair');
+                            const ph = document.querySelector('.pane-header');
+                            const r = ph ? (parseFloat(getComputedStyle(ph).right) || 0) : 0;
+                            if (prev === null) document.body.removeAttribute('data-view');
+                            else document.body.setAttribute('data-view', prev);
+                            return r;
+                        }"""
+                    )
+                    assert pair_right < 120.0, (
+                        f"[{phase}] Expected split-view .pane-header right < 120px without pinned offset, got {pair_right:.1f}px"
+                    )
+
+                    # Agent view (data-view="agent") renders #tab-index-right unpinned with no 200px padding
+                    agent_metrics = page.evaluate(
+                        """() => {
+                            const prev = document.body.getAttribute('data-view');
+                            document.body.setAttribute('data-view', 'agent');
+                            const rightStrip = document.getElementById('tab-index-right');
+                            const stripW = rightStrip ? rightStrip.getBoundingClientRect().width : 0;
+                            const probePane = document.createElement('div');
+                            probePane.className = 'secondary-agent-pane';
+                            const probeBar = document.createElement('div');
+                            probeBar.className = 'agent-mermaid-bar';
+                            probePane.appendChild(probeBar);
+                            document.body.appendChild(probePane);
+                            const panePadRight = parseFloat(getComputedStyle(probePane).paddingRight) || 0;
+                            const barPadRight = parseFloat(getComputedStyle(probeBar).paddingRight) || 0;
+                            probePane.remove();
+                            if (prev === null) document.body.removeAttribute('data-view');
+                            else document.body.setAttribute('data-view', prev);
+                            return { stripW, panePadRight, barPadRight };
+                        }"""
+                    )
+                    assert agent_metrics["stripW"] < 100.0, (
+                        f"[{phase}] Expected unpinned #tab-index-right width < 100px in agent view, got {agent_metrics['stripW']:.1f}px"
+                    )
+                    assert agent_metrics["panePadRight"] < 100.0, (
+                        f"[{phase}] Expected .secondary-agent-pane padding-right < 100px, got {agent_metrics['panePadRight']:.1f}px"
+                    )
+                    assert agent_metrics["barPadRight"] < 100.0, (
+                        f"[{phase}] Expected .agent-mermaid-bar padding-right < 100px, got {agent_metrics['barPadRight']:.1f}px"
+                    )
+                    print(
+                        f"PASS [{phase} top-tab + saved-pin]: tabs-pinned=False, "
+                        f"editorPadLeft=0px, headerMarginLeft={state['headerMarginLeft']:.1f}px, "
+                        f"inlineCenter={inline_center:.1f}px, narrowFindLeft={top_find_narrow['left']:.1f}px, "
+                        f"pairRight={pair_right:.1f}px, agentStripW={agent_metrics['stripW']:.1f}px"
+                    )
+
+                set_tab_bar_top_via_settings(True)
+                assert_top_tab_no_phantom_offsets("after-settings-save")
+
+                # 9. Full page reload with both syki-tabs-pinned='1' and tabBarTop=true.
+                #    Verify Settings persisted tabBarTop into localStorage, then preserve that
+                #    storage across eval_server's mock_backend.js reset so initApp() boots with both.
+                persisted = page.evaluate(
+                    """() => ({
+                        cfg: JSON.parse(localStorage.getItem('md_notepad_config_v3') || '{}'),
+                        pinned: localStorage.getItem('syki-tabs-pinned'),
+                        pinnedW: localStorage.getItem('syki-tabs-pinned-w'),
+                    })"""
+                )
+                assert persisted["cfg"].get("general", {}).get("tabBarTop") is True, (
+                    f"Expected Settings save to persist tabBarTop=true in localStorage, got {persisted['cfg'].get('general')}"
+                )
+                assert persisted["pinned"] == "1"
+                assert persisted["pinnedW"] == "240"
+
+                def inject_saved_boot_state(route):
+                    resp = route.fetch()
+                    html = resp.text()
+                    seed_script = (
+                        "<script>"
+                        "if (window.__DOCSHOT_BOOT && window.__DOCSHOT_BOOT.config && window.__DOCSHOT_BOOT.config.general) {"
+                        "  window.__DOCSHOT_BOOT.config.general.tabBarTop = true;"
+                        "  localStorage.setItem('md_notepad_config_v3', JSON.stringify(window.__DOCSHOT_BOOT.config));"
+                        "}"
+                        "localStorage.setItem('syki-tabs-pinned', '1');"
+                        "localStorage.setItem('syki-tabs-pinned-w', '240');"
+                        "</script>"
+                    )
+                    html = html.replace("</head>", seed_script + "</head>", 1)
+                    route.fulfill(response=resp, body=html)
+
+                page.route(f"{base_url}/", inject_saved_boot_state)
+                try:
+                    page.reload(wait_until="domcontentloaded")
+                    page.wait_for_selector("#editor", state="visible", timeout=15000)
+                finally:
+                    page.unroute(f"{base_url}/", inject_saved_boot_state)
+                assert_top_tab_no_phantom_offsets("after-reload")
+
+                # 10. Toggle tabBarTop off in Settings: restores body.tabs-pinned and saved --tab-pinned-w (240px)
+                set_tab_bar_top_via_settings(False)
+                page.set_viewport_size({"width": 800, "height": 540})
+                page.wait_for_timeout(50)
+                restored = page.evaluate(
+                    """() => {
+                        const editorPane = document.getElementById('editor-pane');
+                        return {
+                            hasTabsTop: document.body.classList.contains('tabs-top'),
+                            hasTabsPinned: document.body.classList.contains('tabs-pinned'),
+                            editorPadLeft: parseFloat(getComputedStyle(editorPane).paddingLeft) || 0,
+                        };
+                    }"""
+                )
+                assert restored["hasTabsTop"] is False, "Expected body.tabs-top to be removed"
+                assert restored["hasTabsPinned"] is True, "Expected body.tabs-pinned to be automatically restored"
+                assert restored["editorPadLeft"] >= 239.0, (
+                    f"Expected restored #editor-pane padding-left >= 240px, got {restored['editorPadLeft']:.1f}px"
+                )
+                open_bar(page, "inline-prompt-bar")
+                tab_r, bar_r = assert_no_left_overlap(page, "inline-prompt-bar", 800, "restored-vertical-pinned")
+                assert tab_r["right"] >= 239.0, f"Expected restored pinned rail width >= 240px, got {tab_r['right']:.1f}px"
+                if shots_dir:
+                    page.screenshot(path=str(shots_dir / "restored_vertical_pinned_800x540.png"))
+                print(
+                    f"PASS [restored vertical pinned]: tabs-pinned=True, "
+                    f"tab.right={tab_r['right']:.1f}px, editorPadLeft={restored['editorPadLeft']:.1f}px, "
+                    f"bar.left={bar_r['left']:.1f}px"
                 )
 
                 context.close()

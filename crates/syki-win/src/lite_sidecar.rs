@@ -756,7 +756,7 @@ mod tests {
         std::fs::write(&trusted_bin, b"stub-runtime").unwrap();
         assert_eq!(
             resolve_lite_runtime_path(Some(&data_dir)),
-            Some(trusted_bin)
+            Some(std::fs::canonicalize(&trusted_bin).unwrap())
         );
 
         let _ = std::fs::remove_dir_all(&root);
@@ -1294,6 +1294,7 @@ mod tests {
         };
         let rt_bin = rt_dir.join(bin_name);
         std::fs::write(&rt_bin, b"shared-runtime").unwrap();
+        let canonical_rt_bin = std::fs::canonicalize(&rt_bin).unwrap();
         std::fs::write(rt_dir.join("ggml.dll"), b"shared-dll").unwrap();
         std::fs::write(
             decision_dir.join(crate::decision::DECISION_MODEL_FILE),
@@ -1313,7 +1314,7 @@ mod tests {
         assert!(!decision_dir.exists());
         assert_eq!(
             resolve_lite_runtime_path(Some(&data_dir)),
-            Some(rt_bin.clone())
+            Some(canonical_rt_bin.clone())
         );
         assert!(crate::ghost::resolve_ghost_runtime_path(Some(&data_dir)).is_some());
 
@@ -1322,12 +1323,15 @@ mod tests {
         assert!(!ghost_dir.exists());
         assert_eq!(
             resolve_lite_runtime_path(Some(&data_dir)),
-            Some(rt_bin.clone())
+            Some(canonical_rt_bin.clone())
         );
 
         // Removing lite leaves runtime intact because diagram is still installed.
         remove_lite(&data_dir).expect("remove_lite should succeed");
-        assert_eq!(resolve_lite_runtime_path(Some(&data_dir)), Some(rt_bin));
+        assert_eq!(
+            resolve_lite_runtime_path(Some(&data_dir)),
+            Some(canonical_rt_bin)
+        );
 
         // Removing the last remaining model removes <data_dir>/runtime cleanly.
         remove_diagram(&data_dir).expect("remove_diagram should succeed");

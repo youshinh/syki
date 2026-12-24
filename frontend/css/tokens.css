@@ -17,6 +17,7 @@
 :root {
   --canvas-bg: #1e1e1e;
   --canvas-fg: #dcdde3;
+  color-scheme: dark;
   /* Shared 6-tier z-index scale for global chrome, floating panels, popovers, modals, toasts, and critical overlays */
   --z-chrome: 100;
   --z-floating: 250;
@@ -46,6 +47,7 @@
 }
 
 body.dark-theme {
+  color-scheme: dark;
   --panel-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   --panel-line: rgba(255, 255, 255, 0.08);
   --bg-main: #1e1e1e;
@@ -86,7 +88,6 @@ body.dark-theme {
   --text-soft: #c0c2cd;
   --text-editor: #e2e3e8;
   --text-placeholder: #b0b0b0;
-  --text-badge: #ffffff;
   --text-key: #aeb0bd;
   --text-key-empty: #8e909e;
   --text-dim: #7d7f8d;
@@ -126,8 +127,6 @@ body.dark-theme {
   --bg-hover-subtle: #232637;
   --bg-field: #1e1e1e;
   --bg-table: #1e1e1e;
-  --bg-table-head: #252526;
-  --bg-key: #2a2a2a;
   --bg-btn-action: #3a3d41;
   --bg-btn-action-hover: #4a4d51;
   --bg-print-stage: #1b1d29;
@@ -209,9 +208,6 @@ body.dark-theme {
   --cloud-mark: #e8b04a;
   --dirty-dot: #e2c08d;
   --salmon: #f28b82;
-  --key-rec-border: #e51400;
-  --key-rec-bg: rgba(229, 20, 0, 0.15);
-  --key-rec-text: #ff8888;
   --jump-link: #4ec9b0;
   --jump-link-hover: #9cdcfe;
   --jump-link-bg: rgba(78, 201, 176, 0.15);
@@ -280,6 +276,10 @@ body.dark-theme {
   --gutter-shade: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.45) 35%, rgba(0, 0, 0, 0.65) 50%, rgba(0, 0, 0, 0.45) 65%, transparent 100%);
   --gutter-dot: rgb(var(--ink-rgb) / 0.28);
   --pane-focus: var(--focus-ring);
+
+  /* Quiet standard scrollbars (style.css :where(*)): 50% ink keeps thumb >= 3:1 against both Ink and Paper surfaces */
+  --scrollbar-thumb: rgb(var(--ink-rgb) / 0.5);
+  --scrollbar-track: transparent;
 
   /* The sticky notes (P5): a tint of the accent over --sheet, a tape on top, a folded corner, a lifted shadow */
   --note-tint-a: 0.12;
@@ -492,7 +492,6 @@ body.look-paper {
   --text-soft: #44454c;
   --text-editor: #16171b;
   --text-placeholder: #62636b;
-  --text-badge: #ffffff;
   --text-key: #55565e;
   --text-key-empty: #6b6c75;
   --text-dim: #7a7b84;
@@ -522,8 +521,6 @@ body.look-paper {
   --bg-hover-subtle: #ebebe6;
   --bg-field: #f3f3ef;
   --bg-table: #fafaf8;
-  --bg-table-head: #f1f1ed;
-  --bg-key: #f1f1ed;
   --bg-btn-action: #ecece7;
   --bg-btn-action-hover: #e1e1db;
   --bg-print-stage: #d4d4ce;
@@ -603,9 +600,6 @@ body.look-paper {
   --cloud-mark: #985a00;
   --dirty-dot: #a8650a;
   --salmon: #b3261e;
-  --key-rec-border: #d12a1a;
-  --key-rec-bg: rgba(209, 42, 26, 0.1);
-  --key-rec-text: #b3261e;
   --jump-link: #0b7a68;
   --jump-link-hover: #1f5f8b;
   --jump-link-bg: rgba(11, 122, 104, 0.12);

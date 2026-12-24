@@ -181,7 +181,7 @@
             </div>
             <div class="form-group inline-group">
               <label>
-                <input type="checkbox" id="cfg-tray-resident" checked> <span id="tray-resident-label-text" data-i18n="trayResidentLabel">Keep resident in background/tray on close</span>
+                <input type="checkbox" id="cfg-tray-resident" checked> <span data-i18n="trayResidentLabel">Keep resident in background/tray on close</span>
               </label>
               <small id="tray-resident-os-hint" class="hidden" data-i18n="trayResidentUnsupportedHint">Not available on this platform yet; this setting currently has no effect.</small>
             </div>
@@ -312,6 +312,7 @@
               </div>
               <div id="syki-lite-local-box" class="form-group hidden" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
                 <div id="lite-local-status" role="status" aria-live="polite" style="font-size: 12px; margin-bottom: 6px;" data-i18n="liteStatusChecking">syki-lite 状態を確認中...</div>
+                <progress id="lite-local-progress" class="hidden" max="100" value="0" aria-label="syki-lite download progress" data-i18n-aria-label="aiChoiceLiteProgressLabel" aria-describedby="lite-local-status" style="width:100%; height:6px; margin-bottom:6px;"></progress>
                 <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                   <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="liteInstallBtn">モデルをダウンロード (約2.5 GB)</button>
                   <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">キャンセル</button>
@@ -541,7 +542,7 @@
                 <div class="pii-dict-header">
                   <div class="pii-dict-title-row">
                     <strong class="pii-dict-title" data-i18n="piiDictTitle">カスタム辞書</strong>
-                    <span id="cfg-pii-dict-save-note" class="pii-dict-save-note" data-i18n="piiDictSaveNote">「保存」をクリックすると反映されます</span>
+                    <span class="pii-dict-save-note" data-i18n="piiDictSaveNote">「保存」をクリックすると反映されます</span>
                   </div>
                   <small class="pii-dict-hint" data-i18n="piiDictHint">登録した語句はプリセットに関係なくクラウド送信前にマスクされます。</small>
                 </div>
@@ -576,6 +577,7 @@
                     <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                   </div>
                 </div>
+                <progress id="pii-filter-progress" class="hidden" max="100" value="0" aria-label="On-device privacy detector download progress" data-i18n-aria-label="piiFilterProgressLabel" aria-describedby="pii-filter-status" style="width:100%; height:6px; margin-top:6px;"></progress>
                 <div id="pii-filter-feedback" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
               </div>
               </div>
@@ -894,7 +896,7 @@
               <label>
                 <input type="checkbox" id="cfg-voice-system-audio"> <span data-i18n="voiceSystemAudioLabel">Also record the sound this PC plays (Zoom, video)</span>
               </label>
-              <small id="voice-meeting-consent" data-i18n="voiceSystemAudioConsent" style="color: var(--text-muted);">Other participants' voices are recorded and sent to the transcription service. Tell them first.</small>
+              <small data-i18n="voiceSystemAudioConsent" style="color: var(--text-muted);">Other participants' voices are recorded and sent to the transcription service. Tell them first.</small>
               <small data-i18n="voiceSystemAudioHint">Records the microphone and the sound coming out of this PC (Zoom's other participants, a video) as one recording, then transcribes it piece by piece. Nothing changes for the call: the other side hears you as before, and you keep hearing them. The other participants' voices are sent to the transcription service too (Gemini, unless the on-device engine is used), so tell everyone in the meeting first. Zoom's speaker must be the PC's default output (or "Same as System"). A long meeting can take a few minutes to transcribe after you stop.</small>
               <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
                 <button type="button" id="btn-check-meeting-audio" class="btn-secondary" data-i18n="voiceMeetingCheck">Check audio devices</button>
@@ -1048,6 +1050,7 @@
                 <span data-i18n="sykiDiagramCardTitle">Local diagram model (~510 MB)</span>
                 <span id="diagram-local-status" class="diagram-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="sykiDiagramStatusChecking">Checking local diagram model...</span>
               </div>
+              <progress id="diagram-local-progress" class="hidden" max="100" value="0" aria-label="Diagram model download progress" data-i18n-aria-label="sykiDiagramInstallProgressLabel" aria-describedby="diagram-local-status" style="width:100%; height:6px; margin-bottom:8px;"></progress>
               <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px;">
                 <button type="button" id="btn-diagram-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="sykiDiagramInstallBtn">Download diagram model (~510 MB)</button>
                 <button type="button" id="btn-diagram-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">Cancel</button>
