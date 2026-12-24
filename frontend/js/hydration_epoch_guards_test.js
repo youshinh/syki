@@ -60,6 +60,7 @@ function makeElement(id, initialClasses = []) {
 
 const PANE_FN_SOURCES = extractFunctionSources(APP_SRC, [
   'function updatePaneFocusClasses(',
+  'function activateSecondarySplitPane(',
   'async function openSplitEditor(',
   'async function prepareSecondaryPane(',
   'async function openPreviewToSide(',
