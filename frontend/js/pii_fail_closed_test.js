@@ -1442,6 +1442,16 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(directRes.alreadyNotified, true, `${confirmMode}: hash mismatch sets alreadyNotified=true`);
       assert.strictEqual(shownMessages.length, 1);
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, `${confirmMode}: piiHashMismatch must pass { important: true }`);
+
+      if (confirmMode === 'auto') {
+        shownMessages.length = 0;
+        hashCallCount = 0;
+        const quietRes = await sandbox.preparePromptWithPiiMaskAsync('Email alice@example.com', cloudCfg, { nonInteractive: true });
+        assert.strictEqual(quietRes.cancelled, true, 'auto nonInteractive: hash mismatch still cancels');
+        assert.strictEqual(quietRes.alreadyNotified, false, 'auto nonInteractive: hash mismatch returns alreadyNotified=false');
+        assert.strictEqual(shownMessages.length, 0, 'auto nonInteractive: hash mismatch suppresses toast');
+      }
 
       // Now test through dispatchProtectedQueryLLM
       shownMessages.length = 0;
@@ -1453,6 +1463,7 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(llmResults[0].meta && llmResults[0].meta.suppressToast, true, `${confirmMode}: dispatchProtectedQueryLLM passes suppressToast=true on hash mismatch`);
       assert.strictEqual(shownMessages.length, 1, `${confirmMode}: only piiHashMismatch toast is emitted`);
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, `${confirmMode}: dispatchProtectedQueryLLM piiHashMismatch toast must be important`);
     }
 
     // 14b. generateImageFromMermaid passes suppressToast=true on piiHashMismatch and never emits piiSendCancelled
@@ -1509,6 +1520,7 @@ async function runRoutedScenario(opts) {
       assert.strictEqual(llmResults[0].meta && llmResults[0].meta.suppressToast, true, 'generateImageFromMermaid passes suppressToast=true on hash mismatch');
       assert.strictEqual(shownMessages.length, 1, 'generateImageFromMermaid emits only piiHashMismatch toast');
       assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(shownMessages[0].opts && shownMessages[0].opts.important), true, 'generateImageFromMermaid piiHashMismatch toast must be important');
     }
 
     // 14c. generateAiCliCommand preserves showPiiFailClosedNotice (with AI Models button) and piiHashMismatch without clobbering with cliError
@@ -1593,6 +1605,7 @@ async function runRoutedScenario(opts) {
       const nonGeneratingHash = hashMismatchRes.shownMessages.filter((m) => m.msg !== I18N.en.aiCliGenerating);
       assert.strictEqual(nonGeneratingHash.length, 1, 'AI CLI hash mismatch emits only piiHashMismatch (no cliError)');
       assert.strictEqual(nonGeneratingHash[0].msg, I18N.en.piiHashMismatch);
+      assert.strictEqual(Boolean(nonGeneratingHash[0].opts && nonGeneratingHash[0].opts.important), true, 'AI CLI piiHashMismatch toast must be important');
 
       const userCancelRes = await runAiCliCase({ mode: 'userCancel' });
       assert.strictEqual(userCancelRes.resetCalls, 1, 'AI CLI user cancel resets CLI UI');
