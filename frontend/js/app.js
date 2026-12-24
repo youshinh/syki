@@ -6773,7 +6773,7 @@
               ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
               : Promise.resolve(false),
             copyCanvasToClipboard: writeCanvasPngToClipboard,
-            showToast: (msg) => showMessage(msg, 2500)
+            showToast: (msg, ms, opts) => showMessage(msg, ms || 2500, opts)
           };
           for (let i = 0; i < imageDrawRoots.length; i++) {
             if (imageDrawRoots[i].isConnected) {
