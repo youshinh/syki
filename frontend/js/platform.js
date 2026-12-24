@@ -233,6 +233,35 @@
 
   var featureRegistry = global.SykiFeatureRegistry || createFeatureRegistry();
 
+  // Fallback translator that substitutes `{key}` placeholders when no i18n function is supplied.
+  function defaultTranslate(key, params) {
+    var s = String(key || '');
+    if (params && typeof params === 'object') {
+      Object.keys(params).forEach(function (k) {
+        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
+      });
+    }
+    return s;
+  }
+
+  // 1024-based byte-size formatter shared across model lifecycle and settings views.
+  // Options: { includeGb?: boolean (default false), mbDecimals?: number (default 1) }.
+  function formatBytes(bytes, opts) {
+    var n = Number(bytes) || 0;
+    var o = opts && typeof opts === 'object' ? opts : {};
+    var includeGb = !!o.includeGb;
+    var mbDecimals = typeof o.mbDecimals === 'number' && o.mbDecimals >= 0 ? o.mbDecimals : 1;
+    var kb = 1024;
+    var mb = kb * 1024;
+    var gb = mb * 1024;
+    if (includeGb && n >= gb) return (n / gb).toFixed(1) + ' GB';
+    if (n >= mb) {
+      return (mbDecimals === 0 ? Math.round(n / mb) : (n / mb).toFixed(mbDecimals)) + ' MB';
+    }
+    if (n >= kb) return Math.round(n / kb) + ' KB';
+    return n + ' B';
+  }
+
   var api = {
     isMac: isMac,
     isWindows: isWindows,
@@ -251,6 +280,8 @@
     getBottomLayout: getBottomLayout,
     resolvePreflightReasonCodeKeys: resolvePreflightReasonCodeKeys,
     getMeasureCanvasCtx: getMeasureCanvasCtx,
+    defaultTranslate: defaultTranslate,
+    formatBytes: formatBytes,
     FeatureRegistry: featureRegistry
   };
 
