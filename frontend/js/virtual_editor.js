@@ -362,6 +362,8 @@
       this._mirrorDirty = false;
 
       this._metricsValid = false;
+      this._metricsRevision = 0;
+      this._rowsRevision = 0;
       this._lineHeight = DEFAULT_LINE_HEIGHT;
       this._fontSize = DEFAULT_FONT_SIZE;
       this._fontSpec = '400 14px monospace';
@@ -669,6 +671,7 @@
 
     invalidateMetrics() {
       this._metricsValid = false;
+      this._metricsRevision = (this._metricsRevision || 0) + 1;
       this._dirtyRows = true;
       this._lastSpacerHeight = -1;
       this._estDirtyLine = -2;
@@ -1024,6 +1027,7 @@
             lg.onReconcile(this.host, () => {
               if (this._destroyed) return;
               this._dirtyRows = true;
+              this._rowsRevision = (this._rowsRevision || 0) + 1;
               this._gPatch = null;
               this._roDirty = 0;
               this._wrapSliceCache.clear();
@@ -1096,6 +1100,23 @@
       const l = clamp(lineIndex, 0, this.buffer.getLineCount() - 1);
       const row = this._rowOffsets ? this._rowOffsets[l] : l;
       return row * this._lineHeight;
+    }
+
+    getLineTopPx(lineIndex) {
+      if (this._metricsValid && this.host) {
+        const curWidth = this.host.clientWidth || 0;
+        if (curWidth !== this._clientWidth) {
+          this._clientWidth = curWidth;
+          this._dirtyRows = true;
+        }
+      }
+      this._readMetrics();
+      this._syncRowLayout();
+      return this._lineTopPx(lineIndex);
+    }
+
+    getLayoutRevision() {
+      return (this._metricsRevision || 0) + ':' + (this._rowsRevision || 0) + ':' + this.buffer.version + ':' + this._lineHeight + ':' + this._rowsWidth;
     }
 
     _lineRowCount(lineIndex) {
@@ -3277,6 +3298,16 @@
     return { line, col: pos - lastNl - 1 };
   }
 
+  function getLineTopPx(el, lineIndex) {
+    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLineTopPx(lineIndex);
+    return NaN;
+  }
+
+  function getLayoutRevision(el) {
+    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLayoutRevision();
+    return null;
+  }
+
   const api = {
     OVERSCAN_LINES: OVERSCAN_LINES,
     MIRROR_FULL_MAX_CHARS: MIRROR_FULL_MAX_CHARS,
@@ -3298,7 +3329,9 @@
     getLineCount: getLineCount,
     getLength: getLength,
     getCharCount: getCharCount,
-    offsetToLineCol: offsetToLineCol
+    offsetToLineCol: offsetToLineCol,
+    getLineTopPx: getLineTopPx,
+    getLayoutRevision: getLayoutRevision
   };
 
   global.VirtualEditor = api;

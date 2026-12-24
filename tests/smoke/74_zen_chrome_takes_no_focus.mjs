@@ -102,10 +102,29 @@ export default {
     assert.equal(hit50, true, 'clicks at y=50 pass through hidden top tabs in tabs-top Zen mode');
     await s.ev(`(function () { var btn = document.querySelector('#tab-index-left .tab-select, #tab-index-left button'); if (btn) btn.focus(); return !!btn; })()`);
     await s.waitFor(`${opacity('tab-index-left')} > 0.95`);
+    await s.waitFor(`getComputedStyle(document.documentElement).getPropertyValue('--ov-live-top').trim() === '72px'`);
     await s.key('Escape');
     await s.waitFor(`(function () { var a = document.activeElement; var r = window.VirtualEditor && window.VirtualEditor.resolveEditorElement ? window.VirtualEditor.resolveEditorElement(a) : null; return ((r && r.id) || (a && a.id)) === 'editor'; })()`);
     await s.waitFor(`${opacity('tab-index-left')} < 0.05`);
+    await s.waitFor(`getComputedStyle(document.documentElement).getPropertyValue('--ov-live-top').trim() === '0px'`);
     assert.equal(await s.ev(`document.body.classList.contains('zen-mode')`), true, 'Esc from top tabs returns focus to editor without leaving Zen mode');
+
+    t.step('tabs-top + Zen mode: open Find bar shifts below y=72 when top chrome reveals and editor does not reflow');
+    const editorBefore = await s.ev(`(function () { var ed = document.getElementById('editor'); var r = ed.getBoundingClientRect(); return { top: Math.round(r.top), scrollTop: ed.scrollTop }; })()`);
+    await s.key('f', { ctrl: true });
+    await s.waitFor(`!document.getElementById('find-replace-bar').classList.contains('hidden')`);
+    await s.ev(`document.getElementById('btn-find').focus()`);
+    await s.waitFor(`getComputedStyle(document.documentElement).getPropertyValue('--ov-live-top').trim() === '72px'`);
+    await s.waitFor(`document.getElementById('find-replace-bar').getBoundingClientRect().top >= 72`);
+    const findTopRevealed = await s.ev(`Math.round(document.getElementById('find-replace-bar').getBoundingClientRect().top)`);
+    assert.ok(findTopRevealed >= 72, `Find bar should sit below y=72 when top chrome reveals in tabs-top Zen mode (got ${findTopRevealed})`);
+    const editorDuring = await s.ev(`(function () { var ed = document.getElementById('editor'); var r = ed.getBoundingClientRect(); return { top: Math.round(r.top), scrollTop: ed.scrollTop }; })()`);
+    assert.equal(editorDuring.top, editorBefore.top, 'editor top rect does not shift when top chrome reveals');
+    assert.equal(editorDuring.scrollTop, editorBefore.scrollTop, 'editor scrollTop does not jump when top chrome reveals');
+    await s.key('Escape');
+    await s.waitFor(`getComputedStyle(document.documentElement).getPropertyValue('--ov-live-top').trim() === '0px'`);
+    await s.ev(`document.getElementById('find-replace-bar').classList.add('hidden')`);
+
     await s.key('F11', { shift: true });
     await s.waitFor(`!document.body.classList.contains('zen-mode')`);
     await s.ev(`document.body.classList.remove('tabs-top')`);
