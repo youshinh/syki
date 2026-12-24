@@ -994,6 +994,9 @@
       const curTabForAsk = typeof getActiveTab === 'function' ? getActiveTab() : null;
       refreshInlinePromptSuggestions(curTabForAsk ? curTabForAsk.path : '');
     }
+    if (!bootInitializing && typeof refreshCliSnippetsDatalist === 'function') {
+      refreshCliSnippetsDatalist();
+    }
     if (!bootInitializing && typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
     if (!deferHiddenModals) {
       renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
@@ -2189,7 +2192,7 @@
         console.warn('Clipboard write failed:', clipErr);
       }
       downloadCanvasAsPng(canvas, 'diagram.png');
-      showMessage('Clipboard access restricted. Downloaded as PNG file instead.', 3000);
+      showMessage(t('mermaidClipboardFallbackDownload'), 3000);
     } catch (err) {
       console.warn('Copy diagram error:', err);
       showMessage(t('mermaidExportError', { err: err.message || String(err) }), 4000, { important: true });
@@ -8511,6 +8514,7 @@
   function setInlineLiteInstallUi(o) { const m = _llmMod(); if (m) m.setInlineLiteInstallUi(o); }
   function commitSykiLiteConfig() { const m = _llmMod(); if (m) m.commitSykiLiteConfig(); }
   function updateCliFilterBarModeUI() { const m = _llmMod(); if (m) m.updateCliFilterBarModeUI(); }
+  function refreshCliSnippetsDatalist() { const m = _llmMod(); if (m) m.refreshCliSnippetsDatalist(); }
   function makeCliBarFade() { const m = _llmMod(); if (m) m.makeCliBarFade(); }
   function positionCliBar(ed) { const m = _llmMod(); if (m) m.positionCliBar(ed); }
   function openCommandBar(mode) { const m = _llmMod(); return m ? m.openCommandBar(mode) : _callLlmAsync('openCommandBar', [mode]); }
@@ -12046,10 +12050,10 @@ OUTPUT FORMAT:
       } else if (copiedToClipboard) {
         showMessage(t("mermaidCopiedImage") || "Diagram copied to clipboard as image!", 3500);
       } else if (insertedInNote) {
-        showMessage("Diagram saved to assets and inserted in note.", 3500);
+        showMessage(t('mermaidImageSavedInNote'), 3500);
       } else {
         downloadCanvasAsPng(canvas, `diagram_${Date.now()}.png`);
-        showMessage("Downloaded diagram as PNG file.", 3500);
+        showMessage(t('mermaidImageDownloaded'), 3500);
       }
     } catch (err) {
       removeMermaidLeftovers(renderId);
