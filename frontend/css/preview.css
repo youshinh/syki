@@ -41,23 +41,6 @@ body[data-view="preview"] #preview-pane.html-mode {
   box-shadow: none;
 }
 
-/* The scrollbar of a sheet is the sheet's, at its right edge, and it should be quiet there: a thin one (scrollbar-width: Chrome 121, Safari 18.2;
-   an engine that does not know it keeps its scrollbar, which on a Mac is the system's overlay one, as it should) with a thumb of the text colour
-   at 50% (3:1 or more against the sheet on both looks) on no track. These are the standard properties, so the scrolling stays the browser's own
-   (the thumb moves on the compositor); the ::-webkit-scrollbar pseudo-elements would paint it by hand and turn a Mac's overlay scrollbar into a
-   permanent bar. */
-#preview-pane,
-.secondary-preview-pane {
-  scrollbar-width: thin;
-  scrollbar-color: rgb(var(--ink-rgb) / 0.5) transparent;
-}
-
-.agent-term-instance .xterm-viewport,
-.agent-mermaid-body {
-  scrollbar-width: thin;
-  scrollbar-color: rgb(var(--ink-rgb) / 0.5) transparent;
-}
-
 body:not([data-view="side"]) #btn-secondary-sync {
   display: none !important;
 }
@@ -116,7 +99,8 @@ body:not([data-view="side"]) #btn-secondary-sync {
   background: var(--bg-html-page);
 }
 
-#preview-pane.html-mode iframe {
+#preview-pane.html-mode iframe,
+.secondary-preview-pane.html-mode iframe {
   width: 100%;
   height: 100%;
   border: none;
@@ -256,7 +240,6 @@ body:not([data-view="side"]) #btn-secondary-sync {
   outline-offset: -2px;
 }
 .markdown-body pre.mermaid-card.tone-light,
-.markdown-body pre.mermaid-card.tone-neutral,
 .markdown-body pre.mermaid-card.tone-forest {
   background: var(--bg-mermaid-light);
   border-color: var(--border-mermaid-light);
@@ -629,8 +612,6 @@ span.katex-error {
   border-top: 1px solid var(--border-color);
   border-bottom: 1px solid var(--border-color);
   background: var(--sheet);
-  scrollbar-width: thin;
-  scrollbar-color: rgb(var(--ink-rgb) / 0.45) transparent;
 }
 
 .markdown-body .tp-table {

@@ -18,7 +18,7 @@ const makeT = (lang) => createTranslator(I18N, lang);
 
 const GHOST_AND_DECISION_SRC = extractSlice(
   APP_SRC,
-  '  function formatGhostBytes(bytes) {',
+  '  function localModelDeps() {',
   '  async function checkDiagramModelInstalled() {'
 );
 
