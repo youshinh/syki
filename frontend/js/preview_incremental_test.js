@@ -877,4 +877,67 @@ class MockDocument {
   assert.strictEqual(PI.buildScrollAnchors([], 20, 900, 1200), null);
 })();
 
+(function testBuildScrollAnchorsWrappedAndTailViewport() {
+  // Precomputed wrapped editorY overrides uniform startLine * editorLineHeight
+  const wrappedOffsets = [
+    { startLine: 0, editorY: 0, previewY: 0 },
+    { startLine: 1, editorY: 20, previewY: 40 },
+    { startLine: 2, editorY: 260, previewY: 220 },  // line 1 wrapped across 12 visual rows
+    { startLine: 5, editorY: 700, previewY: 1260 }, // preview past maxPreviewScroll (1200) while editor < maxEditorScroll (900)
+    { startLine: 8, editorY: 820, previewY: 1380 }, // redundant after clamping p to 1200
+  ];
+  const anchors = PI.buildScrollAnchors(wrappedOffsets, 0, 900, 1200);
+  assert.deepStrictEqual(anchors, [
+    { editorY: 0, previewY: 0 },
+    { editorY: 20, previewY: 40 },
+    { editorY: 260, previewY: 220 },
+    { editorY: 700, previewY: 1200 },
+    { editorY: 900, previewY: 1200 },
+  ]);
+
+  // Exact wrapped anchor hits and tail-viewport clamping in both directions
+  assert.strictEqual(PI.interpolateScroll(anchors, 260, 'editorY', 'previewY'), 220);
+  assert.strictEqual(PI.interpolateScroll(anchors, 220, 'previewY', 'editorY'), 260);
+  assert.strictEqual(PI.interpolateScroll(anchors, 700, 'editorY', 'previewY'), 1200);
+  assert.strictEqual(PI.interpolateScroll(anchors, 800, 'editorY', 'previewY'), 1200);
+  assert.strictEqual(PI.interpolateScroll(anchors, 710, 'previewY', 'editorY'), 480);
+
+  // Tail-viewport case where editor reaches maxEditorScroll before preview reaches maxPreviewScroll
+  const editorTailOffsets = [
+    { startLine: 0, editorY: 0, previewY: 0 },
+    { startLine: 3, editorY: 400, previewY: 600 },
+    { startLine: 6, editorY: 980, previewY: 1000 }, // editor clamped to 900 while preview is 1000 < 1200
+    { startLine: 9, editorY: 1120, previewY: 1150 }, // redundant after clamping e to 900
+  ];
+  const tailAnchors = PI.buildScrollAnchors(editorTailOffsets, 0, 900, 1200);
+  assert.deepStrictEqual(tailAnchors, [
+    { editorY: 0, previewY: 0 },
+    { editorY: 400, previewY: 600 },
+    { editorY: 900, previewY: 1000 },
+    { editorY: 900, previewY: 1200 },
+  ]);
+  assert.strictEqual(PI.interpolateScroll(tailAnchors, 1000, 'previewY', 'editorY'), 900);
+  assert.strictEqual(PI.interpolateScroll(tailAnchors, 1100, 'previewY', 'editorY'), 900);
+  assert.strictEqual(PI.interpolateScroll(tailAnchors, 650, 'editorY', 'previewY'), 800);
+
+  // Strict monotonicity skips non-increasing interior previewY or editorY entries
+  const noisyOffsets = [
+    { startLine: 0, editorY: 0, previewY: 0 },
+    { startLine: 2, editorY: 100, previewY: 200 },
+    { startLine: 3, editorY: 150, previewY: 200 }, // flat previewY -> skipped
+    { startLine: 4, editorY: 100, previewY: 300 }, // flat editorY (matches last accepted 100) -> skipped
+    { startLine: 5, editorY: 300, previewY: 450 },
+  ];
+  const cleanAnchors = PI.buildScrollAnchors(noisyOffsets, 0, 900, 1200);
+  assert.deepStrictEqual(cleanAnchors, [
+    { editorY: 0, previewY: 0 },
+    { editorY: 100, previewY: 200 },
+    { editorY: 300, previewY: 450 },
+    { editorY: 900, previewY: 1200 },
+  ]);
+
+  // Invalid editorLineHeight with no precomputed editorY still returns null
+  assert.strictEqual(PI.buildScrollAnchors([{ startLine: 2, previewY: 40 }], 0, 900, 1200), null);
+})();
+
 console.log('preview_incremental tests passed');

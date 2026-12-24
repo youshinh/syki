@@ -73,6 +73,20 @@
       .replace(/'/g, '&#39;');
   }
 
+  // Convert 0-based index to Excel-style base-26 label (0 -> 'A', 25 -> 'Z', 26 -> 'AA').
+  // Returns '' for invalid or negative inputs.
+  function toBase26Label(index) {
+    var n = Number(index);
+    if (!Number.isFinite(n) || n < 0) return '';
+    n = Math.floor(n);
+    var label = '';
+    while (n >= 0) {
+      label = String.fromCharCode(65 + (n % 26)) + label;
+      n = Math.floor(n / 26) - 1;
+    }
+    return label;
+  }
+
   // `//host/share/x.png`, `\\host\share\x.png`, mixed-slash UNC (`/\`, `\/`), and Windows
   // device-namespace prefixes (`\??\`, `\\?\`, `\\.\`) name a remote SMB share or Win32 device path.
   function isNetworkPath(p) {
@@ -233,6 +247,35 @@
 
   var featureRegistry = global.SykiFeatureRegistry || createFeatureRegistry();
 
+  // Fallback translator that substitutes `{key}` placeholders when no i18n function is supplied.
+  function defaultTranslate(key, params) {
+    var s = String(key || '');
+    if (params && typeof params === 'object') {
+      Object.keys(params).forEach(function (k) {
+        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
+      });
+    }
+    return s;
+  }
+
+  // 1024-based byte-size formatter shared across model lifecycle and settings views.
+  // Options: { includeGb?: boolean (default false), mbDecimals?: number (default 1) }.
+  function formatBytes(bytes, opts) {
+    var n = Number(bytes) || 0;
+    var o = opts && typeof opts === 'object' ? opts : {};
+    var includeGb = !!o.includeGb;
+    var mbDecimals = typeof o.mbDecimals === 'number' && o.mbDecimals >= 0 ? o.mbDecimals : 1;
+    var kb = 1024;
+    var mb = kb * 1024;
+    var gb = mb * 1024;
+    if (includeGb && n >= gb) return (n / gb).toFixed(1) + ' GB';
+    if (n >= mb) {
+      return (mbDecimals === 0 ? Math.round(n / mb) : (n / mb).toFixed(mbDecimals)) + ' MB';
+    }
+    if (n >= kb) return Math.round(n / kb) + ' KB';
+    return n + ' B';
+  }
+
   var api = {
     isMac: isMac,
     isWindows: isWindows,
@@ -242,6 +285,7 @@
     codeLetter: codeLetter,
     codeDigit: codeDigit,
     escapeHtml: escapeHtml,
+    toBase26Label: toBase26Label,
     isNetworkPath: isNetworkPath,
     hasParentTraversal: hasParentTraversal,
     normalizePathKey: normalizePathKey,
@@ -251,6 +295,8 @@
     getBottomLayout: getBottomLayout,
     resolvePreflightReasonCodeKeys: resolvePreflightReasonCodeKeys,
     getMeasureCanvasCtx: getMeasureCanvasCtx,
+    defaultTranslate: defaultTranslate,
+    formatBytes: formatBytes,
     FeatureRegistry: featureRegistry
   };
 

@@ -10,7 +10,6 @@
   let pollTimer = null;
   let isPanelVisible = false;
   let completionBadgeTimer = null;
-  let hoverPeekEnabled = true;
 
   const COMPLETION_BADGE_MS = 4000;
 
@@ -745,7 +744,7 @@
         const elapsed = formatElapsed(Date.now() - task.startTime);
         const safeAgent = escapeHTML(task.agent);
         const safeInstruction = escapeHTML(task.instruction || tt('taskNoInstruction'));
-        const safeOutput = escapeHTML((hoverPeekEnabled ? task.lastOutput : '') || tt('taskWaitingProcess'));
+        const safeOutput = escapeHTML(task.lastOutput || tt('taskWaitingProcess'));
 
         const actionBtnsHtml =
           (typeof task.onJumpNote === 'function' ? `<button class="btn-task-action btn-task-jump" data-jump-id="${escapeHTML(task.id)}">${escapeHTML(tt('taskJumpNote'))}</button>` : '') +
@@ -879,16 +878,6 @@
     togglePanel: togglePanel,
     showPanel: showPanel,
     hidePanel: hidePanel,
-    renderUI: renderUI,
-    updateConfig: function (cfg) {
-      if (!cfg) return;
-      if (cfg.hover_peek_enabled !== undefined) {
-        hoverPeekEnabled = cfg.hover_peek_enabled !== false;
-        renderUI();
-      }
-    },
-    isHoverPeekEnabled: function () {
-      return hoverPeekEnabled;
-    }
+    renderUI: renderUI
   };
 })(window);
