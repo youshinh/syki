@@ -1,180 +1,31 @@
 const assert = require('assert');
 const SettingsCompact = require('./settings_compact.js');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n } = require('../../tests/helpers/vm_harness.js');
 
-// Lightweight DOM stub sufficient to exercise SettingsCompact.init / wrapSections / applySearchFilter.
-function makeClassList(el, initial = []) {
-  const set = new Set(initial);
-  const sync = () => { el._className = Array.from(set).join(' '); };
-  sync();
-  return {
-    add: (...cls) => { cls.forEach((c) => { if (c) set.add(c); }); sync(); },
-    remove: (...cls) => { cls.forEach((c) => set.delete(c)); sync(); },
-    toggle: (c, force) => {
-      if (force === undefined) {
-        if (set.has(c)) { set.delete(c); sync(); return false; }
-        set.add(c); sync(); return true;
-      }
-      if (force) set.add(c); else set.delete(c);
-      sync();
-      return !!force;
-    },
-    contains: (c) => set.has(c),
-    _resetFromString: (str) => {
-      set.clear();
-      String(str || '').trim().split(/\s+/).filter(Boolean).forEach((c) => set.add(c));
-      sync();
-    },
-  };
-}
-
-function matchesSimpleSelector(el, sel) {
-  const s = sel.trim();
-  if (!s) return false;
-  // Support direct-child combinator "A > B"
-  if (s.includes('>')) {
-    const parts = s.split('>').map((p) => p.trim());
-    let cur = el;
-    for (let i = parts.length - 1; i >= 0; i--) {
-      if (!cur || !matchesSimpleSelector(cur, parts[i])) return false;
-      cur = i > 0 ? cur.parentElement : cur;
-    }
-    return true;
-  }
-  // Support descendant combinator "A B"
-  if (/\s+/.test(s)) {
-    const parts = s.split(/\s+/);
-    if (!matchesSimpleSelector(el, parts[parts.length - 1])) return false;
-    let cur = el.parentElement;
-    for (let i = parts.length - 2; i >= 0; i--) {
-      while (cur && !matchesSimpleSelector(cur, parts[i])) cur = cur.parentElement;
-      if (!cur) return false;
-      cur = cur.parentElement;
-    }
-    return true;
-  }
-  // Single compound selector: tag#id.cls1.cls2[attr]
-  let rest = s;
-  const attrMatches = [];
-  rest = rest.replace(/\[([^\]]+)\]/g, (_, a) => { attrMatches.push(a); return ''; });
-  const idMatch = rest.match(/#([a-zA-Z0-9_-]+)/);
-  if (idMatch) {
-    if (el.id !== idMatch[1]) return false;
-    rest = rest.replace(idMatch[0], '');
-  }
-  const classes = [];
-  rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, c) => { classes.push(c); return ''; });
-  const tag = rest.trim().toLowerCase();
-  if (tag && el.tagName.toLowerCase() !== tag) return false;
-  for (const c of classes) {
-    if (!el.classList.contains(c)) return false;
-  }
-  for (const a of attrMatches) {
-    const eqIdx = a.indexOf('=');
-    if (eqIdx === -1) {
-      if (!el.hasAttribute(a)) return false;
-    } else {
-      const k = a.slice(0, eqIdx).trim();
-      const v = a.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
-      if (el.getAttribute(k) !== v) return false;
-    }
-  }
-  return true;
-}
-
-function matchesSelectorList(el, selectorList) {
-  return selectorList.split(',').some((part) => matchesSimpleSelector(el, part));
-}
-
-function createEl(tagName, opts = {}) {
-  const attrs = Object.assign({}, opts.attrs || {});
-  const listeners = {};
-  const el = {
-    tagName: tagName.toUpperCase(),
+// Lightweight DOM node factory backed by shared createMockNode.
+function makeNode(tagName, opts = {}) {
+  return createMockNode(tagName, null, {
     id: opts.id || '',
-    children: [],
-    parentElement: null,
-    open: false,
-    value: opts.value || '',
-    checked: !!opts.checked,
-    placeholder: opts.placeholder || '',
+    classes: opts.classes || [],
+    attrs: opts.attrs || {},
     type: opts.type || '',
-    dataset: {},
-    _text: opts.text || '',
-    _className: '',
-    get className() { return this._className; },
-    set className(val) { this.classList._resetFromString(val); },
-    get textContent() {
-      if (this.children.length === 0) return this._text;
-      return this._text + this.children.map((c) => c.textContent).join('');
+    textContent: opts.text || '',
+    aggregateTextContent: true,
+    open: false,
+    onFocus: (n) => { n.focused = true; },
+    props: {
+      value: opts.value || '',
+      checked: !!opts.checked,
+      placeholder: opts.placeholder || '',
     },
-    set textContent(v) { this._text = String(v); },
-    appendChild(child) {
-      if (child.parentElement) {
-        const idx = child.parentElement.children.indexOf(child);
-        if (idx !== -1) child.parentElement.children.splice(idx, 1);
-      }
-      child.parentElement = this;
-      this.children.push(child);
-      return child;
-    },
-    insertBefore(newNode, refNode) {
-      if (newNode.parentElement) {
-        const oldIdx = newNode.parentElement.children.indexOf(newNode);
-        if (oldIdx !== -1) newNode.parentElement.children.splice(oldIdx, 1);
-      }
-      const idx = this.children.indexOf(refNode);
-      newNode.parentElement = this;
-      if (idx === -1) this.children.push(newNode);
-      else this.children.splice(idx, 0, newNode);
-      return newNode;
-    },
-    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
-    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
-    setAttribute(k, v) { attrs[k] = String(v); },
-    removeAttribute(k) { delete attrs[k]; },
-    addEventListener(type, fn) {
-      if (!listeners[type]) listeners[type] = [];
-      listeners[type].push(fn);
-    },
-    dispatch(type, evt = {}) {
-      (listeners[type] || []).forEach((fn) => fn(Object.assign({ target: this }, evt)));
-    },
-    click() {
-      this.clicked = (this.clicked || 0) + 1;
-      (listeners.click || []).forEach((fn) => fn({ target: this }));
-    },
-    focus() { this.focused = true; },
-    closest(sel) {
-      let cur = this;
-      while (cur) {
-        if (matchesSelectorList(cur, sel)) return cur;
-        cur = cur.parentElement;
-      }
-      return null;
-    },
-    querySelectorAll(sel) {
-      const out = [];
-      const walk = (node) => {
-        for (const child of node.children) {
-          if (matchesSelectorList(child, sel)) out.push(child);
-          walk(child);
-        }
-      };
-      walk(this);
-      return out;
-    },
-    querySelector(sel) {
-      return this.querySelectorAll(sel)[0] || null;
-    },
-  };
-  el.classList = makeClassList(el, opts.classes || []);
-  return el;
+  });
 }
 
 function createDoc(root) {
   return {
     documentElement: { lang: 'en' },
-    createElement: (tag) => createEl(tag),
+    createElement: (tag) => makeNode(tag),
     getElementById: (id) => {
       if (root.id === id) return root;
       return root.querySelector(`#${id}`);
@@ -183,13 +34,13 @@ function createDoc(root) {
 }
 
 function createGeneralSettingsModal(headerText) {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  header.appendChild(createEl('h3', { text: headerText }));
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const searchEl = makeNode('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = makeNode('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const modalBody = makeNode('div', { classes: ['modal-body'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const header = makeNode('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  header.appendChild(makeNode('h3', { text: headerText }));
   paneGeneral.appendChild(header);
   modalBody.appendChild(paneGeneral);
   root.appendChild(searchEl);
@@ -199,25 +50,25 @@ function createGeneralSettingsModal(headerText) {
 }
 
 function createShortcutsSettingsModal(opts = {}) {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const tabShortcuts = createEl('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const paneShortcuts = createEl('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const searchEl = makeNode('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = makeNode('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabShortcuts = makeNode('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
+  const modalBody = makeNode('div', { classes: ['modal-body'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneShortcuts = makeNode('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
 
   if (opts.generalHeader) {
-    const genHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-    genHeader.appendChild(createEl('h3', { text: opts.generalHeader }));
+    const genHeader = makeNode('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+    genHeader.appendChild(makeNode('h3', { text: opts.generalHeader }));
     paneGeneral.appendChild(genHeader);
   }
   if (opts.generalFormText) {
-    paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: opts.generalFormText }));
+    paneGeneral.appendChild(makeNode('div', { classes: ['form-group'], text: opts.generalFormText }));
   }
 
-  const scFilter = createEl('input', { id: 'cfg-shortcuts-filter', type: 'text' });
-  const scBody = createEl('tbody', { id: 'shortcuts-list-body' });
+  const scFilter = makeNode('input', { id: 'cfg-shortcuts-filter', type: 'text' });
+  const scBody = makeNode('tbody', { id: 'shortcuts-list-body' });
   paneShortcuts.appendChild(scFilter);
   paneShortcuts.appendChild(scBody);
 
@@ -275,17 +126,17 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
 
 // 2. wrapSections creates no <details> for hidden #sendto-section and preserves boundaries
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const paneTools = createEl('div', { id: 'pane-tools', classes: ['settings-pane'] });
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneTools = makeNode('div', { id: 'pane-tools', classes: ['settings-pane'] });
 
-  const cmdHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  cmdHeader.appendChild(createEl('h3', { text: 'Commands', attrs: { 'data-i18n': 'sectionAgentCommands' } }));
-  const cmdGroup = createEl('div', { classes: ['form-group'], text: 'Open CLI execution results in a new tab' });
+  const cmdHeader = makeNode('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  cmdHeader.appendChild(makeNode('h3', { text: 'Commands', attrs: { 'data-i18n': 'sectionAgentCommands' } }));
+  const cmdGroup = makeNode('div', { classes: ['form-group'], text: 'Open CLI execution results in a new tab' });
 
-  const sendToHeader = createEl('div', { id: 'sendto-section', classes: ['settings-section-header', 'hidden'] });
-  sendToHeader.appendChild(createEl('h3', { text: 'OS Integration (Send To)', attrs: { 'data-i18n': 'sectionSendTo' } }));
-  const sendToCard = createEl('div', { id: 'sendto-card', classes: ['local-ai-card', 'hidden'], text: 'Send To menu' });
+  const sendToHeader = makeNode('div', { id: 'sendto-section', classes: ['settings-section-header', 'hidden'] });
+  sendToHeader.appendChild(makeNode('h3', { text: 'OS Integration (Send To)', attrs: { 'data-i18n': 'sectionSendTo' } }));
+  const sendToCard = makeNode('div', { id: 'sendto-card', classes: ['local-ai-card', 'hidden'], text: 'Send To menu' });
 
   paneTools.appendChild(cmdHeader);
   paneTools.appendChild(cmdGroup);
@@ -309,20 +160,20 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
 
 // 3. applySearchFilter ignores hidden details.settings-section elements
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'text' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const tabTools = createEl('button', { id: 'tab-btn-tools', classes: ['settings-tab-btn'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const paneTools = createEl('div', { id: 'pane-tools', classes: ['settings-pane'] });
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const searchEl = makeNode('input', { id: 'cfg-settings-search', type: 'text' });
+  const tabGeneral = makeNode('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabTools = makeNode('button', { id: 'tab-btn-tools', classes: ['settings-tab-btn'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneTools = makeNode('div', { id: 'pane-tools', classes: ['settings-pane'] });
 
-  const visibleHeader = createEl('div', { classes: ['settings-section-header'] });
-  visibleHeader.appendChild(createEl('h3', { text: 'Agent Commands' }));
-  const visibleGroup = createEl('div', { classes: ['form-group'], text: 'Run command output placement' });
+  const visibleHeader = makeNode('div', { classes: ['settings-section-header'] });
+  visibleHeader.appendChild(makeNode('h3', { text: 'Agent Commands' }));
+  const visibleGroup = makeNode('div', { classes: ['form-group'], text: 'Run command output placement' });
 
-  const laterHiddenHeader = createEl('div', { id: 'sendto-section', classes: ['settings-section-header'] });
-  laterHiddenHeader.appendChild(createEl('h3', { text: 'OS Integration (Send To)' }));
-  const laterHiddenCard = createEl('div', { id: 'sendto-card', classes: ['local-ai-card'], text: 'Send To OCR shortcut' });
+  const laterHiddenHeader = makeNode('div', { id: 'sendto-section', classes: ['settings-section-header'] });
+  laterHiddenHeader.appendChild(makeNode('h3', { text: 'OS Integration (Send To)' }));
+  const laterHiddenCard = makeNode('div', { id: 'sendto-card', classes: ['local-ai-card'], text: 'Send To OCR shortcut' });
 
   paneTools.appendChild(visibleHeader);
   paneTools.appendChild(visibleGroup);
@@ -364,55 +215,55 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
 
 // 4. AI tier panel search auto-selects Thinking tier, opens nested override drawer, highlights #cfg-force-thinking-input, and restores prior state on clear
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const tabModel = createEl('button', { id: 'tab-btn-model', classes: ['settings-tab-btn'] });
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const paneModel = createEl('div', { id: 'pane-model', classes: ['settings-pane', 'hidden'] });
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const searchEl = makeNode('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = makeNode('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabModel = makeNode('button', { id: 'tab-btn-model', classes: ['settings-tab-btn'] });
+  const modalBody = makeNode('div', { classes: ['modal-body'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneModel = makeNode('div', { id: 'pane-model', classes: ['settings-pane', 'hidden'] });
 
-  const aiHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  aiHeader.appendChild(createEl('h3', { text: 'Writing & commands' }));
+  const aiHeader = makeNode('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  aiHeader.appendChild(makeNode('h3', { text: 'Writing & commands' }));
 
-  const tierCard = createEl('div', { classes: ['ai-frame-card'] });
-  const tierCardTitle = createEl('div', { classes: ['ai-frame-title'], text: '2. Models by Purpose' });
-  const tierSelect = createEl('select', { id: 'cfg-text-tier-select', value: 'standard' });
-  const tierTabs = createEl('div', { id: 'ai-tier-tabs', classes: ['ai-tier-tabs'] });
-  const tabStd = createEl('button', { classes: ['ai-tier-tab', 'active'], attrs: { 'data-tier': 'standard' }, text: 'Standard' });
+  const tierCard = makeNode('div', { classes: ['ai-frame-card'] });
+  const tierCardTitle = makeNode('div', { classes: ['ai-frame-title'], text: '2. Models by Purpose' });
+  const tierSelect = makeNode('select', { id: 'cfg-text-tier-select', value: 'standard' });
+  const tierTabs = makeNode('div', { id: 'ai-tier-tabs', classes: ['ai-tier-tabs'] });
+  const tabStd = makeNode('button', { classes: ['ai-tier-tab', 'active'], attrs: { 'data-tier': 'standard' }, text: 'Standard' });
   tabStd.dataset.tier = 'standard';
-  const tabFast = createEl('button', { classes: ['ai-tier-tab'], attrs: { 'data-tier': 'fast' }, text: 'Fast' });
+  const tabFast = makeNode('button', { classes: ['ai-tier-tab'], attrs: { 'data-tier': 'fast' }, text: 'Fast' });
   tabFast.dataset.tier = 'fast';
-  const tabThink = createEl('button', { classes: ['ai-tier-tab'], attrs: { 'data-tier': 'thinking' }, text: 'Thinking' });
+  const tabThink = makeNode('button', { classes: ['ai-tier-tab'], attrs: { 'data-tier': 'thinking' }, text: 'Thinking' });
   tabThink.dataset.tier = 'thinking';
   tierTabs.appendChild(tabStd);
   tierTabs.appendChild(tabFast);
   tierTabs.appendChild(tabThink);
 
-  const panelStd = createEl('div', { id: 'text-tier-panel-standard' });
-  const stdModelGrp = createEl('div', { classes: ['form-group'], text: 'Model Name:' });
-  const stdOverride = createEl('details', { classes: ['ai-override-box'] });
-  stdOverride.appendChild(createEl('summary', { text: 'Advanced (limits)' }));
-  stdOverride.appendChild(createEl('div', { classes: ['form-group'], text: 'Standard Max Output Chars (0 = default 1000)' }));
+  const panelStd = makeNode('div', { id: 'text-tier-panel-standard' });
+  const stdModelGrp = makeNode('div', { classes: ['form-group'], text: 'Model Name:' });
+  const stdOverride = makeNode('details', { classes: ['ai-override-box'] });
+  stdOverride.appendChild(makeNode('summary', { text: 'Advanced (limits)' }));
+  stdOverride.appendChild(makeNode('div', { classes: ['form-group'], text: 'Standard Max Output Chars (0 = default 1000)' }));
   panelStd.appendChild(stdModelGrp);
   panelStd.appendChild(stdOverride);
 
-  const panelFast = createEl('div', { id: 'text-tier-panel-fast', classes: ['hidden'] });
-  panelFast.appendChild(createEl('div', { classes: ['form-group'], text: 'Fast Model Name (optional):' }));
-  const fastOverride = createEl('details', { classes: ['ai-override-box'] });
-  fastOverride.appendChild(createEl('summary', { text: 'Advanced (limits & endpoint)' }));
-  fastOverride.appendChild(createEl('div', { classes: ['form-group'], text: 'Fast Tier Max Input Chars (0 = default 300)' }));
+  const panelFast = makeNode('div', { id: 'text-tier-panel-fast', classes: ['hidden'] });
+  panelFast.appendChild(makeNode('div', { classes: ['form-group'], text: 'Fast Model Name (optional):' }));
+  const fastOverride = makeNode('details', { classes: ['ai-override-box'] });
+  fastOverride.appendChild(makeNode('summary', { text: 'Advanced (limits & endpoint)' }));
+  fastOverride.appendChild(makeNode('div', { classes: ['form-group'], text: 'Fast Tier Max Input Chars (0 = default 300)' }));
   panelFast.appendChild(fastOverride);
 
-  const panelThink = createEl('div', { id: 'text-tier-panel-thinking', classes: ['hidden'] });
-  panelThink.appendChild(createEl('p', { classes: ['ai-tier-role-hint'], text: 'Automatically selected for long inputs (1500+ chars) or complex reasoning.' }));
-  const thinkModelGrp = createEl('div', { classes: ['form-group'], text: 'Thinking Model Name (optional):' });
-  const thinkOverride = createEl('details', { classes: ['ai-override-box'] });
-  thinkOverride.appendChild(createEl('summary', { text: 'Advanced (Character limits & custom endpoint)' }));
-  const thinkOverrideBody = createEl('div', { classes: ['ai-override-body'] });
-  const forceThinkGrp = createEl('div', { classes: ['form-group'], text: 'Force Thinking Input Chars (0 = default 1500):' });
-  forceThinkGrp.appendChild(createEl('input', { id: 'cfg-force-thinking-input', type: 'number', placeholder: '0 = 1500' }));
-  const thinkMaxOutGrp = createEl('div', { classes: ['form-group'], text: 'Thinking Max Output Chars (0 = unlimited):' });
+  const panelThink = makeNode('div', { id: 'text-tier-panel-thinking', classes: ['hidden'] });
+  panelThink.appendChild(makeNode('p', { classes: ['ai-tier-role-hint'], text: 'Automatically selected for long inputs (1500+ chars) or complex reasoning.' }));
+  const thinkModelGrp = makeNode('div', { classes: ['form-group'], text: 'Thinking Model Name (optional):' });
+  const thinkOverride = makeNode('details', { classes: ['ai-override-box'] });
+  thinkOverride.appendChild(makeNode('summary', { text: 'Advanced (Character limits & custom endpoint)' }));
+  const thinkOverrideBody = makeNode('div', { classes: ['ai-override-body'] });
+  const forceThinkGrp = makeNode('div', { classes: ['form-group'], text: 'Force Thinking Input Chars (0 = default 1500):' });
+  forceThinkGrp.appendChild(makeNode('input', { id: 'cfg-force-thinking-input', type: 'number', placeholder: '0 = 1500' }));
+  const thinkMaxOutGrp = makeNode('div', { classes: ['form-group'], text: 'Thinking Max Output Chars (0 = unlimited):' });
   thinkOverrideBody.appendChild(forceThinkGrp);
   thinkOverrideBody.appendChild(thinkMaxOutGrp);
   thinkOverride.appendChild(thinkOverrideBody);
@@ -464,27 +315,27 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
 
 // 5. Flattened sectionSpeechEngine wraps independently and opens #speech-advanced on "diarization" / "whisper"
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const tabMedia = createEl('button', { id: 'tab-btn-media', classes: ['settings-tab-btn'] });
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const paneMedia = createEl('div', { id: 'pane-media', classes: ['settings-pane', 'hidden'] });
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const searchEl = makeNode('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = makeNode('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabMedia = makeNode('button', { id: 'tab-btn-media', classes: ['settings-tab-btn'] });
+  const modalBody = makeNode('div', { classes: ['modal-body'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneMedia = makeNode('div', { id: 'pane-media', classes: ['settings-pane', 'hidden'] });
 
-  const voiceHeader = createEl('div', { classes: ['settings-section-header'] });
-  voiceHeader.appendChild(createEl('h3', { text: 'Voice input' }));
-  const voiceGrp = createEl('div', { classes: ['form-group'], text: 'Voice model' });
+  const voiceHeader = makeNode('div', { classes: ['settings-section-header'] });
+  voiceHeader.appendChild(makeNode('h3', { text: 'Voice input' }));
+  const voiceGrp = makeNode('div', { classes: ['form-group'], text: 'Voice model' });
 
-  const speechHeader = createEl('div', { classes: ['settings-section-header'] });
-  speechHeader.appendChild(createEl('h3', { text: 'On-device speech recognition', attrs: { 'data-i18n': 'sectionSpeechEngine' } }));
-  const speechBlock = createEl('div', { id: 'speech-engine-block', classes: ['hidden'] });
-  const speechPanel = createEl('div', { id: 'speech-whisper-panel' });
-  const runtimeGrp = createEl('div', { classes: ['form-group'], text: 'On-device speech engine Whisper' });
-  const speechAdv = createEl('details', { id: 'speech-advanced', classes: ['form-group'] });
-  speechAdv.appendChild(createEl('summary', { text: 'Advanced' }));
-  const diarizeGrp = createEl('div', { classes: ['form-group'], text: 'Speaker identification (Diarization: label speakers in meetings)' });
-  const enhanceGrp = createEl('div', { classes: ['form-group'], text: 'Audio enhancement' });
+  const speechHeader = makeNode('div', { classes: ['settings-section-header'] });
+  speechHeader.appendChild(makeNode('h3', { text: 'On-device speech recognition', attrs: { 'data-i18n': 'sectionSpeechEngine' } }));
+  const speechBlock = makeNode('div', { id: 'speech-engine-block', classes: ['hidden'] });
+  const speechPanel = makeNode('div', { id: 'speech-whisper-panel' });
+  const runtimeGrp = makeNode('div', { classes: ['form-group'], text: 'On-device speech engine Whisper' });
+  const speechAdv = makeNode('details', { id: 'speech-advanced', classes: ['form-group'] });
+  speechAdv.appendChild(makeNode('summary', { text: 'Advanced' }));
+  const diarizeGrp = makeNode('div', { classes: ['form-group'], text: 'Speaker identification (Diarization: label speakers in meetings)' });
+  const enhanceGrp = makeNode('div', { classes: ['form-group'], text: 'Audio enhancement' });
   speechAdv.appendChild(diarizeGrp);
   speechAdv.appendChild(enhanceGrp);
   speechPanel.appendChild(runtimeGrp);
@@ -530,10 +381,10 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
 {
   const { root, searchEl, tabGeneral, tabShortcuts, paneGeneral, scFilter, scBody } = createShortcutsSettingsModal();
 
-  const layoutHeader = createEl('div', { classes: ['settings-section-header'] });
-  layoutHeader.appendChild(createEl('h3', { text: 'Toolbar & context menu' }));
-  const layoutBody = createEl('div', { id: 'cfg-layout-details', classes: ['settings-layout-body'] });
-  const layoutToolbar = createEl('div', { id: 'cfg-layout-toolbar', classes: ['layout-list'] });
+  const layoutHeader = makeNode('div', { classes: ['settings-section-header'] });
+  layoutHeader.appendChild(makeNode('h3', { text: 'Toolbar & context menu' }));
+  const layoutBody = makeNode('div', { id: 'cfg-layout-details', classes: ['settings-layout-body'] });
+  const layoutToolbar = makeNode('div', { id: 'cfg-layout-toolbar', classes: ['layout-list'] });
   layoutBody.appendChild(layoutToolbar);
   paneGeneral.appendChild(layoutHeader);
   paneGeneral.appendChild(layoutBody);
@@ -550,11 +401,11 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
     const ql = String(q || '').trim().toLowerCase();
     const matched = allShortcuts.filter((s) => !ql || s.label.toLowerCase().includes(ql) || s.key.toLowerCase().includes(ql));
     if (matched.length === 0 && ql) {
-      scBody.appendChild(createEl('tr', { classes: ['shortcut-empty-row'], text: 'No matching shortcuts' }));
+      scBody.appendChild(makeNode('tr', { classes: ['shortcut-empty-row'], text: 'No matching shortcuts' }));
       return;
     }
     matched.forEach((s) => {
-      scBody.appendChild(createEl('tr', { classes: ['shortcut-action-row'], text: `${s.label} ${s.key}` }));
+      scBody.appendChild(makeNode('tr', { classes: ['shortcut-action-row'], text: `${s.label} ${s.key}` }));
     });
   };
 
@@ -563,9 +414,9 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
     prepareSearch: () => {
       prepareCalls++;
       if (layoutToolbar.children.length === 0) {
-        const g = createEl('div', { classes: ['layout-group'] });
-        g.appendChild(createEl('div', { classes: ['layout-row'], text: 'Focus Mode' }));
-        g.appendChild(createEl('div', { classes: ['layout-row'], text: 'Quick Capture' }));
+        const g = makeNode('div', { classes: ['layout-group'] });
+        g.appendChild(makeNode('div', { classes: ['layout-row'], text: 'Focus Mode' }));
+        g.appendChild(makeNode('div', { classes: ['layout-row'], text: 'Quick Capture' }));
         layoutToolbar.appendChild(g);
       }
       if (scBody.children.length === 0) renderSc('');
@@ -609,7 +460,7 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
 // 7. Zero-match query shows localized empty state with Clear search button that resets and focuses search input
 {
   const { root, searchEl, modalBody, paneGeneral } = createGeneralSettingsModal('General');
-  paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: 'Editor font' }));
+  paneGeneral.appendChild(makeNode('div', { classes: ['form-group'], text: 'Editor font' }));
 
   const doc = createDoc(root);
   SettingsCompact.init(doc);
@@ -636,17 +487,8 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
 
 // 8. formatSearchAnnouncement produces concise localized EN and JA status strings
 {
-  const fs = require('fs');
-  const path = require('path');
-  const vm = require('vm');
-  const i18nCtx = {};
-  vm.runInNewContext(
-    ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\nthis.I18N = I18N;',
-    i18nCtx
-  );
-
   const prevI18n = global.I18N;
-  global.I18N = i18nCtx.I18N;
+  global.I18N = loadI18n();
   try {
     const enDoc = { documentElement: { lang: 'en' } };
     const jaDoc = { documentElement: { lang: 'ja' } };
@@ -675,35 +517,35 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
 }
 
 function mountTierSearchModal(opts = {}) {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', {
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const searchEl = makeNode('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = makeNode('button', {
     id: 'tab-btn-general',
     classes: ['settings-tab-btn', 'active'],
     text: opts.generalTabText,
   });
-  const tabModel = createEl('button', {
+  const tabModel = makeNode('button', {
     id: 'tab-btn-model',
     classes: ['settings-tab-btn'],
     text: opts.modelTabText,
   });
 
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const genHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  genHeader.appendChild(createEl('h3', { text: 'General' }));
+  const modalBody = makeNode('div', { classes: ['modal-body'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const genHeader = makeNode('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  genHeader.appendChild(makeNode('h3', { text: 'General' }));
   paneGeneral.appendChild(genHeader);
-  paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: opts.generalText || 'Editor font' }));
+  paneGeneral.appendChild(makeNode('div', { classes: ['form-group'], text: opts.generalText || 'Editor font' }));
 
-  const paneModel = createEl('div', { id: 'pane-model', classes: ['settings-pane', 'hidden'] });
-  const aiHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  aiHeader.appendChild(createEl('h3', { text: opts.aiHeaderText || 'Models' }));
-  const tierCard = createEl('div', { classes: ['ai-frame-card'] });
+  const paneModel = makeNode('div', { id: 'pane-model', classes: ['settings-pane', 'hidden'] });
+  const aiHeader = makeNode('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  aiHeader.appendChild(makeNode('h3', { text: opts.aiHeaderText || 'Models' }));
+  const tierCard = makeNode('div', { classes: ['ai-frame-card'] });
   if (opts.frameTitle) {
-    tierCard.appendChild(createEl('div', { classes: ['ai-frame-title'], text: opts.frameTitle }));
+    tierCard.appendChild(makeNode('div', { classes: ['ai-frame-title'], text: opts.frameTitle }));
   }
-  const tierSelect = createEl('select', { id: 'cfg-text-tier-select', value: 'standard' });
-  const tierTabs = createEl('div', { id: 'ai-tier-tabs', classes: ['ai-tier-tabs'] });
+  const tierSelect = makeNode('select', { id: 'cfg-text-tier-select', value: 'standard' });
+  const tierTabs = makeNode('div', { id: 'ai-tier-tabs', classes: ['ai-tier-tabs'] });
 
   const tiers = opts.tiers || [
     ['standard', 'Standard', 'Daily / Writing', true],
@@ -711,15 +553,15 @@ function mountTierSearchModal(opts = {}) {
     ['thinking', 'Thinking', 'Long / Deep Reasoning', false],
   ];
   tiers.forEach(([tier, name, desc, active]) => {
-    const btn = createEl('button', {
+    const btn = makeNode('button', {
       classes: active ? ['ai-tier-tab', 'active'] : ['ai-tier-tab'],
       attrs: { 'data-tier': tier },
       text: desc ? undefined : name,
     });
     btn.dataset.tier = tier;
     if (desc) {
-      btn.appendChild(createEl('span', { classes: ['ai-tier-tab-name'], text: name }));
-      btn.appendChild(createEl('span', { classes: ['ai-tier-tab-desc'], text: desc }));
+      btn.appendChild(makeNode('span', { classes: ['ai-tier-tab-name'], text: name }));
+      btn.appendChild(makeNode('span', { classes: ['ai-tier-tab-desc'], text: desc }));
     }
     tierTabs.appendChild(btn);
   });
@@ -729,12 +571,12 @@ function mountTierSearchModal(opts = {}) {
     'Fast Model Name',
     'Thinking Reasoning Budget',
   ];
-  const panelStd = createEl('div', { id: 'text-tier-panel-standard' });
-  panelStd.appendChild(createEl('div', { classes: ['form-group'], text: panelTexts[0] }));
-  const panelFast = createEl('div', { id: 'text-tier-panel-fast', classes: ['hidden'] });
-  panelFast.appendChild(createEl('div', { classes: ['form-group'], text: panelTexts[1] }));
-  const panelThink = createEl('div', { id: 'text-tier-panel-thinking', classes: ['hidden'] });
-  panelThink.appendChild(createEl('div', { classes: ['form-group'], text: panelTexts[2] }));
+  const panelStd = makeNode('div', { id: 'text-tier-panel-standard' });
+  panelStd.appendChild(makeNode('div', { classes: ['form-group'], text: panelTexts[0] }));
+  const panelFast = makeNode('div', { id: 'text-tier-panel-fast', classes: ['hidden'] });
+  panelFast.appendChild(makeNode('div', { classes: ['form-group'], text: panelTexts[1] }));
+  const panelThink = makeNode('div', { id: 'text-tier-panel-thinking', classes: ['hidden'] });
+  panelThink.appendChild(makeNode('div', { classes: ['form-group'], text: panelTexts[2] }));
 
   assembleTierModal({ tierSelect, tierTabs, panelStd, panelFast, panelThink, paneGeneral, paneModel, aiHeader, tierCard, modalBody, root, searchEl, tabGeneral, tabModel });
 
@@ -743,7 +585,6 @@ function mountTierSearchModal(opts = {}) {
 
 // 9. Debounced A11y.announce on positive matches, auto tab/tier switches, cancellation, hidden modal guard, and missing A11y fallback
 {
-  const { loadI18n } = require('../../tests/helpers/vm_harness.js');
   const i18nCtx = { I18N: loadI18n() };
 
   const prevI18n = global.I18N;
@@ -778,7 +619,7 @@ function mountTierSearchModal(opts = {}) {
   };
 
   try {
-    const backdrop = createEl('div', { id: 'settings-modal', classes: ['modal-backdrop'] });
+    const backdrop = makeNode('div', { id: 'settings-modal', classes: ['modal-backdrop'] });
     const { root, searchEl, tabGeneral, tabModel, paneGeneral, paneModel, tierSelect, panelStd, panelFast, panelThink } = mountTierSearchModal({
       generalTabText: 'General',
       modelTabText: 'AI',
@@ -912,7 +753,7 @@ function mountTierSearchModal(opts = {}) {
 
   try {
     const { root, searchEl, tabGeneral, paneGeneral } = createGeneralSettingsModal('General');
-    const fontGrp = createEl('div', { classes: ['form-group'], text: 'Editor font family' });
+    const fontGrp = makeNode('div', { classes: ['form-group'], text: 'Editor font family' });
     paneGeneral.appendChild(fontGrp);
 
     let hookCalls = 0;
@@ -983,8 +824,8 @@ function mountTierSearchModal(opts = {}) {
 // 11. WeakMap textOfGroup cache avoids repeated DOM scans and invalidates on value edits, reapplySearch, and refresh
 {
   const { root, searchEl, paneGeneral } = createGeneralSettingsModal('Models');
-  const modelGrp = createEl('div', { classes: ['form-group'], text: 'Primary Model' });
-  const modelInput = createEl('input', { id: 'cfg-model', type: 'text', value: 'alpha-model' });
+  const modelGrp = makeNode('div', { classes: ['form-group'], text: 'Primary Model' });
+  const modelInput = makeNode('input', { id: 'cfg-model', type: 'text', value: 'alpha-model' });
   modelGrp.appendChild(modelInput);
   paneGeneral.appendChild(modelGrp);
 
@@ -1122,7 +963,7 @@ function mountTierSearchModal(opts = {}) {
     const ql = String(scFilter.value || '').trim().toLowerCase();
     shortcuts
       .filter((s) => !ql || s.label.toLowerCase().includes(ql) || s.key.toLowerCase().includes(ql))
-      .forEach((s) => scBody.appendChild(createEl('tr', { classes: ['shortcut-action-row'], text: `${s.label} ${s.key}` })));
+      .forEach((s) => scBody.appendChild(makeNode('tr', { classes: ['shortcut-action-row'], text: `${s.label} ${s.key}` })));
     shortcutsTableDirty = false;
   };
 
@@ -1198,8 +1039,8 @@ function mountTierSearchModal(opts = {}) {
     const GROUP_COUNT = 20;
     let totalGroupInputScans = 0;
     for (let i = 0; i < GROUP_COUNT; i++) {
-      const grp = createEl('div', { classes: ['form-group'], text: i === 0 ? 'Thinking mode setting' : `General option ${i}` });
-      grp.appendChild(createEl('input', { type: 'text', value: `val-${i}` }));
+      const grp = makeNode('div', { classes: ['form-group'], text: i === 0 ? 'Thinking mode setting' : `General option ${i}` });
+      grp.appendChild(makeNode('input', { type: 'text', value: `val-${i}` }));
       const origQsa = grp.querySelectorAll.bind(grp);
       grp.querySelectorAll = (sel) => {
         if (sel === 'input, textarea, select') totalGroupInputScans++;
@@ -1256,16 +1097,16 @@ function mountTierSearchModal(opts = {}) {
 
 // 15. Escape in #cfg-settings-search clears active query, resets filter, and stops propagation (no-op when empty)
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'text' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  header.appendChild(createEl('h3', { text: 'Appearance' }));
-  const g1 = createEl('div', { classes: ['form-group'] });
-  g1.appendChild(createEl('label', { text: 'Font size' }));
-  const g2 = createEl('div', { classes: ['form-group'] });
-  g2.appendChild(createEl('label', { text: 'Language' }));
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const searchEl = makeNode('input', { id: 'cfg-settings-search', type: 'text' });
+  const tabGeneral = makeNode('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const header = makeNode('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  header.appendChild(makeNode('h3', { text: 'Appearance' }));
+  const g1 = makeNode('div', { classes: ['form-group'] });
+  g1.appendChild(makeNode('label', { text: 'Font size' }));
+  const g2 = makeNode('div', { classes: ['form-group'] });
+  g2.appendChild(makeNode('label', { text: 'Language' }));
   paneGeneral.appendChild(header);
   paneGeneral.appendChild(g1);
   paneGeneral.appendChild(g2);
