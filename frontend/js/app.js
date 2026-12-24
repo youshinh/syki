@@ -711,6 +711,15 @@
   function getBottomLayout() {
     return (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout) || null;
   }
+  function syncTopOverlayLayout() {
+    const tl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.topLayout;
+    if (tl && typeof tl.recalculate === 'function') { tl.recalculate(); return; }
+    if (typeof ensureDeferredBootScripts === 'function' && typeof document !== 'undefined') {
+      const b = document.getElementById('voice-inline-banner');
+      const r = document.getElementById('voice-recovery-bar');
+      if ((b && !b.classList.contains('hidden')) || (r && !r.classList.contains('hidden'))) ensureDeferredBootScripts();
+    }
+  }
 
   function applyAppearance(appearance) {
     const A = window.Appearance;
@@ -1508,6 +1517,7 @@
     deferredBootPostInitDone = true;
     initChromeOverlay();
     initBottomLayout();
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     initImmersiveExit();
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
@@ -20448,6 +20458,7 @@
     if (btnInstallLocal) btnInstallLocal.classList.toggle('hidden', !o.showInstallLocal);
     if (btnSettings) btnSettings.classList.toggle('hidden', o.showSettings === false);
     banner.classList.remove('hidden');
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     if (voiceBannerA11y) {
       voiceBannerA11y.handoffFocus([btnInstallLocal, btnCheckAudio, btnSettings, btnClose]);
     }
@@ -20488,6 +20499,7 @@
     const banner = document.getElementById('voice-inline-banner');
     const wasOpen = !!(banner && !banner.classList.contains('hidden'));
     if (banner) banner.classList.add('hidden');
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     voiceBannerKind = '';
     voiceBannerPendingKind = '';
     if (wasOpen && voiceBannerA11y) voiceBannerA11y.restoreFocus();
@@ -20522,6 +20534,7 @@
         const wasOpen = !bar.classList.contains('hidden');
         if (running) cancelRequested = true;
         bar.classList.add('hidden');
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
         if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
       };
 
@@ -20552,6 +20565,7 @@
             voiceRecoveryBarA11y.handoffFocus([btnTranscribe, btnDiscard, btnClose]);
           }
         }
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       };
 
       const renderIdle = () => {
@@ -20564,6 +20578,7 @@
         if (wasHidden && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
         setBarMode('idle');
         bar.classList.remove('hidden');
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       };
 
       renderIdle();
