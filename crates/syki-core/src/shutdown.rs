@@ -70,6 +70,15 @@ impl CloseHandshake {
         !self.completed.swap(true, Ordering::AcqRel)
     }
 
+    /// Marks shutdown complete during event-loop teardown even if [`Self::begin`]
+    /// was never called (e.g. external OS termination such as Dock Quit or
+    /// logout). Returns `true` only once across the entire lifecycle so
+    /// teardown never runs twice.
+    pub fn force_complete(&self) -> bool {
+        self.closing.store(true, Ordering::Release);
+        !self.completed.swap(true, Ordering::AcqRel)
+    }
+
     /// Returns `true` once [`Self::begin`] has been called.
     pub fn is_closing(&self) -> bool {
         self.closing.load(Ordering::Acquire)
@@ -161,6 +170,32 @@ mod tests {
         let high = CloseHandshake::new(5000);
         assert_eq!(high.timeout(), Duration::from_millis(1500));
         assert_eq!(high.timeout_ms(), 1500);
+    }
+
+    #[test]
+    fn close_handshake_force_complete_runs_once_across_all_states() {
+        let external = CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS);
+        assert!(!external.is_closing());
+        assert!(external.force_complete());
+        assert!(external.is_closing());
+        assert!(!external.force_complete());
+        assert!(!external.complete());
+        assert_eq!(external.begin(true), CloseDecision::AlreadyClosing);
+
+        let in_flight = CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS);
+        assert_eq!(in_flight.begin(true), CloseDecision::StartFlush);
+        assert!(in_flight.force_complete());
+        assert!(!in_flight.complete());
+        assert!(!in_flight.force_complete());
+
+        let completed = CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS);
+        assert_eq!(completed.begin(true), CloseDecision::StartFlush);
+        assert!(completed.complete());
+        assert!(!completed.force_complete());
+
+        let no_webview = CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS);
+        assert_eq!(no_webview.begin(false), CloseDecision::CompleteNow);
+        assert!(!no_webview.force_complete());
     }
 
     #[test]
