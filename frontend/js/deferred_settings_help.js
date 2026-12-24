@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
     } = H;
 
   async function refreshSendToStatus() {
@@ -879,6 +879,41 @@
       if (typeof o.pct === 'number') S.inlinePromptDiagramBar.value = o.pct;
     }
     if (S.btnInlineDiagramCancel) S.btnInlineDiagramCancel.classList.toggle('hidden', !active);
+  }
+
+  function reopenAskBarForDownload(kind) {
+    const isDiagram = kind === 'diagram' || (!S.liteDownloading && S.diagramDownloading);
+    if (!isAskBarOpen()) {
+      openInlinePromptBar();
+    }
+    if (isDiagram) {
+      if (S.currentInlinePromptContext) S.currentInlinePromptContext.diagramMode = true;
+      syncInlinePromptDiagramState();
+      const pct = (typeof S.diagramDownloadPct === 'number' && Number.isFinite(S.diagramDownloadPct)) ? S.diagramDownloadPct : 0;
+      const statusText = (S.inlinePromptDiagramStatus && S.inlinePromptDiagramStatus.textContent)
+        ? undefined
+        : t('sykiDiagramInstallPreparing');
+      setInlineDiagramInstallUi({ active: true, pct, statusText });
+      if (S.btnInlineDiagramCancel && !S.btnInlineDiagramCancel.classList.contains('hidden')) {
+        S.btnInlineDiagramCancel.focus();
+      }
+      return;
+    }
+    if (S.currentInlinePromptContext) S.currentInlinePromptContext.diagramMode = false;
+    syncInlinePromptDiagramState();
+    setInlinePromptSetupState(false);
+    setInlinePromptChoiceState(true);
+    if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = true;
+    const pct = (typeof S.liteDownloadPct === 'number' && Number.isFinite(S.liteDownloadPct)) ? S.liteDownloadPct : 0;
+    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+    const model = (preset && preset.defaultModel) || 'syki-lite-v7';
+    const statusText = (S.inlinePromptLiteStatus && S.inlinePromptLiteStatus.textContent)
+      ? undefined
+      : t('aiChoiceLitePreparing', { model });
+    setInlineLiteInstallUi({ active: true, pct, statusText });
+    if (S.btnAiChoiceLiteCancel && !S.btnAiChoiceLiteCancel.classList.contains('hidden')) {
+      S.btnAiChoiceLiteCancel.focus();
+    }
   }
 
   async function startDiagramInstallFromAskBar() {
@@ -2844,7 +2879,7 @@
       refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError, clearLocalModelFeedback,
       refreshDecisionLocalUi, bindDecisionLocalButtons, checkDiagramModelInstalled, refreshLiteLocalUi,
       syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-      setInlineDiagramInstallUi, refreshDiagramLocalUi, bindLiteLocalButtons,
+      setInlineDiagramInstallUi, reopenAskBarForDownload, refreshDiagramLocalUi, bindLiteLocalButtons,
     };
   }
 
