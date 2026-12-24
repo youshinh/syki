@@ -873,36 +873,34 @@
     }
   }
 
-  function cancelLlmTask(reqId, opts) {
+  function cancelPendingLlmRequest(reqId, guardProp, getReplacement, opts) {
     const info = S.pendingLLMRequests.get(reqId);
-    if (!info || !info.isTask) return false;
+    if (!info || !info[guardProp]) return false;
     S.pendingLLMRequests.delete(reqId);
     clearPendingLLMTimer(reqId);
     updateLLMIndicator();
 
+    if (typeof window !== 'undefined' && window && window.backend && typeof window.backend.cancelLLMRequest === 'function') {
+      try {
+        Promise.resolve(window.backend.cancelLLMRequest(reqId)).catch(() => {});
+      } catch (_) {}
+    }
+
     const text = getTabText(info.tabId);
     if (text !== null && text.indexOf(info.anchorId) !== -1) {
-      applyAnchorReplacement(info.tabId, info.anchorId, info.cancelReplacement || '', info.baseline, { transient: true });
+      applyAnchorReplacement(info.tabId, info.anchorId, getReplacement(info), info.baseline, { transient: true });
     }
     finishLlmTask(reqId, info, 'canceled');
     if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
     return true;
   }
 
-  function cancelRewriteRequest(reqId, opts) {
-    const info = S.pendingLLMRequests.get(reqId);
-    if (!info || !info.isRewrite) return false;
-    S.pendingLLMRequests.delete(reqId);
-    clearPendingLLMTimer(reqId);
-    updateLLMIndicator();
+  function cancelLlmTask(reqId, opts) {
+    return cancelPendingLlmRequest(reqId, 'isTask', (info) => info.cancelReplacement || '', opts);
+  }
 
-    const text = getTabText(info.tabId);
-    if (text !== null && text.indexOf(info.anchorId) !== -1) {
-      applyAnchorReplacement(info.tabId, info.anchorId, info.originalText, info.baseline, { transient: true });
-    }
-    finishLlmTask(reqId, info, 'canceled');
-    if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
-    return true;
+  function cancelRewriteRequest(reqId, opts) {
+    return cancelPendingLlmRequest(reqId, 'isRewrite', (info) => info.originalText, opts);
   }
 
   function visionTargetLabel() {

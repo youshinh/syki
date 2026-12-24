@@ -590,6 +590,10 @@
   const LIVE_BOTTOM_PROP = '--ov-live-bottom';
   const TOP_BANNER_PROP = '--ov-top-banner-h';
   const VOICE_BANNER_HEIGHT_PROP = '--ov-voice-banner-h';
+  const MODAL_DIALOG_ALL_SELECTOR = '.modal-backdrop, [data-a11y-dialog="true"]';
+  const MODAL_DIALOG_OPEN_SELECTOR = '.modal-backdrop:not(.hidden), [data-a11y-dialog="true"]:not(.hidden)';
+  const MODAL_TOAST_TOP = 12;
+  const MODAL_TOAST_GAP = 8;
 
   function isElVisible(el, win) {
     if (!el) return false;
@@ -664,20 +668,155 @@
     return vh > 0 && (vh - r.top) < 220 && r.bottom > vh * 0.5;
   }
 
+  function resolveObs(opt, win, name) {
+    if (opt !== undefined) return opt;
+    if (win && typeof win[name] === 'function') return win[name];
+    return typeof global[name] === 'function' ? global[name] : null;
+  }
+
+  function setRootPx(doc, prop, px) {
+    const s = doc && doc.documentElement && doc.documentElement.style;
+    if (s && typeof s.setProperty === 'function') s.setProperty(prop, px + 'px');
+  }
+
   function createBottomLayout(opts) {
     const o = opts || {};
     const doc = o.doc || (typeof document !== 'undefined' ? document : null);
     const win = o.win || (typeof window !== 'undefined' ? window : null);
-    const ResizeObs = o.ResizeObserver !== undefined
-      ? o.ResizeObserver
-      : (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : (typeof ResizeObserver === 'function' ? ResizeObserver : null));
+    const ResizeObs = resolveObs(o.ResizeObserver, win, 'ResizeObserver');
+    const MutationObs = resolveObs(o.MutationObserver, win, 'MutationObserver');
 
     const entries = new Map();
     let started = false;
     let resizeObserver = null;
     let observedBar = null;
+    let modalClassObserver = null;
+    let modalBodyObserver = null;
+    let observedModals = new WeakSet();
+    let clearedBackdrops = new Set();
     let lastLiveBottom = null;
     let recalculating = false;
+
+    function isDialogNode(node) {
+      if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) return false;
+      if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('modal-backdrop')) return true;
+      if (typeof node.getAttribute === 'function' && node.getAttribute('data-a11y-dialog') === 'true') return true;
+      return false;
+    }
+
+    function getOpenModals() {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+      let list;
+      try {
+        list = doc.querySelectorAll(MODAL_DIALOG_OPEN_SELECTOR);
+      } catch (e) {
+        return [];
+      }
+      if (!list || !list.length) return [];
+      const open = [];
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        if (!isElVisible(el, win)) continue;
+        if (typeof el.closest === 'function' && el.closest('.hidden')) continue;
+        open.push(el);
+      }
+      return open;
+    }
+
+    function clearBackdropClearances(keepSet) {
+      clearedBackdrops.forEach((backdrop) => {
+        if (keepSet && keepSet.has(backdrop)) return;
+        if (typeof backdrop.removeAttribute === 'function') {
+          backdrop.removeAttribute('data-toast-clearance');
+        }
+        if (backdrop.style) {
+          backdrop.style.paddingTop = '';
+        }
+        clearedBackdrops.delete(backdrop);
+      });
+    }
+
+    function observeModalEl(el) {
+      if (!modalClassObserver || !el || !isDialogNode(el) || observedModals.has(el)) return;
+      try {
+        modalClassObserver.observe(el, { attributes: true, attributeFilter: ['class'] });
+        observedModals.add(el);
+      } catch (e) { /* ignore mock DOM */ }
+    }
+
+    function attachModalObservers() {
+      if (!MutationObs || !doc) return;
+      if (!modalClassObserver) {
+        try {
+          modalClassObserver = new MutationObs(() => {
+            recalculate();
+          });
+        } catch (e) {
+          modalClassObserver = null;
+        }
+      }
+      if (modalClassObserver && typeof doc.querySelectorAll === 'function') {
+        let allDialogs;
+        try {
+          allDialogs = doc.querySelectorAll(MODAL_DIALOG_ALL_SELECTOR);
+        } catch (e) {
+          allDialogs = null;
+        }
+        if (allDialogs && allDialogs.length) {
+          for (let i = 0; i < allDialogs.length; i++) {
+            observeModalEl(allDialogs[i]);
+          }
+        }
+      }
+      if (!modalBodyObserver) {
+        const appRoot = typeof doc.getElementById === 'function' ? doc.getElementById('app') : null;
+        const containers = [];
+        if (doc.body) containers.push(doc.body);
+        if (appRoot && appRoot !== doc.body) containers.push(appRoot);
+        if (containers.length) {
+          try {
+            modalBodyObserver = new MutationObs((mutations) => {
+              let shouldRecalc = false;
+              for (let i = 0; i < mutations.length; i++) {
+                const m = mutations[i];
+                if (m && m.addedNodes && m.addedNodes.length) {
+                  for (let j = 0; j < m.addedNodes.length; j++) {
+                    const node = m.addedNodes[j];
+                    if (isDialogNode(node)) {
+                      observeModalEl(node);
+                      if (isElVisible(node, win)) shouldRecalc = true;
+                    } else if (node && typeof node.querySelectorAll === 'function') {
+                      let nested;
+                      try { nested = node.querySelectorAll(MODAL_DIALOG_ALL_SELECTOR); } catch (e) { nested = null; }
+                      if (nested && nested.length) {
+                        for (let k = 0; k < nested.length; k++) {
+                          observeModalEl(nested[k]);
+                          if (isElVisible(nested[k], win)) shouldRecalc = true;
+                        }
+                      }
+                    }
+                  }
+                }
+                if (m && m.removedNodes && m.removedNodes.length) {
+                  for (let j = 0; j < m.removedNodes.length; j++) {
+                    const node = m.removedNodes[j];
+                    if (isDialogNode(node) || clearedBackdrops.has(node)) {
+                      shouldRecalc = true;
+                    }
+                  }
+                }
+              }
+              if (shouldRecalc) recalculate();
+            });
+            for (let i = 0; i < containers.length; i++) {
+              modalBodyObserver.observe(containers[i], { childList: true });
+            }
+          } catch (e) {
+            modalBodyObserver = null;
+          }
+        }
+      }
+    }
 
     function statusBarEl() {
       if (o.footer) return o.footer;
@@ -693,10 +832,7 @@
       const px = Math.max(0, Math.round(height || 0));
       if (px === lastLiveBottom) return px;
       lastLiveBottom = px;
-      const root = doc && doc.documentElement;
-      if (root && root.style && typeof root.style.setProperty === 'function') {
-        root.style.setProperty(LIVE_BOTTOM_PROP, px + 'px');
-      }
+      setRootPx(doc, LIVE_BOTTOM_PROP, px);
       return px;
     }
 
@@ -735,11 +871,13 @@
     function start() {
       if (started) {
         attachStatusBarObserver();
+        attachModalObservers();
         measureStatusBar();
         return;
       }
       started = true;
       attachStatusBarObserver();
+      attachModalObservers();
       measureStatusBar();
       if (win && typeof win.addEventListener === 'function') {
         win.addEventListener('resize', onViewportResize, { passive: true });
@@ -754,6 +892,16 @@
         resizeObserver = null;
       }
       observedBar = null;
+      if (modalClassObserver) {
+        try { modalClassObserver.disconnect(); } catch (e) { /* ignore */ }
+        modalClassObserver = null;
+      }
+      if (modalBodyObserver) {
+        try { modalBodyObserver.disconnect(); } catch (e) { /* ignore */ }
+        modalBodyObserver = null;
+      }
+      observedModals = new WeakSet();
+      clearBackdropClearances(null);
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('resize', onViewportResize);
       }
@@ -863,6 +1011,13 @@
         if (cliActive) placedRects.push(cliActive.rect);
 
         // Pre-measure rescue pill & toast height so tall right-column popovers leave room when both are open.
+        const openModals = getOpenModals();
+        const hasOpenModal = openModals.length > 0;
+        if (started && hasOpenModal) {
+          for (let i = 0; i < openModals.length; i++) {
+            observeModalEl(openModals[i]);
+          }
+        }
         const rescueEl = resolveEl(entries.get('voice-rescue-pill')) || getDomEl('voice-rescue-pill', '.voice-rescue-pill');
         const rescueVisible = isElVisible(rescueEl, win);
         const rescueRect0 = rescueVisible ? rectOf(rescueEl) : null;
@@ -895,7 +1050,7 @@
           if (rescueRect0 && rescueRect0.height > 0 && rectsIntersectX(r0, rescueRect0)) {
             reserveAbove += Math.round(rescueRect0.height) + OVERLAY_GAP;
           }
-          if (toastRect0 && toastRect0.height > 0 && rectsIntersectX(r0, toastRect0)) {
+          if (!hasOpenModal && toastRect0 && toastRect0.height > 0 && rectsIntersectX(r0, toastRect0)) {
             reserveAbove += Math.round(toastRect0.height) + TOAST_GAP;
           }
           if (pid === 'running-tasks-panel' || pid === 'status-ai-pop') {
@@ -938,10 +1093,60 @@
         }
 
         // 5. Priority 40 #floating-toast
-        if (toastVisible && toastEl) {
-          const defaultToastBottom = liveBottom + 12;
-          applyVerticalOffset(toastEl, placedRects, defaultToastBottom, TOAST_GAP, vh, topSafe, true);
+        const nextCleared = new Set();
+        if (hasOpenModal) {
+          if (toastEl) {
+            if (typeof toastEl.setAttribute === 'function') {
+              toastEl.setAttribute('data-modal-anchor', 'top');
+            }
+            if (toastEl.style) {
+              toastEl.style.bottom = '';
+            }
+          }
+          if (toastVisible && toastEl) {
+            const toastRect = rectOf(toastEl) || toastRect0;
+            const toastHeight = toastRect && toastRect.height > 0 ? Math.ceil(toastRect.height) : 0;
+            const neededTop = toastHeight > 0 ? (MODAL_TOAST_TOP + toastHeight + MODAL_TOAST_GAP) : 0;
+            if (neededTop > 0) {
+              for (let i = 0; i < openModals.length; i++) {
+                const modal = openModals[i];
+                if (!modal || !modal.classList || typeof modal.classList.contains !== 'function' || !modal.classList.contains('modal-backdrop')) {
+                  continue;
+                }
+                const card = typeof modal.querySelector === 'function' ? modal.querySelector('.modal-card') : null;
+                const cardRect = card ? rectOf(card) : null;
+                if (!cardRect || !(cardRect.height > 0)) continue;
+                if (!rectsIntersectX(toastRect, cardRect)) continue;
+                const alreadyCleared = typeof modal.getAttribute === 'function' && modal.getAttribute('data-toast-clearance') === 'top';
+                const naturalTop = vh > 0 ? Math.floor((vh - cardRect.height) / 2) : cardRect.top;
+                const wouldIntersect = alreadyCleared
+                  ? (naturalTop < neededTop || cardRect.top < neededTop)
+                  : (cardRect.top < neededTop);
+                if (wouldIntersect) {
+                  if (typeof modal.setAttribute === 'function') {
+                    modal.setAttribute('data-toast-clearance', 'top');
+                  }
+                  if (modal.style) {
+                    modal.style.paddingTop = neededTop + 'px';
+                  }
+                  clearedBackdrops.add(modal);
+                  nextCleared.add(modal);
+                }
+              }
+            }
+          }
+        } else {
+          if (toastEl && typeof toastEl.removeAttribute === 'function') {
+            toastEl.removeAttribute('data-modal-anchor');
+          }
+          if (toastVisible && toastEl) {
+            const defaultToastBottom = liveBottom + 12;
+            applyVerticalOffset(toastEl, placedRects, defaultToastBottom, TOAST_GAP, vh, topSafe, true);
+          } else if (toastEl && toastEl.style) {
+            toastEl.style.bottom = '';
+          }
         }
+        clearBackdropClearances(nextCleared);
       } finally {
         recalculating = false;
       }
@@ -960,6 +1165,7 @@
       const liveBottom = measureStatusBar();
       const el = toastEl || resolveEl(entries.get('floating-toast')) || getDomEl('floating-toast');
       if (!el || !isElVisible(el, win)) return null;
+      if (getOpenModals().length > 0) return null;
       const vh = viewportHeightOf(win, doc);
       const topSafe = headerHeight() + TOP_SAFE_MARGIN;
       const obstacles = [];
@@ -1008,150 +1214,75 @@
     return sharedBottomLayout;
   }
 
-  // ---- top-edge overlay layout coordinator -------------------------------------------------------------------------------
-  // Measures visible top voice bars (#voice-inline-banner and #voice-recovery-bar) and publishes --ov-voice-banner-h and
-  // --ov-top-banner-h on documentElement so #voice-recovery-bar stacks below #voice-inline-banner and top-docked overlays
-  // (#find-replace-bar, #inline-prompt-bar, #cli-filter-bar) clear both bars. Observers and resize listeners are attached
-  // only while at least one voice bar is visible to keep startup and idle cost minimal.
-
+  // ---- top-edge overlay layout coordinator ----
   function createTopLayout(opts) {
     const o = opts || {};
     const doc = o.doc || (typeof document !== 'undefined' ? document : null);
     const win = o.win || (typeof window !== 'undefined' ? window : null);
-    const ResizeObs = o.ResizeObserver !== undefined
-      ? o.ResizeObserver
-      : (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : (typeof ResizeObserver === 'function' ? ResizeObserver : null));
+    const ResizeObs = resolveObs(o.ResizeObserver, win, 'ResizeObserver');
+    let started = false, resizeObserver = null, observedEls = [], listeningResize = false;
+    let lastTopBannerH = null, lastVoiceBannerH = null, recalculating = false;
 
-    let started = false;
-    let resizeObserver = null;
-    let observedEls = [];
-    let listeningResize = false;
-    let lastTopBannerH = null;
-    let lastVoiceBannerH = null;
-    let recalculating = false;
-
-    function getEl(optKey, id) {
-      if (o[optKey]) return o[optKey];
-      return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
-    }
-
-    function publishProp(prop, px, prev) {
-      if (px === prev) return px;
-      const root = doc && doc.documentElement;
-      if (root && root.style && typeof root.style.setProperty === 'function') {
-        root.style.setProperty(prop, px + 'px');
-      }
-      return px;
-    }
-
-    function onViewportResize() {
-      recalculate();
-    }
+    const getEl = (k, id) => o[k] || (doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null);
+    const pub = (prop, px, prev) => { if (px !== prev) setRootPx(doc, prop, px); return px; };
+    const onResize = () => recalculate();
 
     function detachWatchers() {
-      if (resizeObserver) {
-        try { resizeObserver.disconnect(); } catch (e) { /* ignore */ }
-        resizeObserver = null;
-      }
+      if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) {} resizeObserver = null; }
       observedEls = [];
-      if (listeningResize && win && typeof win.removeEventListener === 'function') {
-        win.removeEventListener('resize', onViewportResize);
-      }
+      if (listeningResize && win && typeof win.removeEventListener === 'function') win.removeEventListener('resize', onResize);
       listeningResize = false;
     }
 
     function syncWatchers(targets) {
-      if (!targets.length) {
-        detachWatchers();
-        return;
-      }
+      if (!targets.length) { detachWatchers(); return; }
       if (!listeningResize && win && typeof win.addEventListener === 'function') {
-        win.addEventListener('resize', onViewportResize, { passive: true });
+        win.addEventListener('resize', onResize, { passive: true });
         listeningResize = true;
       }
       if (!ResizeObs) return;
-      const sameTargets = resizeObserver &&
-        observedEls.length === targets.length &&
-        targets.every((el, idx) => observedEls[idx] === el);
-      if (sameTargets) return;
-      if (resizeObserver) {
-        try { resizeObserver.disconnect(); } catch (e) { /* ignore */ }
-      }
+      if (resizeObserver && observedEls.length === targets.length && targets.every((el, i) => observedEls[i] === el)) return;
+      if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) {} }
       try {
-        resizeObserver = new ResizeObs(() => {
-          recalculate();
-        });
-        for (let i = 0; i < targets.length; i++) {
-          resizeObserver.observe(targets[i]);
-        }
+        resizeObserver = new ResizeObs(onResize);
+        targets.forEach((el) => resizeObserver.observe(el));
         observedEls = targets.slice();
-      } catch (e) {
-        resizeObserver = null;
-        observedEls = [];
-      }
+      } catch (e) { resizeObserver = null; observedEls = []; }
     }
 
     function recalculate() {
-      if (recalculating) {
-        return {
-          bannerHeight: lastVoiceBannerH || 0,
-          recoveryHeight: 0,
-          topBannerHeight: lastTopBannerH || 0
-        };
-      }
+      if (recalculating) return { bannerHeight: lastVoiceBannerH || 0, recoveryHeight: 0, topBannerHeight: lastTopBannerH || 0 };
       recalculating = true;
       try {
         const bannerEl = getEl('voiceBanner', 'voice-inline-banner');
         const recoveryEl = getEl('voiceRecoveryBar', 'voice-recovery-bar');
-        const bannerVisible = isElVisible(bannerEl, win);
-        const recoveryVisible = isElVisible(recoveryEl, win);
-
-        if (!bannerVisible && !recoveryVisible) {
-          lastVoiceBannerH = publishProp(VOICE_BANNER_HEIGHT_PROP, 0, lastVoiceBannerH);
-          lastTopBannerH = publishProp(TOP_BANNER_PROP, 0, lastTopBannerH);
+        const bannerVis = isElVisible(bannerEl, win);
+        const recoveryVis = isElVisible(recoveryEl, win);
+        if (!bannerVis && !recoveryVis) {
+          lastVoiceBannerH = pub(VOICE_BANNER_HEIGHT_PROP, 0, lastVoiceBannerH);
+          lastTopBannerH = pub(TOP_BANNER_PROP, 0, lastTopBannerH);
           detachWatchers();
           return { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0 };
         }
-
-        const bannerH = bannerVisible ? measureBarHeight(bannerEl, win) : 0;
-        const recoveryH = recoveryVisible ? measureBarHeight(recoveryEl, win) : 0;
-        let topBannerH = 0;
-        if (bannerH > 0 && recoveryH > 0) {
-          topBannerH = bannerH + OVERLAY_GAP + recoveryH;
-        } else if (bannerH > 0) {
-          topBannerH = bannerH;
-        } else if (recoveryH > 0) {
-          topBannerH = OVERLAY_GAP + recoveryH;
-        }
-
-        lastVoiceBannerH = publishProp(VOICE_BANNER_HEIGHT_PROP, bannerH, lastVoiceBannerH);
-        lastTopBannerH = publishProp(TOP_BANNER_PROP, topBannerH, lastTopBannerH);
-
-        const activeTargets = [];
-        if (bannerVisible && bannerEl) activeTargets.push(bannerEl);
-        if (recoveryVisible && recoveryEl) activeTargets.push(recoveryEl);
-        syncWatchers(activeTargets);
-
+        const bannerH = bannerVis ? measureBarHeight(bannerEl, win) : 0;
+        const recoveryH = recoveryVis ? measureBarHeight(recoveryEl, win) : 0;
+        const topBannerH = bannerH && recoveryH ? bannerH + OVERLAY_GAP + recoveryH : bannerH || (recoveryH ? OVERLAY_GAP + recoveryH : 0);
+        lastVoiceBannerH = pub(VOICE_BANNER_HEIGHT_PROP, bannerH, lastVoiceBannerH);
+        lastTopBannerH = pub(TOP_BANNER_PROP, topBannerH, lastTopBannerH);
+        const targets = [];
+        if (bannerVis && bannerEl) targets.push(bannerEl);
+        if (recoveryVis && recoveryEl) targets.push(recoveryEl);
+        syncWatchers(targets);
         return { bannerHeight: bannerH, recoveryHeight: recoveryH, topBannerHeight: topBannerH };
       } finally {
         recalculating = false;
       }
     }
 
-    function start() {
-      started = true;
-      return recalculate();
-    }
-
-    function stop() {
-      started = false;
-      detachWatchers();
-    }
-
     return {
-      start: start,
-      stop: stop,
-      recalculate: recalculate,
+      start: () => { started = true; return recalculate(); },
+      stop: () => { started = false; detachWatchers(); },
+      recalculate,
       notifyChange: recalculate,
       notifyOpen: recalculate,
       notifyClose: recalculate,
@@ -1162,40 +1293,14 @@
   }
 
   let sharedTopLayout = null;
-  function getTopLayout() {
-    if (!sharedTopLayout) {
-      sharedTopLayout = createTopLayout();
-    }
-    return sharedTopLayout;
-  }
+  const getTopLayout = () => (sharedTopLayout || (sharedTopLayout = createTopLayout()));
 
   const api = {
-    DEAD_ZONE: DEAD_ZONE,
-    HOT_ZONE: HOT_ZONE,
-    HOT_DWELL_MS: HOT_DWELL_MS,
-    HOT_LEAVE_MS: HOT_LEAVE_MS,
-    INTENT_MS: INTENT_MS,
-    AWAY_CLASS: AWAY_CLASS,
-    FOOTER_PINS: FOOTER_PINS,
-    ZEN_FOOTER_PINS: ZEN_FOOTER_PINS,
-    HEADER_PINS: HEADER_PINS,
-    OVERLAY_GAP: OVERLAY_GAP,
-    TOAST_GAP: TOAST_GAP,
-    POPOVER_GAP: POPOVER_GAP,
-    LIVE_BOTTOM_PROP: LIVE_BOTTOM_PROP,
-    TOP_BANNER_PROP: TOP_BANNER_PROP,
-    VOICE_BANNER_HEIGHT_PROP: VOICE_BANNER_HEIGHT_PROP,
-    coverage: coverage,
-    insets: insets,
-    hotZoneOf: hotZoneOf,
-    movedFar: movedFar,
-    isNavigationKey: isNavigationKey,
-    measureBarHeight: measureBarHeight,
-    rectsIntersectX: rectsIntersectX,
-    computeStackedBottom: computeStackedBottom,
-    create: create,
-    createBottomLayout: createBottomLayout,
-    createTopLayout: createTopLayout,
+    DEAD_ZONE, HOT_ZONE, HOT_DWELL_MS, HOT_LEAVE_MS, INTENT_MS, AWAY_CLASS,
+    FOOTER_PINS, ZEN_FOOTER_PINS, HEADER_PINS, OVERLAY_GAP, TOAST_GAP, POPOVER_GAP,
+    LIVE_BOTTOM_PROP, TOP_BANNER_PROP, VOICE_BANNER_HEIGHT_PROP,
+    coverage, insets, hotZoneOf, movedFar, isNavigationKey, measureBarHeight,
+    rectsIntersectX, computeStackedBottom, create, createBottomLayout, createTopLayout,
     get bottomLayout() { return getBottomLayout(); },
     get topLayout() { return getTopLayout(); },
     current: null
