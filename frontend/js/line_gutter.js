@@ -349,6 +349,7 @@
   function resetCanvasCache(st) {
     st.canvasSig = '';
     st.canvasFont = '';
+    st.canvasFontNorm = '';
     st.asciiWidths = null;
     if (st.glyphWidths) st.glyphWidths.clear();
     st.spaceWidth = 0;
@@ -358,8 +359,9 @@
 
   function ensureCanvasFont(ctx, st, style, sig) {
     if (st.canvasSig === sig && st.asciiWidths) {
-      if (st.canvasFont && ctx.font !== st.canvasFont) {
+      if (st.canvasFont && ctx.font !== (st.canvasFontNorm || st.canvasFont)) {
         ctx.font = st.canvasFont;
+        st.canvasFontNorm = ctx.font;
       }
       return;
     }
@@ -370,6 +372,7 @@
     const fontSpec = fontStyle + ' ' + fontWeight + ' ' + fontSize + ' ' + fontFamily;
     ctx.font = fontSpec;
     st.canvasFont = fontSpec;
+    st.canvasFontNorm = ctx.font;
     st.canvasSig = sig;
     st.asciiWidths = new Float64Array(128).fill(-1);
     if (!st.glyphWidths) st.glyphWidths = new Map();

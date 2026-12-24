@@ -82,6 +82,7 @@ export {
   findZIndexViolationsInJs,
   parseRadiusTokens,
   parseZIndexTokens,
+  splitCssSelectorList,
 } from './rules/02_css_tokens.mjs';
 export {
   checkFrontendAssetManifest,

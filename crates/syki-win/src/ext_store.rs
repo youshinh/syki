@@ -43,16 +43,12 @@ pub fn safe_mode_from_args() -> bool {
 
 impl ExtRoots {
     pub fn new(portable_dir: Option<PathBuf>, data_dir: PathBuf, safe_mode: bool) -> Self {
-        let canon_portable = portable_dir
-            .as_deref()
-            .and_then(|p| std::fs::canonicalize(p).ok());
-        let canon_data = std::fs::canonicalize(&data_dir).ok();
         Self {
             portable_dir,
             data_dir,
             safe_mode,
-            canon_portable_dir: Arc::new(Mutex::new(canon_portable)),
-            canon_data_dir: Arc::new(Mutex::new(canon_data)),
+            canon_portable_dir: Arc::new(Mutex::new(None)),
+            canon_data_dir: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -927,5 +923,30 @@ mod tests {
 
         let no_portable = ExtRoots::new(None, tmp.data.clone(), false);
         assert_eq!(no_portable.active_plugins_dir(), tmp.data.join("plugins"));
+    }
+
+    #[test]
+    fn ext_roots_new_defers_canonicalization_until_first_resolution() {
+        let tmp = TempRoots::new("lazy_canonicalize");
+        std::fs::write(tmp.data.join("user.css"), b"body { color: red; }").unwrap();
+
+        let roots = ExtRoots::new(Some(tmp.portable.clone()), tmp.data.clone(), false);
+        assert!(
+            roots.canon_portable_dir.lock().unwrap().is_none(),
+            "ExtRoots::new must not eagerly canonicalize portable_dir"
+        );
+        assert!(
+            roots.canon_data_dir.lock().unwrap().is_none(),
+            "ExtRoots::new must not eagerly canonicalize data_dir"
+        );
+
+        let resp = roots
+            .resolve_ext_request("/__ext/user.css", "GET", None)
+            .expect("should resolve user.css lazily");
+        assert_eq!(resp.status, 200);
+        assert!(
+            roots.canon_data_dir.lock().unwrap().is_some(),
+            "data_dir should be canonicalized lazily on resolution"
+        );
     }
 }

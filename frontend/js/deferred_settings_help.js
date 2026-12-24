@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, updateCheckAtStartup, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, updateCheckAtStartup, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
     } = H;
 
   async function refreshSendToStatus() {
@@ -348,6 +348,7 @@
           installBtn: 'btn-lite-install',
           cancelBtn: 'btn-lite-cancel',
           removeBtn: 'btn-lite-remove',
+          progress: 'lite-local-progress',
           feedback: 'lite-local-feedback',
         },
         rpc: {
@@ -374,11 +375,19 @@
           if (els.installBtn) els.installBtn.disabled = downloading;
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = downloading;
           setVisible(els.cancelBtn, downloading);
+          if (els.progEl) {
+            setVisible(els.progEl, downloading);
+            els.progEl.value = downloading ? (S.liteDownloadPct || 0) : 0;
+          }
           if (downloading) setVisible(els.removeBtn, false);
           return true;
         },
         onNoBackend(els, { setVisible }) {
           setVisible(els.removeBtn, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
           if (!downloading && els.statusEl && st) {
@@ -390,6 +399,10 @@
               els.statusEl.textContent = tr(readyOffline ? 'liteStatusInstalled' : 'liteStatusMissing');
             }
             setVisible(els.removeBtn, anyLiteModelInstalled && !downloading);
+            if (els.progEl) {
+              setVisible(els.progEl, false);
+              els.progEl.value = 0;
+            }
           }
         },
         onRefreshError(_err, els, { setVisible }) {
@@ -397,6 +410,10 @@
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
           setVisible(els.cancelBtn, false);
           setVisible(els.removeBtn, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           if (els.statusEl) els.statusEl.classList.remove('is-installed');
           refreshStatusAI();
         },
@@ -428,14 +445,10 @@
         canRefreshAfterError(els, backend) {
           return Boolean(typeof refreshLiteLocalUi === 'function' && els.box && backend && backend.getLiteStatus);
         },
-        onProgress(els, { stage, done, total, message, setDownloadPct, tr }) {
-          const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
-          setDownloadPct(pct);
-          const mb = Math.round((done || 0) / (1024 * 1024));
-          if (els.statusEl) els.statusEl.textContent = tr('liteDownloadProgress', { stage: message || stage || '', pct, mb });
+        onProgressRendered(_els, { pct, text }) {
           if (S.liteInstallFromAskBar || isAskBarOpen()) {
             setInlinePromptChoiceState(true);
-            setInlineLiteInstallUi({ active: true, pct, statusText: tr('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
+            setInlineLiteInstallUi({ active: true, pct, statusText: text });
           }
           refreshStatusAI();
         },
@@ -446,8 +459,8 @@
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
           return { fromAskBar, updateInline };
         },
-        onDone(els, { message, terminalCtx, tr, showToast, invalidateCapabilities }) {
-          if (els.statusEl) els.statusEl.textContent = tr('liteDownloadCompleted', { name: message || 'syki-lite' });
+        onDone(els, { terminalCtx, tr, showToast, invalidateCapabilities }) {
+          if (els.statusEl) els.statusEl.textContent = tr('liteStatusInstalled');
           if (terminalCtx.fromAskBar) {
             commitSykiLiteConfig();
           }
@@ -520,6 +533,7 @@
           installBtn: 'btn-diagram-install',
           cancelBtn: 'btn-diagram-cancel',
           removeBtn: 'btn-diagram-remove',
+          progress: 'diagram-local-progress',
           feedback: 'diagram-local-feedback',
           busyNote: 'diagram-local-busy-note',
         },
@@ -549,10 +563,18 @@
             setVisible(els.cancelBtn, true);
             setVisible(els.removeBtn, false);
             setVisible(els.busyNote, false);
+            if (els.progEl) {
+              setVisible(els.progEl, true);
+              els.progEl.value = S.diagramDownloadPct || 0;
+            }
             syncDiagramEnabledToggleUi(false);
             return false;
           }
           setVisible(els.cancelBtn, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           return true;
         },
         onNoBackend(els, { preserveStatus, setVisible, tr }) {
@@ -569,6 +591,10 @@
           }
           setVisible(els.removeBtn, installed);
           setVisible(els.busyNote, busyWithLite && !installed);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           syncDiagramEnabledToggleUi(installed);
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
@@ -600,6 +626,10 @@
           }
           setVisible(els.removeBtn, false);
           setVisible(els.busyNote, busyNow);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           syncDiagramEnabledToggleUi(S.diagramModelInstalled === true);
         },
         canStartInstall(_els, startOpts) {
@@ -642,16 +672,11 @@
           refreshStatusAI();
           return false;
         },
-        onProgress(els, { done, total, setDownloadPct, tr }) {
-          const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
-          setDownloadPct(pct);
-          const mb = Math.round((done || 0) / (1024 * 1024));
-          const progressText = tr('sykiDiagramInstallProgress', { pct, mb });
-          if (els.statusEl) els.statusEl.textContent = progressText;
+        onProgressRendered(_els, { pct, text }) {
           const updateInline = S.diagramInstallFromAskBar || (isAskBarOpen() && Boolean(S.currentInlinePromptContext && S.currentInlinePromptContext.diagramMode));
           if (updateInline) {
             if (S.inlinePromptDiagramSetup) S.inlinePromptDiagramSetup.classList.remove('hidden');
-            setInlineDiagramInstallUi({ active: true, pct, statusText: progressText });
+            setInlineDiagramInstallUi({ active: true, pct, statusText: text });
           }
           refreshStatusAI();
         },
@@ -830,6 +855,41 @@
       if (typeof o.pct === 'number') S.inlinePromptDiagramBar.value = o.pct;
     }
     if (S.btnInlineDiagramCancel) S.btnInlineDiagramCancel.classList.toggle('hidden', !active);
+  }
+
+  function reopenAskBarForDownload(kind) {
+    const isDiagram = kind === 'diagram' || (!S.liteDownloading && S.diagramDownloading);
+    if (!isAskBarOpen()) {
+      openInlinePromptBar();
+    }
+    if (isDiagram) {
+      if (S.currentInlinePromptContext) S.currentInlinePromptContext.diagramMode = true;
+      syncInlinePromptDiagramState();
+      const pct = (typeof S.diagramDownloadPct === 'number' && Number.isFinite(S.diagramDownloadPct)) ? S.diagramDownloadPct : 0;
+      const statusText = (S.inlinePromptDiagramStatus && S.inlinePromptDiagramStatus.textContent)
+        ? undefined
+        : t('sykiDiagramInstallPreparing');
+      setInlineDiagramInstallUi({ active: true, pct, statusText });
+      if (S.btnInlineDiagramCancel && !S.btnInlineDiagramCancel.classList.contains('hidden')) {
+        S.btnInlineDiagramCancel.focus();
+      }
+      return;
+    }
+    if (S.currentInlinePromptContext) S.currentInlinePromptContext.diagramMode = false;
+    syncInlinePromptDiagramState();
+    setInlinePromptSetupState(false);
+    setInlinePromptChoiceState(true);
+    if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = true;
+    const pct = (typeof S.liteDownloadPct === 'number' && Number.isFinite(S.liteDownloadPct)) ? S.liteDownloadPct : 0;
+    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+    const model = (preset && preset.defaultModel) || 'syki-lite-v7';
+    const statusText = (S.inlinePromptLiteStatus && S.inlinePromptLiteStatus.textContent)
+      ? undefined
+      : t('aiChoiceLitePreparing', { model });
+    setInlineLiteInstallUi({ active: true, pct, statusText });
+    if (S.btnAiChoiceLiteCancel && !S.btnAiChoiceLiteCancel.classList.contains('hidden')) {
+      S.btnAiChoiceLiteCancel.focus();
+    }
   }
 
   async function startDiagramInstallFromAskBar() {
@@ -1198,6 +1258,7 @@
           installBtn: 'btn-pii-filter-install',
           cancelBtn: 'btn-pii-filter-cancel',
           removeBtn: 'btn-pii-filter-remove',
+          progress: 'pii-filter-progress',
           feedback: 'pii-filter-feedback',
         },
         rpc: {
@@ -1213,8 +1274,12 @@
         beforeRefresh(els) {
           return Boolean(els.statusEl && els.installBtn);
         },
-        onNoBackend(els, { tr }) {
+        onNoBackend(els, { setVisible, tr }) {
           els.statusEl.textContent = tr('piiFilterStatusNoBackend');
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
         },
         applyStatus(st, els, { preserveStatus, setDownloading, setVisible, tr }) {
           const downloading = Boolean(st && st.downloading);
@@ -1223,9 +1288,14 @@
             setVisible(els.installBtn, false);
             setVisible(els.cancelBtn, true);
             setVisible(els.removeBtn, false);
+            setVisible(els.progEl, true);
             return;
           }
           setVisible(els.cancelBtn, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           if (st && st.available) {
             if (!preserveStatus) {
               const mb = st.size_bytes ? (st.size_bytes / (1024 * 1024)).toFixed(1) : '127.4';
@@ -1245,11 +1315,6 @@
             els.installBtn.disabled = false;
             setVisible(els.removeBtn, false);
           }
-        },
-        onProgress(els, { stage, done, total, setDownloadPct, tr }) {
-          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-          setDownloadPct(pct);
-          if (els.statusEl) els.statusEl.textContent = `${tr('piiFilterStatusDownloading')} (${stage}: ${pct}%)`;
         },
         onCanceled(els, { setVisible }) {
           setVisible(els.installBtn, true);
@@ -1960,6 +2025,8 @@
         if (!S.config.general) return;
         S.config.general.cloudConsent = {};
         renderCloudConsentRow();
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.notifyUserEdit === 'function') ctrl.notifyUserEdit();
         showMessage(t('cloudConsentForgotten'), 4000);
       };
     }
@@ -2765,7 +2832,7 @@
       refreshGhostLocalUi,
       refreshDecisionLocalUi, checkDiagramModelInstalled, refreshLiteLocalUi,
       syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-      setInlineDiagramInstallUi, refreshDiagramLocalUi,
+      setInlineDiagramInstallUi, reopenAskBarForDownload, refreshDiagramLocalUi,
     };
   }
 
