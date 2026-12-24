@@ -575,3 +575,415 @@ function extractFunction(src, headerRe) {
 
   console.log(`PASS: speech catalog i18n coverage verified for ${allBackendIds.length} Windows/macOS catalog IDs`);
 }
+
+// 5. Command Bar presets localization (EN & JA) and empty static #cli-snippets datalist
+{
+  const { loadI18n } = require('./helpers/vm_harness.js');
+  const fullI18N = loadI18n(path.join(REPO_ROOT, 'frontend', 'js'));
+  const jpRe = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
+
+  const cliBarHtml = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'partials', 'cli-filter-bar.html'), 'utf8');
+  assert.match(cliBarHtml, /<datalist\s+id="cli-snippets">\s*<\/datalist>/, 'cli-filter-bar.html #cli-snippets datalist must not duplicate static <option> items');
+
+  const presetsMatch = llmBarsSrc.match(/const\s+CLI_PRESET_SNIPPETS\s*=\s*\[[\s\S]*?\];/);
+  assert.ok(presetsMatch, 'CLI_PRESET_SNIPPETS must exist in deferred_llm_bars.js');
+  const cliPresetLabelSrc = extractFunction(llmBarsSrc, /function\s+cliPresetLabel\s*\(/);
+  const cliPresetSnippetsSrc = extractFunction(llmBarsSrc, /function\s+cliPresetSnippets\s*\(/);
+  const commandPresetItemsSrc = extractFunction(llmBarsSrc, /function\s+commandPresetItems\s*\(/);
+  const refreshCliSnippetsSrc = extractFunction(llmBarsSrc, /function\s+refreshCliSnippetsDatalist\s*\(/);
+
+  const makeFullTranslator = (lang) => (key, vars) => {
+    let s = (fullI18N[lang] && fullI18N[lang][key]) || key;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+    }
+    return s;
+  };
+
+  for (const lang of ['en', 'ja']) {
+    const t = makeFullTranslator(lang);
+    const datalist = makeNode('datalist', 'cli-snippets');
+    const ctx = {
+      document: {
+        getElementById: (id) => (id === 'cli-snippets' ? datalist : null),
+        createElement: (tag) => makeNode(tag),
+      },
+      localStorage: { getItem: () => null },
+      t,
+    };
+
+    const presets = vm.runInNewContext(
+      `${presetsMatch[0]}\n${cliPresetLabelSrc}\n${cliPresetSnippetsSrc}\n${commandPresetItemsSrc}\n${refreshCliSnippetsSrc}\nrefreshCliSnippetsDatalist();\nCLI_PRESET_SNIPPETS;`,
+      ctx
+    );
+
+    assert.equal(presets.length, 17, `${lang}: CLI_PRESET_SNIPPETS has 17 presets`);
+    assert.equal(datalist.children.length, 17, `${lang}: #cli-snippets populated with 17 localized options`);
+    for (let i = 0; i < presets.length; i++) {
+      const p = presets[i];
+      const opt = datalist.children[i];
+      assert.ok(p.labelKey && !p.label, `${lang}: preset ${p.value} must use labelKey instead of hardcoded label`);
+      assert.equal(opt.value, p.value);
+      assert.equal(opt.label, fullI18N[lang][p.labelKey], `${lang}: option label matches i18n.${p.labelKey}`);
+      if (lang === 'en') {
+        assert.ok(!jpRe.test(opt.label), `EN Command Bar preset must not contain Japanese: ${opt.label}`);
+      } else {
+        assert.ok(!/\([A-Za-z][^()]*\)\s*$/.test(opt.label), `JA Command Bar preset must not append English parenthetical duplicate: ${opt.label}`);
+      }
+    }
+  }
+  assert.match(appSrc, /refreshCliSnippetsDatalist\s*\(\s*\)/, 'app.js must refresh #cli-snippets on language change');
+  console.log('PASS: Command Bar 17 presets localize cleanly in EN and JA without static HTML duplication');
+}
+
+// 6. Agent Launcher hints localization (EN & JA, Windows & macOS, agy prose vs cc/codex shell commands)
+{
+  const { loadI18n } = require('./helpers/vm_harness.js');
+  const fullI18N = loadI18n(path.join(REPO_ROOT, 'frontend', 'js'));
+  const TP = require(path.join(REPO_ROOT, 'frontend', 'js', 'terminal_pane.js'));
+
+  const agyPreset = TP.DEFAULT_PRESETS.find((p) => p.id === 'agy');
+  const ccPreset = TP.DEFAULT_PRESETS.find((p) => p.id === 'cc');
+  const codexPreset = TP.DEFAULT_PRESETS.find((p) => p.id === 'codex');
+  assert.ok(agyPreset && agyPreset.installGuideKey === 'agentPresetAgyInstallGuide' && !agyPreset.installCmd && !agyPreset.copyableCmd, 'agy uses localized prose installGuideKey without installCmd/copyableCmd');
+  assert.equal(ccPreset.installCmd, 'npm install -g @anthropic-ai/claude-code');
+  assert.equal(ccPreset.copyableCmd, 'npm install -g @anthropic-ai/claude-code');
+  assert.equal(codexPreset.installCmd, 'npm install -g @openai/codex');
+  assert.equal(codexPreset.copyableCmd, 'npm install -g @openai/codex');
+
+  function makeTermNode(tag) {
+    const classSet = new Set();
+    const attrs = {};
+    const node = {
+      tagName: String(tag || 'div').toUpperCase(),
+      id: '',
+      textContent: '',
+      value: '',
+      title: '',
+      disabled: false,
+      style: {},
+      children: [],
+      classList: {
+        add: (...cs) => cs.forEach((c) => classSet.add(c)),
+        remove: (...cs) => cs.forEach((c) => classSet.delete(c)),
+        contains: (c) => classSet.has(c),
+        toggle: (c, force) => {
+          const want = force === undefined ? !classSet.has(c) : !!force;
+          if (want) classSet.add(c); else classSet.delete(c);
+          return want;
+        },
+      },
+      get className() { return [...classSet].join(' '); },
+      set className(v) {
+        classSet.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      set innerHTML(v) { if (v === '') node.children = []; },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      appendChild: (c) => { node.children.push(c); return c; },
+      removeChild: (c) => {
+        const idx = node.children.indexOf(c);
+        if (idx >= 0) node.children.splice(idx, 1);
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      focus: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    return node;
+  }
+
+  function findByClass(node, cls) {
+    if (!node) return null;
+    if (node.classList && node.classList.contains(cls)) return node;
+    for (const c of (node.children || [])) {
+      const found = findByClass(c, cls);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  for (const isMac of [false, true]) {
+    for (const lang of ['en', 'ja']) {
+      const root = makeTermNode('div');
+      const doc = {
+        createElement: (tag) => makeTermNode(tag),
+        body: makeTermNode('body'),
+        documentElement: { lang },
+      };
+      const win = {
+        I18N: fullI18N,
+        SykiPlatform: { isMac },
+        localStorage: { getItem: () => null, setItem: () => {} },
+        navigator: { platform: isMac ? 'MacIntel' : 'Win32' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['shell']),
+        ptyListSessions: async () => '[]',
+        getDefaultWorkDir: async () => '/tmp',
+      };
+      const t = (key, vars) => {
+        let s = (fullI18N[lang] && fullI18N[lang][key]) || key;
+        if (vars) {
+          for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+        }
+        return s;
+      };
+      const ctrl = TP.createController({ doc, win, backend, getLanguage: () => lang, t });
+      await ctrl.openPane(root);
+
+      const cliRow = findByClass(root, 'agent-preset-grid');
+      const presetGuideMsg = findByClass(root, 'agent-preset-guidance-msg');
+      const presetGuideCmd = findByClass(root, 'agent-preset-guidance-cmd');
+      const presetGuideActions = findByClass(root, 'agent-preset-guidance-actions');
+      const copyInstallBtn = presetGuideActions && presetGuideActions.children[0];
+      assert.ok(cliRow && presetGuideMsg && presetGuideCmd && copyInstallBtn, `${lang}/${isMac}: launcher guide elements mounted`);
+
+      // Select Agy (index 2 on both Windows and macOS)
+      cliRow.children[2].onclick();
+      const expectedGuideKey = isMac ? 'agentPresetUnavailableGuideMac' : 'agentPresetUnavailableGuide';
+      assert.equal(presetGuideMsg.textContent, fullI18N[lang][expectedGuideKey].replace('{preset}', 'Agy'));
+      assert.equal(presetGuideCmd.textContent, fullI18N[lang].agentPresetAgyInstallGuide);
+      assert.ok(!presetGuideCmd.textContent.includes('Install: ') && !presetGuideCmd.textContent.includes('インストール例:'), `${lang}/${isMac}: agy prose guidance is not wrapped in agentPresetInstallCmd`);
+      assert.equal(copyInstallBtn.classList.contains('hidden'), true, `${lang}/${isMac}: agy hides copy button`);
+
+      // Select Claude Code (index 0): shell installCmd + copy button preserved
+      cliRow.children[0].onclick();
+      assert.equal(
+        presetGuideCmd.textContent,
+        fullI18N[lang].agentPresetInstallCmd.replace('{cmd}', 'npm install -g @anthropic-ai/claude-code')
+      );
+      assert.equal(copyInstallBtn.classList.contains('hidden'), false, `${lang}/${isMac}: cc shows copy button`);
+      assert.equal(
+        copyInstallBtn.getAttribute('aria-label'),
+        `${fullI18N[lang].agentPresetCopyCmd} npm install -g @anthropic-ai/claude-code`
+      );
+    }
+  }
+  console.log('PASS: Agent Launcher agy prose guidance, macOS fallback, and cc/codex copy commands localize cleanly in EN and JA');
+}
+
+// 7. CLI error tabs localization (EN & JA, non-zero exit & exception paths)
+{
+  const { loadI18n } = require('./helpers/vm_harness.js');
+  const fullI18N = loadI18n(path.join(REPO_ROOT, 'frontend', 'js'));
+  const execCliSrc = extractFunction(llmBarsSrc, /async\s+function\s+executeCliFilter\s*\(/);
+  assert.ok(!execCliSrc.includes('# CLI Execution Error') && !execCliSrc.includes('# CLI Execution Exception'), 'executeCliFilter must not hardcode English error tab headings');
+  assert.ok(!execCliSrc.includes('> **Tip**:') && !execCliSrc.includes('> **ヒント**:'), 'executeCliFilter must not hardcode inline error tab tips');
+
+  const makeFullTranslator = (lang) => (key, vars) => {
+    let s = (fullI18N[lang] && fullI18N[lang][key]) || key;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+    }
+    return s;
+  };
+
+  for (const lang of ['en', 'ja']) {
+    const t = makeFullTranslator(lang);
+    const createdTabs = [];
+    const messages = [];
+
+    // Non-zero exit code with stderr & stdout
+    {
+      const cliFilterInput = { value: 'jq .', disabled: false };
+      const ctx = {
+        S: {
+          config: { general: { language: lang }, cli: { openErrorInNewTab: true } },
+          isAiCliMode: false,
+          cliFilterInput,
+          btnCliFilterSend: { disabled: false },
+          cliFilterBar: makeNode('div', 'cli-filter-bar'),
+        },
+        isCliFilterRunning: false,
+        isAiCliGenerating: false,
+        activeCliReqId: null,
+        window: {
+          backend: {
+            runCommandFilter: async () => ({ exitCode: 2, error: 'parse error', output: 'partial out' }),
+          },
+          __cliCallbacks: new Map(),
+        },
+        updateCliFilterBarModeUI: () => {},
+        getTabIdForEditor: () => 1,
+        genReqId: (p) => `${p}1`,
+        getActiveEditor: () => ({ value: 'hello', selectionStart: 0, selectionEnd: 0 }),
+        getActiveTab: () => ({ id: 1, path: '/tmp/note.md' }),
+        getFormattedDateTime: () => '2026-12-23 07:00',
+        createTab: (title, content) => {
+          const tab = { id: createdTabs.length + 1, title, content };
+          createdTabs.push(tab);
+          return tab;
+        },
+        selectTab: () => {},
+        showMessage: (msg) => messages.push(msg),
+        reopenCliFilterAfterError: () => {},
+        resetCliFilterUI: () => {},
+        t,
+        Date,
+        Math,
+        Promise,
+      };
+      createdTabs.length = 0;
+      await vm.runInNewContext(`${execCliSrc}\nexecuteCliFilter();`, ctx);
+      assert.equal(createdTabs.length, 1, `${lang}: error tab created on non-zero exit`);
+      assert.equal(createdTabs[0].title, t('cliErrorTabTitle', { cmd: 'jq .' }));
+      assert.ok(createdTabs[0].content.includes(`# ${t('cliErrorTabHeading')}`));
+      assert.ok(createdTabs[0].content.includes(`- **${t('cliErrorTabCommand')}**: \`jq .\``));
+      assert.ok(createdTabs[0].content.includes(`- **${t('cliErrorTabExitCode')}**: \`2\``));
+      assert.ok(createdTabs[0].content.includes(`- **${t('cliErrorTabTimestamp')}**: 2026-12-23 07:00`));
+      assert.ok(createdTabs[0].content.includes(`## ${t('cliErrorTabStderrHeading')}`));
+      assert.ok(createdTabs[0].content.includes(`## ${t('cliErrorTabStdoutHeading')}`));
+      assert.ok(createdTabs[0].content.includes(t('cliErrorTabTip')));
+    }
+
+    // Exception path
+    {
+      const cliFilterInput = { value: 'jq .', disabled: false };
+      const ctx = {
+        S: {
+          config: { general: { language: lang }, cli: { openErrorInNewTab: true } },
+          isAiCliMode: false,
+          cliFilterInput,
+          btnCliFilterSend: { disabled: false },
+          cliFilterBar: makeNode('div', 'cli-filter-bar'),
+        },
+        isCliFilterRunning: false,
+        isAiCliGenerating: false,
+        activeCliReqId: null,
+        window: {
+          backend: {
+            runCommandFilter: async () => { throw new Error('boom'); },
+          },
+          __cliCallbacks: new Map(),
+        },
+        updateCliFilterBarModeUI: () => {},
+        getTabIdForEditor: () => 1,
+        genReqId: (p) => `${p}2`,
+        getActiveEditor: () => ({ value: 'hello', selectionStart: 0, selectionEnd: 0 }),
+        getActiveTab: () => ({ id: 1, path: '/tmp/note.md' }),
+        getFormattedDateTime: () => '2026-12-23 07:00',
+        createTab: (title, content) => {
+          const tab = { id: createdTabs.length + 1, title, content };
+          createdTabs.push(tab);
+          return tab;
+        },
+        selectTab: () => {},
+        showMessage: (msg) => messages.push(msg),
+        reopenCliFilterAfterError: () => {},
+        resetCliFilterUI: () => {},
+        t,
+        Date,
+        Math,
+        Promise,
+      };
+      createdTabs.length = 0;
+      await vm.runInNewContext(`${execCliSrc}\nexecuteCliFilter();`, ctx);
+      assert.equal(createdTabs.length, 1, `${lang}: exception error tab created`);
+      assert.equal(createdTabs[0].title, t('cliErrorTabTitle', { cmd: 'cli-exception' }));
+      assert.ok(createdTabs[0].content.includes(`# ${t('cliErrorTabExceptionHeading')}`));
+      assert.ok(createdTabs[0].content.includes(`- **${t('cliErrorTabError')}**: \`boom\``));
+      assert.ok(createdTabs[0].content.includes(`## ${t('cliErrorTabExceptionDetails')}`));
+      assert.ok(createdTabs[0].content.includes(t('cliErrorTabTip')));
+    }
+  }
+  console.log('PASS: CLI error tabs localize title, headings, labels, and tip cleanly in EN and JA');
+}
+
+// 8. Diagram export fallback toasts localization (EN & JA)
+{
+  const { loadI18n } = require('./helpers/vm_harness.js');
+  const fullI18N = loadI18n(path.join(REPO_ROOT, 'frontend', 'js'));
+  const copyPngSrc = extractFunction(appSrc, /async\s+function\s+copyMermaidDiagramAsPng\s*\(/);
+  const renderImgSrc = extractFunction(appSrc, /async\s+function\s+renderMermaidToImage\s*\(/);
+
+  const makeFullTranslator = (lang) => (key, vars) => {
+    let s = (fullI18N[lang] && fullI18N[lang][key]) || key;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+    }
+    return s;
+  };
+
+  for (const lang of ['en', 'ja']) {
+    const t = makeFullTranslator(lang);
+
+    // 8a. copyMermaidDiagramAsPng clipboard fallback toast
+    {
+      const shown = [];
+      let downloaded = null;
+      const ctx = {
+        rasterizeMermaidSvgToCanvas: async () => ({ fakeCanvas: true }),
+        writeCanvasPngToClipboard: async () => false,
+        downloadCanvasAsPng: (_c, name) => { downloaded = name; },
+        showMessage: (msg, ms) => shown.push({ msg, ms }),
+        t,
+        console,
+      };
+      await vm.runInNewContext(`${copyPngSrc}\ncopyMermaidDiagramAsPng({});`, ctx);
+      assert.equal(downloaded, 'diagram.png');
+      assert.equal(shown.length, 1);
+      assert.equal(shown[0].msg, fullI18N[lang].mermaidClipboardFallbackDownload);
+    }
+
+    // 8b. renderMermaidToImage: saved in note without clipboard, and downloaded PNG fallback
+    for (const scenario of ['insertedOnly', 'downloadOnly']) {
+      const shown = [];
+      let downloaded = null;
+      const editor = {
+        value: '```mermaid\ngraph TD; A-->B;\n```',
+        selectionStart: 12,
+        selectionEnd: 12,
+        setSelectionRange: () => {},
+      };
+      const curTab = { id: 1, path: '/tmp/note.md', content: editor.value, isDirty: false };
+      const ctx = {
+        clearGhostText: () => {},
+        getActivePaneTarget: () => ({ editor, tab: curTab, previewPane: null }),
+        extractMermaidAtCursor: () => 'graph TD; A-->B;',
+        ensureMermaidLibraries: async () => {},
+        removeMermaidLeftovers: () => {},
+        document: {
+          createElement: () => ({ style: {}, dataset: {}, innerHTML: '', parentNode: null }),
+          body: { appendChild: () => {}, removeChild: () => {} },
+        },
+        rasterizeMermaidSvgToCanvas: async () => ({ toDataURL: () => 'data:image/png;base64,AA==' }),
+        writeCanvasPngToClipboard: async () => false,
+        downloadCanvasAsPng: (_c, name) => { downloaded = name; },
+        getNoteDir: async () => '/tmp',
+        insertTextWithUndo: (txt, ed) => { ed.value += txt; },
+        window: {
+          mermaid: { render: async () => ({ svg: '<svg></svg>' }) },
+          backend: scenario === 'insertedOnly'
+            ? { saveAsset: async () => ({ RelPath: 'assets/diagram.png' }) }
+            : {},
+        },
+        isSplitMode: false,
+        isPreviewMode: false,
+        renderTabs: () => {},
+        updateLineNumbers: () => {},
+        updateStats: () => {},
+        updateStatusBar: () => {},
+        scheduleSave: () => {},
+        showMessage: (msg, ms) => shown.push({ msg, ms }),
+        t,
+        Date,
+        Math,
+        console,
+      };
+      await vm.runInNewContext(`${renderImgSrc}\nrenderMermaidToImage();`, ctx);
+      assert.equal(shown.length, 1, `${lang}/${scenario}: toast shown`);
+      if (scenario === 'insertedOnly') {
+        assert.equal(shown[0].msg, fullI18N[lang].mermaidImageSavedInNote);
+      } else {
+        assert.ok(downloaded && downloaded.endsWith('.png'), `${lang}/${scenario}: PNG downloaded`);
+        assert.equal(shown[0].msg, fullI18N[lang].mermaidImageDownloaded);
+      }
+    }
+  }
+  console.log('PASS: Diagram PNG export fallback toasts localize cleanly in EN and JA');
+}

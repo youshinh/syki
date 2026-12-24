@@ -379,8 +379,8 @@
         if (!path) return; // cancelled, or a dialog is already open
         showStatus(t('printSaving'), false);
         const res = await host.backend.printSavePdf(asked, path);
-        host.showMessage(t('printSaved', { path: (res && res.path) || path }), 6000);
         close();
+        host.showMessage(t('printSaved', { path: (res && res.path) || path }), 6000);
       } catch (err) {
         showStatus(t('printSaveFailed', { message: oneLine(err) }), true);
       } finally {
