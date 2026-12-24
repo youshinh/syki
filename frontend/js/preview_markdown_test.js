@@ -450,6 +450,7 @@ class MockDocument {
   assert.strictEqual(DO.createSlugger, PM.createSlugger, 'DocOutline and PreviewMarkdown must share createSlugger');
   const md = newMd();
   PM.installHeadingAnchorRules(md);
+  PM.installCjkEmphasisRules(md);
 
   const src = [
     '# Architecture Overview',
@@ -462,19 +463,64 @@ class MockDocument {
     '',
     '## 日本語の見出し',
     '',
-    '## <script>alert(1)</script>'
+    '## <script>alert(1)</script>',
+    '',
+    '## 日本語_foo_bar_日本語',
+    '',
+    '## API_v2_概要',
+    '',
+    '## `code_with_underscores` 解説',
+    '',
+    '## snake_case_heading',
+    '',
+    '## foo__bar__baz',
+    '',
+    '## `a*b*c` と `x~~y~~z`',
+    '',
+    '## `` `foo_bar` `` と ``code `with` _ticks_``',
+    '',
+    '## \\_foo\\_ と \\*bar\\*',
+    '',
+    '## _italic_ and __bold__',
+    '',
+    '## あいう_斜体_えお',
+    '',
+    '## `unmatched tick and _italic_'
   ].join('\n');
 
   const html = md.render(src);
-  const idMatches = [...html.matchAll(/<h[1-6]\s+id="([^"]+)">/g)].map(m => m[1]);
-  const outlineSlugs = DO.parseHeadings(src).map(h => h.slug);
+  const headingMatches = [...html.matchAll(/<h[1-6]\s+id="([^"]+)">([\s\S]*?)<\/h[1-6]>/g)];
+  const idMatches = headingMatches.map(m => m[1]);
+  const plainMatches = headingMatches.map(m =>
+    m[2]
+      .replace(/<[^>]+>/g, '')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&')
+  );
+  const outlineHeadings = DO.parseHeadings(src);
+  const outlineSlugs = outlineHeadings.map(h => h.slug);
+  const outlineTexts = outlineHeadings.map(h => h.text);
 
   assert.deepStrictEqual(idMatches, outlineSlugs, 'Rendered heading IDs must match doc_outline.js slugs exactly');
+  assert.deepStrictEqual(plainMatches, outlineTexts, 'Rendered heading display text must match doc_outline.js text exactly');
   assert.strictEqual(idMatches[0], 'architecture-overview');
   assert.strictEqual(idMatches[1], 'preview-pipeline');
   assert.strictEqual(idMatches[2], 'duplicate-section');
   assert.strictEqual(idMatches[3], 'duplicate-section-1');
   assert.strictEqual(idMatches[4], '日本語の見出し');
+  assert.strictEqual(idMatches[6], '日本語_foo_bar_日本語');
+  assert.strictEqual(idMatches[7], 'api_v2_概要');
+  assert.strictEqual(idMatches[8], 'code_with_underscores-解説');
+  assert.strictEqual(idMatches[9], 'snake_case_heading');
+  assert.strictEqual(idMatches[10], 'foo__bar__baz');
+  assert.strictEqual(idMatches[11], 'abc-と-xyz');
+  assert.strictEqual(idMatches[12], 'foo_bar-と-code-with-_ticks_');
+  assert.strictEqual(idMatches[13], '_foo_-と-bar');
+  assert.strictEqual(idMatches[14], 'italic-and-bold');
+  assert.strictEqual(idMatches[15], 'あいう斜体えお');
+  assert.strictEqual(idMatches[16], 'unmatched-tick-and-italic');
   // XSS safety: html: false must escape raw script tag
   assert.ok(!html.includes('<script>alert(1)</script>'), 'Raw script tag must remain escaped');
 })();

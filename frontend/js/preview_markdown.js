@@ -433,7 +433,7 @@
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
       if (!child) continue;
-      if (child.type === 'text' || child.type === 'code_inline') {
+      if (child.type === 'text' || child.type === 'text_special' || child.type === 'code_inline') {
         out += child.content || '';
       } else if (child.type === 'softbreak' || child.type === 'hardbreak') {
         out += ' ';
