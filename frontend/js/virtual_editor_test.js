@@ -28,6 +28,7 @@ class FakeEvent {
 
 class FakeElement {
   constructor(tagName, doc) {
+    this.nodeType = 1;
     this.tagName = String(tagName || 'DIV').toUpperCase();
     this.ownerDocument = doc;
     this.id = '';
@@ -35,6 +36,7 @@ class FakeElement {
     this.style = {};
     this.attrs = new Map();
     this.children = [];
+    this._textNode = null;
     this.parentNode = null;
     this.listeners = new Map();
     this._textContent = '';
@@ -70,8 +72,23 @@ class FakeElement {
   }
   get textContent() { return this._textContent; }
   set textContent(v) {
+    const el = this;
     this._textContent = String(v == null ? '' : v);
     this.children = [];
+    this._textNode = this._textContent.length > 0 ? {
+      nodeType: 3,
+      get nodeValue() { return el._textContent; },
+      set nodeValue(nv) { el._textContent = String(nv == null ? '' : nv); },
+      get textContent() { return el._textContent; }
+    } : null;
+  }
+  get childNodes() {
+    if (this.children.length > 0) return this.children;
+    return this._textNode ? [this._textNode] : [];
+  }
+  get firstChild() {
+    if (this.children.length > 0) return this.children[0];
+    return this._textNode || null;
   }
   setAttribute(k, v) {
     this.attrs.set(k, String(v));
@@ -94,6 +111,7 @@ class FakeElement {
       return child;
     }
     this._detachFromParent(child);
+    this._textNode = null;
     child.parentNode = this;
     this.children.push(child);
     return child;
@@ -249,7 +267,10 @@ function createFakeEnv(opts) {
       frag._isFragment = true;
       return frag;
     },
-    createTextNode(txt) { return { nodeType: 3, textContent: String(txt) }; },
+    createTextNode(txt) {
+      const s = String(txt);
+      return { nodeType: 3, nodeValue: s, textContent: s };
+    },
     querySelector() { return null; }
   };
   const wrapper = new FakeElement('div', doc);
@@ -1855,9 +1876,17 @@ function parseTranslate3d(transformStr) {
   ve._getLineWrapSlices('eviction trigger line', 200);
   assert.ok(ve._wrapSliceCache.has(hotKey), 'Recently queried line must be retained by LRU');
 
-  // Text edit clears wrap-slice cache
+  // Single-line edit evicts only the edited line from wrap-slice cache while preserving other cached lines
+  const editedLineText = 'unique line 26 with enough text';
+  ve.buffer.setValue(editedLineText);
+  assert.ok(ve._wrapSliceCache.has(editedLineText));
   ve.applyTransaction(0, 0, 'x', { dispatchInput: false });
-  assert.equal(ve._wrapSliceCache.size, 0, 'applyTransaction must clear wrap-slice cache');
+  assert.equal(ve._wrapSliceCache.has(editedLineText), false, 'single-line edit must evict the edited line from wrap-slice cache');
+  assert.ok(ve._wrapSliceCache.has(hotKey), 'single-line edit must preserve unrelated cached lines');
+
+  // Multi-line edit clears wrap-slice cache
+  ve.applyTransaction(0, 0, 'a\nb', { dispatchInput: false });
+  assert.equal(ve._wrapSliceCache.size, 0, 'multi-line applyTransaction must clear wrap-slice cache');
 
   // Metric invalidation clears wrap-slice cache
   ve._getLineWrapSlices('repopulated line', 200);
@@ -2023,6 +2052,184 @@ function parseTranslate3d(transformStr) {
   ed.setSearchMatches([], -1);
   assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'setSearchMatches([], -1) clears all match highlights');
   assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
+}
+
+// 22b. Wrapped link find-match alignment (DOM Range across span.lnk & _getLineWrapSlices fallback)
+{
+  const FileAnchorReal = require('./file_anchor.js');
+  const prevFA = global.FileAnchor;
+  global.FileAnchor = FileAnchorReal;
+  const monoCtx = {
+    font: '',
+    measureText(s) { return { width: String(s).length * 10 }; }
+  };
+  try {
+    const env = createFakeEnv({ padTop: 10, padLeft: 8, padRight: 8, clientWidth: 196 });
+    withMeasureCanvas(env, monoCtx, () => {
+      const ed = VirtualEditor.mount(env.ta);
+      const ve = ed.__sykiVirtualEditor;
+      ed.clientWidth = 196; // contentWidth = 196 - 8 - 8 = 180px (18 chars/row at 10px/char)
+      ve.invalidateMetrics();
+      env.flushRaf();
+
+      const linkLine = 'See [guide](https://example.com/docs) target word';
+      ed.value = linkLine + '\nsecond line here';
+      env.flushRaf();
+
+      const lineEl0 = ve.getRenderedLineEl(0);
+      assert.ok(lineEl0 && lineEl0._hadLinks, 'Line 0 with markdown link must render with _hadLinks = true');
+      assert.equal(lineEl0.childNodes.length, 3, 'Link line must contain [text, span.lnk, text]');
+      const prefixNode = lineEl0.childNodes[0];
+      const linkSpan = lineEl0.childNodes[1];
+      const linkTextNode = linkSpan.firstChild;
+      const suffixNode = lineEl0.childNodes[2];
+      assert.equal(prefixNode.nodeType, 3);
+      assert.equal(linkSpan.className, 'lnk');
+      assert.equal(linkTextNode.nodeType, 3);
+      assert.equal(suffixNode.nodeType, 3);
+
+      // 1) DOM Range fast path on _hadLinks line: inside link, crossing plain->link, crossing link->plain
+      let rangeLog = [];
+      let nextClientRects = [];
+      env.doc.createRange = () => ({
+        _startNode: null,
+        _startOffset: 0,
+        _endNode: null,
+        _endOffset: 0,
+        setStart(node, offset) { this._startNode = node; this._startOffset = offset; },
+        setEnd(node, offset) { this._endNode = node; this._endOffset = offset; },
+        getClientRects() {
+          rangeLog.push({
+            startNode: this._startNode,
+            startOffset: this._startOffset,
+            endNode: this._endNode,
+            endOffset: this._endOffset
+          });
+          return nextClientRects;
+        }
+      });
+
+      // 1a. Match inside <span class="lnk">: "guide" (cols 5..10)
+      nextClientRects = [{ left: 18, top: 32.4, width: 50, height: 22.4 }];
+      ed.setSearchMatches([{ start: 5, end: 10 }], 0);
+      assert.equal(rangeLog.length, 1, 'Range.getClientRects must be used for _hadLinks line');
+      assert.equal(rangeLog[0].startNode, linkTextNode, 'startNode must resolve inside span.lnk');
+      assert.equal(rangeLog[0].startOffset, 1);
+      assert.equal(rangeLog[0].endNode, linkTextNode, 'endNode must resolve inside span.lnk');
+      assert.equal(rangeLog[0].endOffset, 6);
+      let vis = ve._findPool.filter((el) => el.style.display !== 'none');
+      assert.equal(vis.length, 1);
+      assert.equal(vis[0].style.left, '18px');
+      assert.equal(vis[0].style.top, '32px');
+      assert.equal(vis[0].style.width, '50px');
+
+      // 1b. Match crossing plain text into <span class="lnk">: "ee [guide" (cols 1..10)
+      rangeLog = [];
+      nextClientRects = [
+        { left: 18, top: 10, width: 30, height: 22.4 },
+        { left: 8, top: 32.4, width: 60, height: 22.4 }
+      ];
+      ed.setSearchMatches([{ start: 1, end: 10 }], 0);
+      assert.equal(rangeLog.length, 1);
+      assert.equal(rangeLog[0].startNode, prefixNode, 'Cross-boundary match startNode resolves to prefix text node');
+      assert.equal(rangeLog[0].startOffset, 1);
+      assert.equal(rangeLog[0].endNode, linkTextNode, 'Cross-boundary match endNode resolves to span.lnk text node');
+      assert.equal(rangeLog[0].endOffset, 6);
+      vis = ve._findPool.filter((el) => el.style.display !== 'none');
+      assert.equal(vis.length, 2, 'Cross-boundary wrapped match emits both DOM client rects');
+      assert.equal(vis[0].style.top, '10px');
+      assert.equal(vis[1].style.top, '32px');
+
+      // 1c. Match crossing <span class="lnk"> into trailing plain text: "docs) tar" (cols 32..41)
+      rangeLog = [];
+      nextClientRects = [
+        { left: 108, top: 54.8, width: 50, height: 22.4 },
+        { left: 8, top: 77.2, width: 30, height: 22.4 }
+      ];
+      ed.setSearchMatches([{ start: 32, end: 41 }], 0);
+      assert.equal(rangeLog.length, 1);
+      assert.equal(rangeLog[0].startNode, linkTextNode);
+      assert.equal(rangeLog[0].startOffset, 28);
+      assert.equal(rangeLog[0].endNode, suffixNode);
+      assert.equal(rangeLog[0].endOffset, 4);
+
+      // 1d. IME composition lines (_hadComp = true) remain excluded from DOM Range measurement
+      rangeLog = [];
+      ed.setSelectionRange(0, 0);
+      ve.inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+      ve.inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+      env.flushRaf();
+      assert.equal(ve.getRenderedLineEl(0)._hadComp, true, 'Active IME composition must mark line _hadComp = true');
+      ed.setSearchMatches([{ start: 38, end: 44 }], 0);
+      assert.equal(rangeLog.length, 0, '_hadComp line must remain excluded from DOM Range measurement');
+      ve.inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+      env.flushRaf();
+      assert.equal(ve.getRenderedLineEl(0)._hadLinks, true, 'Ending empty IME composition restores link rendering');
+
+      // 2) Fallback to _getLineWrapSlices when getClientRects() returns empty
+      // Slices at 180px (10px/char):
+      //   row 0: "See " (0..4)
+      //   row 1: "[guide](https://ex" (4..22)
+      //   row 2: "ample.com/docs) " (22..38)
+      //   row 3: "target word" (38..49)
+      const expectedSlices = ve._getLineWrapSlices(linkLine, 180);
+      assert.equal(expectedSlices.length, 4, 'Wrapped link line should have 4 word-wrapped slices');
+      assert.equal(expectedSlices[3].start, 38, '"target" must start on slice 3 (col 38)');
+
+      rangeLog = [];
+      nextClientRects = [];
+      const targetStart = linkLine.indexOf('target');
+      const targetEnd = targetStart + 'target'.length;
+      ed.setSearchMatches([{ start: targetStart, end: targetEnd }], 0);
+      assert.equal(rangeLog.length, 1, 'Range was attempted before falling back on empty rects');
+      vis = ve._findPool.filter((el) => el.style.display !== 'none');
+      assert.equal(vis.length, 1, 'Single-row wrapped match emits 1 rect via _getLineWrapSlices');
+      assert.equal(vis[0].style.left, '8px', 'Fallback rect left aligns to start of wrapped row 3 (not modulo drift)');
+      assert.equal(vis[0].style.top, Math.round(10 + 3 * 22.4) + 'px', 'Fallback rect top aligns to row 3');
+      assert.equal(vis[0].style.width, '60px', 'Fallback rect width matches "target" (6 * 10px)');
+
+      // 3) Fallback to _getLineWrapSlices when hostRect has zero size
+      const origGetRect = ed.getBoundingClientRect;
+      ed.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+      nextClientRects = [{ left: 999, top: 999, width: 99, height: 22.4 }];
+      rangeLog = [];
+      ed.setSearchMatches([{ start: targetStart, end: targetEnd }], 0);
+      assert.equal(rangeLog.length, 0, 'Zero-sized hostRect must skip getClientRects and fall back');
+      vis = ve._findPool.filter((el) => el.style.display !== 'none');
+      assert.equal(vis.length, 1);
+      assert.equal(vis[0].style.left, '8px');
+      assert.equal(vis[0].style.top, Math.round(10 + 3 * 22.4) + 'px');
+      assert.equal(vis[0].style.width, '60px');
+      ed.getBoundingClientRect = origGetRect;
+
+      // 4) Multi-row wrapped match & multi-line continuation in fallback mode
+      nextClientRects = [];
+      const spanStart = linkLine.indexOf('example');
+      const spanEnd = linkLine.length + 1 + 'second'.length; // crosses into line 1
+      ed.setSearchMatches([{ start: spanStart, end: spanEnd }], 0);
+      vis = ve._findPool.filter((el) => el.style.display !== 'none');
+      // Row 1 (cols 20..22: "ex"), Row 2 (cols 22..38), Row 3 (cols 38..49 + continuation to contentWidth), Line 1 row 0 ("second")
+      assert.equal(vis.length, 4, 'Multi-row + multi-line match emits rects for each covered slice and continuation');
+      assert.equal(vis[0].style.left, (8 + (20 - 4) * 10) + 'px', 'Row 1 starts at "ex" offset inside slice 1');
+      assert.equal(vis[0].style.width, '20px', 'Row 1 width covers "ex" (20px)');
+      assert.equal(vis[1].style.left, '8px', 'Row 2 starts at left edge');
+      assert.equal(vis[1].style.width, '160px', 'Row 2 width covers "ample.com/docs) " (160px)');
+      assert.equal(vis[2].style.left, '8px', 'Row 3 starts at left edge');
+      assert.equal(vis[2].style.width, '180px', 'Last slice of multi-line match extends to contentWidth');
+      assert.equal(vis[3].style.top, Math.round(10 + 4 * 22.4) + 'px', 'Line 1 match starts immediately after 4 wrapped rows of line 0');
+      assert.equal(vis[3].style.width, '60px', 'Line 1 match covers "second" (60px)');
+
+      // 5) maxRowsPerMatch (60) limit preserved on extremely long wrapped match
+      ed.value = 'a'.repeat(18 * 80); // 80 wrapped rows
+      env.flushRaf();
+      ed.setSearchMatches([{ start: 0, end: ed.value.length }], 0);
+      vis = ve._findPool.filter((el) => el.style.display !== 'none');
+      assert.equal(vis.length, 60, 'Single match must stay capped at maxRowsPerMatch (60)');
+    });
+  } finally {
+    if (prevFA === undefined) delete global.FileAnchor;
+    else global.FileAnchor = prevFA;
+  }
 }
 
 // 23. Light-DOM ARIA links: label[for] -> aria-labelledby, host.setAttribute/removeAttribute forwarding, and A11y.ensureEditorDescribedBy
@@ -2314,7 +2521,128 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve.inputSink.inputEl, null, 'destroy() must release InputSink reference');
 }
 
-// 28. Wrapped IME preedit row layout, scroll, gutter metadata, IME anchor, and reversion
+// 28. Buffer-aware incremental row layout contract: 0 LineBuffer.getValue() joins across wrapped/newline/tab/CJK/over-150k edits
+{
+  const LineGutterReal = require('./line_gutter.js');
+  const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 240, clientHeight: 224 });
+  const prevLineGutter = global.LineGutter;
+  const prevDoc = global.document;
+  const prevGcs = global.getComputedStyle;
+  const prevHTMLCanvas = global.HTMLCanvasElement;
+  const prevSharedCanvas = global.__sykiMeasureCanvas;
+
+  const monoCtx = {
+    font: '',
+    measureText(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) >= 0x3000 ? 14 : 8.4;
+      return { width: w };
+    }
+  };
+  global.LineGutter = LineGutterReal;
+  global.document = env.doc;
+  global.getComputedStyle = env.win.getComputedStyle;
+  global.HTMLCanvasElement = function FakeCanvas() {};
+  global.__sykiMeasureCanvas = { doc: env.doc, ctx: monoCtx };
+
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    ed.clientWidth = 240;
+    ed.clientHeight = 224;
+    ve.invalidateMetrics();
+
+    const baseLines = [
+      'short header',
+      'wrapped line: ' + 'word '.repeat(14),
+      '\t\tindented_call(arg1, arg2, arg3);',
+      '日本語の折り返し確認テスト文章です。'.repeat(2),
+      'tail line'
+    ];
+    ed.value = baseLines.join('\n');
+    env.flushRaf();
+
+    let getValueCalls = 0;
+    const origGetValue = ve.buffer.getValue.bind(ve.buffer);
+    ve.buffer.getValue = function () {
+      getValueCalls++;
+      return origGetValue();
+    };
+
+    function assertOffsetsMatchRows(label) {
+      assert.ok(ve._rows && ve._rowOffsets, `${label}: _rows and _rowOffsets must exist`);
+      let acc = 0;
+      for (let i = 0; i < ve._rows.length; i++) {
+        assert.equal(ve._rowOffsets[i], acc, `${label}: _rowOffsets[${i}] mismatch`);
+        acc += ve._rows[i] || 1;
+      }
+      assert.equal(ve._totalRows, acc, `${label}: _totalRows mismatch`);
+    }
+
+    assertOffsetsMatchRows('initial');
+
+    // Wrapped ASCII edit
+    const posWrap = ve.buffer.lineColToOffset(1, 20);
+    ve.applyTransaction(posWrap, posWrap, 'extra text here ', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('wrapped edit');
+
+    // Newline insert & delete
+    const posNl = ve.buffer.lineColToOffset(2, 5);
+    ve.applyTransaction(posNl, posNl, '\n', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('newline insert');
+    ve.applyTransaction(posNl, posNl + 1, '', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('newline delete');
+
+    // Tab-indented edit
+    const posTab = ve.buffer.lineColToOffset(2, 10);
+    ve.applyTransaction(posTab, posTab, 'more_args, ', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('tab edit');
+
+    // Wrapped CJK edit
+    const posCjk = ve.buffer.lineColToOffset(3, 10);
+    ve.applyTransaction(posCjk, posCjk, '漢字追加', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('cjk edit');
+
+    // Coalesced multi-edits in one frame fall back to full buffer scan without getValue()
+    const p1 = ve.buffer.lineColToOffset(1, 5);
+    const p2 = ve.buffer.lineColToOffset(3, 5);
+    ve.applyTransaction(p1, p1, 'A', { dispatchInput: false });
+    ve.applyTransaction(p2 + 1, p2 + 1, 'あ', { dispatchInput: false });
+    env.flushRaf();
+    assertOffsetsMatchRows('coalesced edits');
+
+    assert.equal(getValueCalls, 0, 'All <=150k incremental and coalesced edits must make 0 LineBuffer.getValue() calls');
+
+    // Transition above 150,000 characters resets LineGutter without calling getValue()
+    const bigChunk = '\n' + 'x'.repeat(160000);
+    const endOff = ve.buffer.totalLength;
+    ve.applyTransaction(endOff, endOff, bigChunk, { dispatchInput: false });
+    env.flushRaf();
+    assert.ok(ve.buffer.totalLength > 150000);
+    assert.equal(LineGutterReal.rowsFor(ed, 150000), null, 'Over-cap note must return null from LineGutter.rowsFor');
+
+    // Subsequent edits above 150k stay on incremental fast estimator with 0 getValue() calls
+    const midOff = ve.buffer.lineColToOffset(1, 5);
+    ve.applyTransaction(midOff, midOff, 'Z', { dispatchInput: false });
+    env.flushRaf();
+    assert.equal(getValueCalls, 0, 'Over-150k transition and edits must make 0 LineBuffer.getValue() calls');
+
+    ve.destroy();
+  } finally {
+    global.LineGutter = prevLineGutter;
+    global.document = prevDoc;
+    global.getComputedStyle = prevGcs;
+    global.HTMLCanvasElement = prevHTMLCanvas;
+    global.__sykiMeasureCanvas = prevSharedCanvas;
+  }
+}
+
+// 29. Wrapped IME preedit row layout, scroll, gutter metadata, IME anchor, and reversion
 {
   const env = createFakeEnv({ padTop: 16, padBottom: 16, padLeft: 8, padRight: 8 });
   const ed = VirtualEditor.mount(env.ta);
