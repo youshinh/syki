@@ -1716,7 +1716,7 @@
       const ranges = this._findMatches;
       if (ranges && ranges.length > 0 && lastLine >= firstLine) {
         const lh = this._lineHeight;
-        const contentWidth = _max(20, this._clientWidth - this._padLeft - this._padRight);
+        const contentWidth = this._getContentWidth() || _max(20, this._clientWidth - this._padLeft - this._padRight);
         const firstLineStartOffset = this.buffer.lineColToOffset(firstLine, 0);
         const lastLineEndOffset = this.buffer.lineColToOffset(lastLine, this.buffer.getLine(lastLine).length);
         const maxRowsPerMatch = 60;
@@ -1815,33 +1815,52 @@
             }
             if (usedDomRects) continue;
 
-            const rawXA = this._measurePrefixWidth(lineText, colA);
-            const rawXB = this._measurePrefixWidth(lineText, colB);
-            const lineRows = this._lineRowCount(l);
+            const slices = this._getLineWrapSlices(lineText, contentWidth);
             const lineTop = this._padTop + this._lineTopPx(l);
 
-            if (lineRows <= 1 || contentWidth <= 0) {
-              const leftPx = this._padLeft + rawXA;
-              let widthPx;
-              if (l < endLC.line) {
-                widthPx = _max(this._charWidth, contentWidth - rawXA);
-              } else {
-                widthPx = _max(2, rawXB - rawXA);
+            if (colA === colB && l === endLC.line) {
+              const r = this._colToWrapRow(slices, colA);
+              const slice = slices[r];
+              const rowText = lineText.slice(slice.start, slice.end);
+              const rawStartX = this._measurePrefixWidth(rowText, colA - slice.start);
+              const startX = contentWidth > 0 ? _min(contentWidth, rawStartX) : rawStartX;
+              let widthPx = 2;
+              if (contentWidth > 0 && startX + widthPx > contentWidth) {
+                widthPx = _max(0, contentWidth - startX);
               }
-              emitRect(leftPx, lineTop, widthPx, lh, isActive);
+              emitRect(this._padLeft + startX, lineTop + r * lh, widthPx, lh, isActive);
               emittedRows++;
-            } else {
-              const rowA = rawXA > contentWidth ? _min(lineRows - 1, _floor(rawXA / contentWidth)) : 0;
-              const rowB = l < endLC.line
-                ? lineRows - 1
-                : (rawXB > contentWidth ? _min(lineRows - 1, _floor(rawXB / contentWidth)) : 0);
-              for (let r = rowA; r <= rowB && emittedRows < maxRowsPerMatch; r++) {
-                const x0 = r === rowA ? (rawXA - rowA * contentWidth) : 0;
-                const x1 = (r === rowB && l === endLC.line) ? (rawXB - rowB * contentWidth) : contentWidth;
-                const widthPx = _max((r === rowB && rowA === rowB) ? 2 : 1, x1 - x0);
-                emitRect(this._padLeft + x0, lineTop + r * lh, widthPx, lh, isActive);
-                emittedRows++;
+              continue;
+            }
+
+            for (let r = 0; r < slices.length && emittedRows < maxRowsPerMatch; r++) {
+              const slice = slices[r];
+              const isLastSlice = r === slices.length - 1;
+              if (colB < slice.start) break;
+              if (colA > slice.end) continue;
+              if (colA === slice.end && !isLastSlice) continue;
+              if (colB === slice.start && colA < colB) break;
+
+              const rowStartCol = _max(colA, slice.start);
+              const rowEndCol = _min(colB, slice.end);
+              const rowText = lineText.slice(slice.start, slice.end);
+              const rawStartX = this._measurePrefixWidth(rowText, rowStartCol - slice.start);
+              const startX = contentWidth > 0 ? _min(contentWidth, rawStartX) : rawStartX;
+
+              let widthPx;
+              if (l < endLC.line && isLastSlice) {
+                widthPx = _max(this._charWidth, contentWidth - startX);
+              } else {
+                const rawEndX = this._measurePrefixWidth(rowText, rowEndCol - slice.start);
+                const endX = contentWidth > 0 ? _min(contentWidth, rawEndX) : rawEndX;
+                widthPx = _max(2, endX - startX);
               }
+              if (contentWidth > 0 && startX + widthPx > contentWidth) {
+                widthPx = _max(0, contentWidth - startX);
+              }
+
+              emitRect(this._padLeft + startX, lineTop + r * lh, widthPx, lh, isActive);
+              emittedRows++;
             }
           }
         }
