@@ -5,7 +5,7 @@
   function initDeferredLlmBars(H) {
     const S = H.state;
     const {
-      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, selectSecondaryTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel
+      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, selectSecondaryTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel, isCloudEndpoint, redactLlmSecrets
     } = H;
 
 
@@ -19,7 +19,7 @@
     if (ok && !String(cfg.apiKey || '').trim()) {
       ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
     }
-    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500);
+    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500, { important: true });
     return ok;
   }
 
@@ -52,27 +52,6 @@
       return typeof wrapped === 'string' ? wrapped : fallback;
     } catch (e) {
       return fallback;
-    }
-  }
-
-  function isCloudEndpoint(cfg) {
-    const c = cfg || (S.config && S.config.text) || {};
-    const provider = String(c.provider || '').trim().toLowerCase();
-    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
-      return false;
-    }
-    const base = String(c.baseUrl || '').trim().toLowerCase();
-    if (!base) {
-      return provider !== 'ollama';
-    }
-    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
-      return false;
-    }
-    try {
-      const host = new URL(base).hostname.toLowerCase();
-      return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost') || host.endsWith('.local'));
-    } catch (_) {
-      return true;
     }
   }
 
@@ -561,7 +540,7 @@
     }
     const hashMismatch = (notify) => {
       const alreadyNotified = Boolean(notify && typeof showMessage === 'function');
-      if (alreadyNotified) showMessage(t('piiHashMismatch'), 5000);
+      if (alreadyNotified) showMessage(t('piiHashMismatch'), 5000, { important: true });
       return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
     };
     const previewHash = computePayloadFnv1a64(res.maskedText);
@@ -1526,16 +1505,6 @@
     return s;
   }
 
-  function redactLlmSecrets(text) {
-    if (!text || !window.LlmError || typeof window.LlmError.redact !== 'function') return text;
-    const secrets = [];
-    Object.keys(S.config).forEach((group) => {
-      const entry = S.config[group];
-      if (entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey) secrets.push(entry.apiKey);
-    });
-    return window.LlmError.redact(text, secrets);
-  }
-
   function plainLlmError(errorText, cfg) {
     if (errorText === t('llmTimeout') || errorText === t('llmEmptyAnswer')) return errorText; // our own words are plain already
     const failure = describeLlmFailure(errorText, cfg);
@@ -1798,13 +1767,13 @@
     const completionToastOpts = reqInfo.keepInteractiveToast ? { quiet: true } : undefined;
     if (reqInfo.isCorrection) {
       if (isRollback) {
-        showMessage(t('aiCorrectionRestored'), 4000);
+        showMessage(t('aiCorrectionRestored'), 4000, { important: true });
       } else {
         showMessage(notViewedTitle ? elsewhere() : t('aiCorrectionSuccess'), 3000, completionToastOpts);
       }
     } else if (reqInfo.isRewrite) {
       if (isRollback) {
-        showMessage(t('aiCorrectionRestored'), 4000);
+        showMessage(t('aiCorrectionRestored'), 4000, { important: true });
       } else {
         showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000, completionToastOpts);
       }
@@ -2819,7 +2788,7 @@
               : `[Skill: ${skillName}]\n${skillInstruction}`;
           }
         } else {
-          showMessage(t('askUnknownCommand', { command: `${commandPrefix}${skillName}` }), 4000);
+          showMessage(t('askUnknownCommand', { command: `${commandPrefix}${skillName}` }), 4000, { important: true });
           if (S.inlinePromptInput && typeof S.inlinePromptInput.focus === 'function') S.inlinePromptInput.focus();
           return;
         }
@@ -4016,7 +3985,12 @@
           apiKey: (S.config.cli && S.config.cli.apiKey) || borrowedApiKey(cliBaseUrl, [{ baseUrl: S.config.text.baseUrl || 'http://localhost:11434', apiKey: S.config.text.apiKey }]),
           systemPrompt: (S.config.cli && S.config.cli.systemPrompt) || ''
         };
-        preparePromptWithPiiMaskAsync(promptText, effectiveCliConfig).then((piiCli) => {
+        const isCloudCli = typeof isCloudEndpoint === 'function' ? isCloudEndpoint(effectiveCliConfig) : false;
+        const sanitizedFileName = activeFileName ? activeFileName.replace(/[\r\n]+/g, ' ') : '';
+        const ctxMarker = '\n\nContext (fileName): ';
+        const includeCloudFileName = isCloudCli && Boolean(sanitizedFileName);
+        const piiInput = includeCloudFileName ? (promptText + ctxMarker + sanitizedFileName) : promptText;
+        preparePromptWithPiiMaskAsync(piiInput, effectiveCliConfig).then((piiCli) => {
           if (piiCli && piiCli.cancelled) {
             window.__aiCliGenCallbacks.delete(reqID);
             const cancelErr = new Error(piiCli.error || t('piiSendCancelled'));
@@ -4024,14 +3998,36 @@
             reject(cancelErr);
             return;
           }
+          let outboundPrompt = (piiCli && typeof piiCli.prompt === 'string') ? piiCli.prompt : piiInput;
+          let outboundContextMeta = contextMeta;
+          if (isCloudCli) {
+            let maskedFileName = '';
+            if (includeCloudFileName) {
+              const splitIdx = outboundPrompt.lastIndexOf(ctxMarker);
+              if (splitIdx !== -1) {
+                maskedFileName = outboundPrompt.slice(splitIdx + ctxMarker.length);
+                outboundPrompt = outboundPrompt.slice(0, splitIdx);
+              }
+            }
+            outboundContextMeta = {
+              filePath: '',
+              fileDir: '',
+              fileName: maskedFileName
+            };
+          }
           const origCb = window.__aiCliGenCallbacks.get(reqID);
           if (origCb && piiCli && piiCli.mappings && piiCli.mappings.length > 0 && window.PiiMasker) {
-            window.__aiCliGenCallbacks.set(reqID, (cmd, errStr, valResult) => {
-              const restoredCmd = cmd ? window.PiiMasker.unmaskText(cmd, piiCli.mappings) : cmd;
-              origCb(restoredCmd, errStr, valResult);
-            });
+            const promptMappings = includeCloudFileName
+              ? piiCli.mappings.filter((m) => m && m.token && outboundPrompt.includes(m.token))
+              : piiCli.mappings;
+            if (promptMappings.length > 0) {
+              window.__aiCliGenCallbacks.set(reqID, (cmd, errStr, valResult) => {
+                const restoredCmd = cmd ? window.PiiMasker.unmaskText(cmd, promptMappings) : cmd;
+                origCb(restoredCmd, errStr, valResult);
+              });
+            }
           }
-          window.backend.generateCliCommandAsync(reqID, piiCli ? piiCli.prompt : promptText, JSON.stringify(effectiveCliConfig), JSON.stringify(contextMeta));
+          window.backend.generateCliCommandAsync(reqID, outboundPrompt, JSON.stringify(effectiveCliConfig), JSON.stringify(outboundContextMeta));
         }).catch((err) => {
           window.__aiCliGenCallbacks.delete(reqID);
           reject(err);
@@ -4071,7 +4067,7 @@
       setCliMode(false);
 
       if (valResult.isWarning) {
-        showMessage(goErr(valResult.reason), 5000);
+        showMessage(goErr(valResult.reason), 5000, { important: true });
       } else {
         showMessage(t('aiCliGenerated'), 4000);
       }
