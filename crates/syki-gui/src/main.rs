@@ -285,7 +285,6 @@ fn handle_ipc_envelope(
             "tab.list" => "window.__sykiRPC.getTabs()".to_string(),
             "tab.switch" => format!("window.__sykiRPC.switchTab({})", json!(arg0)),
             "tab.new" => format!("window.__sykiRPC.newTab({}, {})", json!(arg0), json!(arg1)),
-            "tab.open" => format!("window.__sykiRPC.openTab({{ path: {} }})", json!(arg0)),
             "tab.close" => {
                 let force = args
                     .iter()

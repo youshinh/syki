@@ -171,8 +171,8 @@ assert.ok(
   'modals.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
 );
 assert.ok(
-  /\.menu-item:hover\s+\.shortcut\s*,\s*\.menu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
-  'style.css must set .menu-item:hover/.menu-item:focus-visible .shortcut color to var(--text-active)',
+  /\.menu-item:hover\s+\.shortcut\s*,\s*\.menu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(panelsCss)),
+  'panels.css must set .menu-item:hover/.menu-item:focus-visible .shortcut color to var(--text-active)',
 );
 assert.ok(
   /\.submenu-item:hover\s+\.shortcut\s*,\s*\.submenu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(panelsCss)),
