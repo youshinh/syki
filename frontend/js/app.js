@@ -655,17 +655,11 @@
   function reopenCliFilterAfterError(verdict, cmdStr) {
     cliBadgeVerdict = verdict;
     resetCliFilterUI();
-    const suspended = typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator && floatingBarCoordinator.isSuspended('cmd');
-    if (cliFilterInput) {
-      cliFilterInput.disabled = false;
-      cliFilterInput.value = cmdStr;
-    }
+    const suspended = typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.isSuspended('cmd');
+    if (cliFilterInput) { cliFilterInput.disabled = false; cliFilterInput.value = cmdStr; }
     if (suspended) return;
     if (cliFilterBar) cliFilterBar.classList.remove('hidden');
-    if (cliFilterInput) {
-      cliFilterInput.focus();
-      cliFilterInput.select();
-    }
+    if (cliFilterInput) { cliFilterInput.focus(); cliFilterInput.select(); }
     const activeEd = getActiveEditor();
     if (activeEd) positionCliBar(activeEd);
     if (typeof syncFloatingToastOffset === 'function') syncFloatingToastOffset();
@@ -9721,9 +9715,7 @@
   }
 
   function notifyFloatingToastClosed() {
-    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-      window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
-    }
+    typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('floating-toast');
   }
 
   function isFocusInsideFloatingToast() {
@@ -9893,11 +9885,8 @@
 
   function syncFloatingToastOffset() {
     if (!floatingToast) return;
-    const layout = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-    if (layout && typeof layout.recalculate === 'function') {
-      layout.recalculate();
-      return;
-    }
+    const layout = typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout;
+    if (layout?.recalculate) { layout.recalculate(); return; }
     floatingToast.style.bottom = '';
   }
 
@@ -11476,12 +11465,9 @@
       console.warn('Failed to compute the target position for a panel bar:', err);
     }
     bar.classList.toggle('panel-dock-bottom', bottom);
-    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-    if (bl && typeof bl.recalculate === 'function') {
-      bl.recalculate();
-    } else if (typeof syncFloatingToastOffset === 'function') {
-      syncFloatingToastOffset();
-    }
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout;
+    if (bl?.recalculate) bl.recalculate();
+    else if (typeof syncFloatingToastOffset === 'function') syncFloatingToastOffset();
   }
 
   // Ctrl+L / Ctrl+K: when focus leaves the bar (a click in the note, Tab away) it closes after a 0.4 s grace and a 0.2 s
@@ -13310,86 +13296,25 @@ OUTPUT FORMAT:
 
   function createFloatingBarCoordinator() {
     const bars = Object.create(null);
-    let activeId = null;
-    let suspendedId = null;
-
-    function syncLegacyAskFlag() {
-      suspendedAskBarForFind = suspendedId === 'ask';
-    }
-
-    function getHook(id) {
-      return id ? (bars[id] || null) : null;
-    }
-
-    function isOpen(id) {
-      const h = getHook(id);
-      return !!(h && typeof h.isOpen === 'function' && h.isOpen());
-    }
-
-    function hasActiveWork(id) {
-      const h = getHook(id);
-      return !!(h && typeof h.hasActiveWork === 'function' && h.hasActiveWork());
-    }
-
+    let activeId = null, suspendedId = null;
+    const setSusp = (id) => { suspendedId = id; suspendedAskBarForFind = id === 'ask'; };
+    const isOpen = (id) => !!(id && bars[id]?.isOpen?.());
+    const hasActiveWork = (id) => !!(id && bars[id]?.hasActiveWork?.());
     return {
-      register(id, hooks) {
-        if (!id || !hooks) return;
-        bars[id] = Object.assign({ id }, hooks);
-      },
-      getActiveId() {
-        if (activeId && isOpen(activeId)) return activeId;
-        for (const id of ['ask', 'cmd', 'find']) {
-          if (isOpen(id)) {
-            activeId = id;
-            return id;
-          }
-        }
-        activeId = null;
-        return null;
-      },
-      getSuspendedId() {
-        return suspendedId;
-      },
-      isSuspended(id) {
-        return !!id && suspendedId === id;
-      },
-      isOpen,
-      hasActiveWork,
-      markActive(id) {
-        activeId = id || null;
-        if (id && suspendedId === id) {
-          suspendedId = null;
-          syncLegacyAskFlag();
-        }
-      },
-      markClosed(id) {
-        if (!id) return;
-        if (activeId === id) activeId = null;
-        if (suspendedId === id) {
-          suspendedId = null;
-          syncLegacyAskFlag();
-        }
-      },
-      clearSuspended(id) {
-        if (!id || suspendedId === id) {
-          suspendedId = null;
-          syncLegacyAskFlag();
-        }
-      },
-      focus(id) {
-        const h = getHook(id);
-        if (h && typeof h.focus === 'function') h.focus();
-      },
+      register(id, h) { if (id && h) bars[id] = Object.assign({ id }, h); },
+      getActiveId() { return (activeId && isOpen(activeId)) ? activeId : (activeId = ['ask', 'cmd', 'find'].find(isOpen) || null); },
+      getSuspendedId: () => suspendedId,
+      isSuspended: (id) => !!id && suspendedId === id,
+      isOpen, hasActiveWork,
+      markActive(id) { activeId = id || null; if (id && suspendedId === id) setSusp(null); },
+      markClosed(id) { if (!id) return; if (activeId === id) activeId = null; if (suspendedId === id) setSusp(null); },
+      clearSuspended(id) { if (!id || suspendedId === id) setSusp(null); },
+      focus(id) { id && bars[id]?.focus?.(); },
       prepareOpenFind() {
-        for (const sibling of ['ask', 'cmd']) {
-          if (!isOpen(sibling)) continue;
-          const h = getHook(sibling);
-          if (hasActiveWork(sibling) && h && typeof h.suspend === 'function' && h.suspend()) {
-            suspendedId = sibling;
-            syncLegacyAskFlag();
-          } else if (h && typeof h.close === 'function') {
-            h.close();
-          }
+        for (const s of ['ask', 'cmd']) {
+          if (!isOpen(s)) continue;
+          if (hasActiveWork(s) && bars[s]?.suspend?.()) setSusp(s);
+          else bars[s]?.close?.();
         }
         activeId = 'find';
         return { suspendedId };
@@ -13397,43 +13322,27 @@ OUTPUT FORMAT:
       onFindClosed(opts) {
         if (activeId === 'find') activeId = null;
         if (!suspendedId) return { restored: false, restoredId: null };
-        const targetId = suspendedId;
-        suspendedId = null;
-        syncLegacyAskFlag();
-        const h = getHook(targetId);
-        const restored = !!(h && typeof h.restore === 'function' && h.restore(opts));
-        if (restored) activeId = targetId;
-        return { restored, restoredId: restored ? targetId : null };
+        const id = suspendedId; setSusp(null);
+        const restored = !!bars[id]?.restore?.(opts);
+        if (restored) activeId = id;
+        return { restored, restoredId: restored ? id : null };
       },
       beforeOpenAsk() {
-        if ((isOpen('cmd') || suspendedId === 'cmd') && hasActiveWork('cmd')) {
-          return { action: 'block', by: 'cmd', suspended: suspendedId === 'cmd' };
-        }
-        if (suspendedId === 'ask') {
-          return { action: 'restore-self', id: 'ask' };
-        }
-        return { action: 'proceed' };
+        if ((isOpen('cmd') || suspendedId === 'cmd') && hasActiveWork('cmd')) return { action: 'block', by: 'cmd', suspended: suspendedId === 'cmd' };
+        return suspendedId === 'ask' ? { action: 'restore-self', id: 'ask' } : { action: 'proceed' };
       },
       beforeOpenCommand() {
-        if (suspendedId === 'cmd') {
-          return { action: 'restore-self', id: 'cmd' };
-        }
-        if ((isOpen('ask') || suspendedId === 'ask') && hasActiveWork('ask')) {
-          return { action: 'block', by: 'ask', suspended: suspendedId === 'ask' };
-        }
+        if (suspendedId === 'cmd') return { action: 'restore-self', id: 'cmd' };
+        if ((isOpen('ask') || suspendedId === 'ask') && hasActiveWork('ask')) return { action: 'block', by: 'ask', suspended: suspendedId === 'ask' };
         return { action: 'proceed' };
       }
     };
   }
-
   const floatingBarCoordinator = createFloatingBarCoordinator();
   floatingBarCoordinator.register('find', {
     isOpen: () => !!(typeof findReplaceBar !== 'undefined' && findReplaceBar && !findReplaceBar.classList.contains('hidden')),
-    hasActiveWork: () => false,
-    suspend: () => false,
-    restore: () => false,
-    close: () => closeFindBar(),
-    focus: () => { if (typeof findInput !== 'undefined' && findInput && typeof findInput.focus === 'function') findInput.focus(); }
+    hasActiveWork: () => false, suspend: () => false, restore: () => false, close: () => closeFindBar(),
+    focus: () => { typeof findInput !== 'undefined' && findInput?.focus?.(); }
   });
   let previewFindMatches = [];
   let hasPreviewFindHighlights = false;
@@ -13591,20 +13500,21 @@ OUTPUT FORMAT:
     if (!bar) return;
     findReplaceBarBound = true;
     findReplaceBar = bar;
-    findInput = document.getElementById('find-input');
-    findCount = document.getElementById('find-count');
-    findScopeBadge = document.getElementById('find-scope-badge');
-    btnToggleReplace = document.getElementById('btn-toggle-replace');
-    btnFindCase = document.getElementById('btn-find-case');
-    btnFindWord = document.getElementById('btn-find-word');
-    btnFindRegex = document.getElementById('btn-find-regex');
-    btnFindPrev = document.getElementById('btn-find-prev');
-    btnFindNext = document.getElementById('btn-find-next');
-    btnFindClose = document.getElementById('btn-find-close');
-    replaceRow = document.getElementById('replace-row');
-    replaceInput = document.getElementById('replace-input');
-    btnReplaceOne = document.getElementById('btn-replace-one');
-    btnReplaceAll = document.getElementById('btn-replace-all');
+    const $id = (id) => document.getElementById(id);
+    findInput = $id('find-input');
+    findCount = $id('find-count');
+    findScopeBadge = $id('find-scope-badge');
+    btnToggleReplace = $id('btn-toggle-replace');
+    btnFindCase = $id('btn-find-case');
+    btnFindWord = $id('btn-find-word');
+    btnFindRegex = $id('btn-find-regex');
+    btnFindPrev = $id('btn-find-prev');
+    btnFindNext = $id('btn-find-next');
+    btnFindClose = $id('btn-find-close');
+    replaceRow = $id('replace-row');
+    replaceInput = $id('replace-input');
+    btnReplaceOne = $id('btn-replace-one');
+    btnReplaceAll = $id('btn-replace-all');
     if (typeof bindFindReplaceListeners === 'function') bindFindReplaceListeners();
   }
 
@@ -13635,22 +13545,16 @@ OUTPUT FORMAT:
       floatingBarCoordinator.prepareOpenFind();
     } else {
       if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
-        const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.isTyped === 'function' && askBarFade.isTyped()) ||
-          (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && String(inlinePromptInput.value || '').trim() !== '');
+        const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade?.isTyped?.()) ||
+          (typeof inlinePromptInput !== 'undefined' && String(inlinePromptInput?.value || '').trim() !== '');
         if (askHasTypedText) {
-          if (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.cancel === 'function') askBarFade.cancel();
+          typeof askBarFade !== 'undefined' && askBarFade?.cancel?.();
           inlinePromptBar.classList.add('hidden');
-          if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-            window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
-          }
+          typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('inline-prompt-bar');
           if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
-        } else if (typeof closeInlinePromptBar === 'function') {
-          closeInlinePromptBar();
-        }
+        } else if (typeof closeInlinePromptBar === 'function') closeInlinePromptBar();
       }
-      if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') {
-        closeCliFilterBar();
-      }
+      if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') closeCliFilterBar();
     }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
@@ -13710,17 +13614,14 @@ OUTPUT FORMAT:
     findSearchedText = null;
     currentMatchIndex = -1;
     if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
-      const res = floatingBarCoordinator.onFindClosed();
-      if (res && res.restored) return;
+      if (floatingBarCoordinator.onFindClosed().restored) return;
     } else if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
       suspendedAskBarForFind = false;
-      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && inlinePromptBar.classList.contains('hidden') &&
+      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar?.classList.contains('hidden') &&
           (typeof currentInlinePromptContext === 'undefined' || currentInlinePromptContext)) {
         inlinePromptBar.classList.remove('hidden');
         if (typeof followAskBarToActiveTab === 'function') followAskBarToActiveTab();
-        if (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && typeof inlinePromptInput.focus === 'function') {
-          inlinePromptInput.focus();
-        }
+        typeof inlinePromptInput !== 'undefined' && inlinePromptInput?.focus?.();
         return;
       }
     }

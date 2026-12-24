@@ -1857,11 +1857,10 @@
   function makeAskBarFade() {
     if (S.askBarFade || !window.PanelFade || !S.inlinePromptBar) return S.askBarFade;
     S.askBarFade = window.PanelFade.create(S.inlinePromptBar, {
-      isOpen: isAskBarOpen,
-      close: () => closeInlinePromptBar(),
-      getValue: () => (S.inlinePromptInput ? S.inlinePromptInput.value : ''),
-      isBusy: () => askErrorShown || askConsentShown || !!(S.barVoice && S.barVoice.busy('ask')),
-      refocus: () => { if (S.inlinePromptInput) S.inlinePromptInput.focus(); }
+      isOpen: isAskBarOpen, close: () => closeInlinePromptBar(),
+      getValue: () => S.inlinePromptInput?.value || '',
+      isBusy: () => askErrorShown || askConsentShown || !!S.barVoice?.busy?.('ask'),
+      refocus: () => S.inlinePromptInput?.focus?.()
     });
     return S.askBarFade;
   }
@@ -1874,52 +1873,33 @@
   let inlinePromptLiteProgress = null;
   let inlinePromptLiteBar = null;
 
+  function bindBarIds(keys) {
+    for (const k of keys) S[k] = document.getElementById(k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
+  }
   function bindInlinePromptBarOnce() {
     if (inlinePromptBarBound) return;
     const bar = document.getElementById('inline-prompt-bar');
     if (!bar) return;
     inlinePromptBarBound = true;
     S.inlinePromptBar = bar;
-    S.inlinePromptBadge = document.getElementById('inline-prompt-badge');
-    S.btnInlineDiagramMode = document.getElementById('btn-inline-diagram-mode');
-    S.inlinePromptDiagramScope = document.getElementById('inline-prompt-diagram-scope');
-    S.inlinePromptDiagramSetup = document.getElementById('inline-prompt-diagram-setup');
-    S.inlinePromptDiagramActions = document.getElementById('inline-prompt-diagram-actions');
-    S.btnInlineDiagramInstall = document.getElementById('btn-inline-diagram-install');
-    S.btnInlineDiagramDismiss = document.getElementById('btn-inline-diagram-dismiss');
-    S.inlinePromptDiagramProgress = document.getElementById('inline-prompt-diagram-progress');
-    S.inlinePromptDiagramStatus = document.getElementById('inline-prompt-diagram-status');
-    S.inlinePromptDiagramBar = document.getElementById('inline-prompt-diagram-bar');
-    S.btnInlineDiagramCancel = document.getElementById('btn-inline-diagram-cancel');
-    S.inlinePromptInput = document.getElementById('inline-prompt-input');
-    S.inlinePromptTarget = document.getElementById('inline-prompt-target');
-    S.inlinePromptHint = document.getElementById('inline-prompt-hint');
-    S.btnInlinePromptSend = document.getElementById('btn-inline-prompt-send');
-    S.inlinePromptSetup = document.getElementById('inline-prompt-setup');
-    S.btnInlinePromptSetup = document.getElementById('btn-inline-prompt-setup');
-    S.inlinePromptChoice = document.getElementById('inline-prompt-choice');
-    S.inlinePromptError = document.getElementById('inline-prompt-error');
-    S.inlinePromptErrorText = document.getElementById('inline-prompt-error-text');
-    S.inlinePromptErrorDetail = document.getElementById('inline-prompt-error-detail');
-    S.inlinePromptErrorDetails = document.getElementById('inline-prompt-error-details');
-    S.btnInlinePromptRetry = document.getElementById('btn-inline-prompt-retry');
-    S.btnInlinePromptErrorSettings = document.getElementById('btn-inline-prompt-error-settings');
-    S.btnInlinePromptClose = document.getElementById('btn-inline-prompt-close');
-    S.inlinePromptDest = document.getElementById('inline-prompt-dest');
-    S.inlinePromptDestText = document.getElementById('inline-prompt-dest-text');
-    S.inlinePromptConsent = document.getElementById('inline-prompt-consent');
-    S.inlinePromptConsentText = document.getElementById('inline-prompt-consent-text');
-    S.btnInlinePromptConsentAllow = document.getElementById('btn-inline-prompt-consent-allow');
-    S.btnInlinePromptConsentCancel = document.getElementById('btn-inline-prompt-consent-cancel');
-    S.btnAiChoiceLite = document.getElementById('btn-ai-choice-lite');
-    btnAiChoiceLocal = document.getElementById('btn-ai-choice-local');
-    btnAiChoiceCloud = document.getElementById('btn-ai-choice-cloud');
-    btnAiChoiceLater = document.getElementById('btn-ai-choice-later');
-    S.btnAiChoiceLiteCancel = document.getElementById('btn-ai-choice-lite-cancel');
-    inlinePromptChoiceActions = document.getElementById('inline-prompt-choice-actions');
-    inlinePromptLiteProgress = document.getElementById('inline-prompt-lite-progress');
-    S.inlinePromptLiteStatus = document.getElementById('inline-prompt-lite-status');
-    inlinePromptLiteBar = document.getElementById('inline-prompt-lite-bar');
+    bindBarIds([
+      'inlinePromptBadge', 'btnInlineDiagramMode', 'inlinePromptDiagramScope', 'inlinePromptDiagramSetup',
+      'inlinePromptDiagramActions', 'btnInlineDiagramInstall', 'btnInlineDiagramDismiss', 'inlinePromptDiagramProgress',
+      'inlinePromptDiagramStatus', 'inlinePromptDiagramBar', 'btnInlineDiagramCancel', 'inlinePromptInput',
+      'inlinePromptTarget', 'inlinePromptHint', 'btnInlinePromptSend', 'inlinePromptSetup', 'btnInlinePromptSetup',
+      'inlinePromptChoice', 'inlinePromptError', 'inlinePromptErrorText', 'inlinePromptErrorDetail',
+      'inlinePromptErrorDetails', 'btnInlinePromptRetry', 'btnInlinePromptErrorSettings', 'btnInlinePromptClose',
+      'inlinePromptDest', 'inlinePromptDestText', 'inlinePromptConsent', 'inlinePromptConsentText',
+      'btnInlinePromptConsentAllow', 'btnInlinePromptConsentCancel', 'btnAiChoiceLite', 'btnAiChoiceLiteCancel',
+      'inlinePromptLiteStatus'
+    ]);
+    const $id = (id) => document.getElementById(id);
+    btnAiChoiceLocal = $id('btn-ai-choice-local');
+    btnAiChoiceCloud = $id('btn-ai-choice-cloud');
+    btnAiChoiceLater = $id('btn-ai-choice-later');
+    inlinePromptChoiceActions = $id('inline-prompt-choice-actions');
+    inlinePromptLiteProgress = $id('inline-prompt-lite-progress');
+    inlinePromptLiteBar = $id('inline-prompt-lite-bar');
 
     makeAskBarFade();
 
@@ -2151,17 +2131,12 @@
       const pre = coord.beforeOpenAsk();
       if (pre.action === 'block') {
         showMessage(t('commandBarHasText'), 4000);
-        if (!pre.suspended && S.cliFilterInput && !S.cliFilterInput.disabled && typeof S.cliFilterInput.focus === 'function') {
-          S.cliFilterInput.focus();
-        }
+        if (!pre.suspended && S.cliFilterInput && !S.cliFilterInput.disabled) S.cliFilterInput.focus?.();
         return;
       }
       if (pre.action === 'restore-self') {
-        if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
-          closeFindBar();
-        } else if (coord.isSuspended('ask')) {
-          coord.onFindClosed();
-        }
+        if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) closeFindBar();
+        else if (coord.isSuspended('ask')) coord.onFindClosed();
       }
     }
 
@@ -2247,19 +2222,14 @@
     const draftFits = !!draft && !o.onSubmit && !o.target && draft.tabId === curTab.id && draft.mode === (isRewrite ? 'rewrite' : 'ask') &&
       Date.now() - draft.at < ASK_DRAFT_MS;
     S.inlinePromptInput.value = keptText !== null ? keptText : (draftFits ? draft.text : '');
-    if (S.inlinePromptInput.value && S.askBarFade && S.askBarFade.markTyped) S.askBarFade.markTyped(); // text that is back counts as typed
-    if (S.inlinePromptTarget) {
-      S.inlinePromptTarget.textContent = askTargetLabel(target);
-      S.inlinePromptTarget.title = target.text.length > 300 ? target.text.substring(0, 300) + '...' : target.text;
-    }
+    if (S.inlinePromptInput.value) S.askBarFade?.markTyped?.();
+    if (S.inlinePromptTarget) { S.inlinePromptTarget.textContent = askTargetLabel(target); S.inlinePromptTarget.title = target.text.length > 300 ? target.text.substring(0, 300) + '...' : target.text; }
     if (S.inlinePromptHint) S.inlinePromptHint.textContent = t(isRewrite ? 'rewriteKeysHint' : (o.recordInstruction ? 'askRecordHint' : 'askKeysHint'));
     syncInlinePromptDiagramState();
     if (S.currentInlinePromptContext.diagramMode && S.diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') {
       const openedCtx = S.currentInlinePromptContext;
       checkDiagramModelInstalled().then(() => {
-        if (S.currentInlinePromptContext === openedCtx && openedCtx.diagramMode) {
-          syncInlinePromptDiagramState();
-        }
+        if (S.currentInlinePromptContext === openedCtx && openedCtx.diagramMode) syncInlinePromptDiagramState();
       }).catch(() => {});
     }
 
@@ -2316,10 +2286,7 @@
     if (isRewrite) held.diagramMode = false;
     S.inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
     syncInlinePromptBadgeA11y();
-    if (S.inlinePromptTarget) {
-      S.inlinePromptTarget.textContent = askTargetLabel(target);
-      S.inlinePromptTarget.title = target.text.length > 300 ? target.text.substring(0, 300) + '...' : target.text;
-    }
+    if (S.inlinePromptTarget) { S.inlinePromptTarget.textContent = askTargetLabel(target); S.inlinePromptTarget.title = target.text.length > 300 ? target.text.substring(0, 300) + '...' : target.text; }
     if (S.inlinePromptHint) S.inlinePromptHint.textContent = t(isRewrite ? 'rewriteKeysHint' : (held.recordInstruction ? 'askRecordHint' : 'askKeysHint'));
     syncInlinePromptDiagramState();
   }
@@ -2366,80 +2333,44 @@
 
   function cliBarHasActiveWork() {
     if (!S.cliFilterBar) return false;
-    if ((typeof isCliFilterRunning !== 'undefined' && isCliFilterRunning) ||
-        (typeof isAiCliGenerating !== 'undefined' && isAiCliGenerating)) return true;
-    if (S.barVoice && typeof S.barVoice.busy === 'function' && S.barVoice.busy('cmd')) return true;
-    if (S.cliBarFade && typeof S.cliBarFade.isTyped === 'function' && S.cliBarFade.isTyped()) return true;
-    return !!(S.cliFilterInput && String(S.cliFilterInput.value || '').trim());
+    return !!((typeof isCliFilterRunning !== 'undefined' && isCliFilterRunning) ||
+      (typeof isAiCliGenerating !== 'undefined' && isAiCliGenerating) ||
+      S.barVoice?.busy?.('cmd') || S.cliBarFade?.isTyped?.() || String(S.cliFilterInput?.value || '').trim());
   }
-
-  function cliBarHoldsText() {
-    if (!S.cliFilterBar || S.cliFilterBar.classList.contains('hidden')) return false;
-    return cliBarHasActiveWork();
-  }
-
+  function cliBarHoldsText() { return !!(S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden') && cliBarHasActiveWork()); }
   function askBarHasActiveWork() {
     if (!S.inlinePromptBar) return false;
-    if ((typeof askErrorShown !== 'undefined' && askErrorShown) ||
-        (typeof askConsentShown !== 'undefined' && askConsentShown)) return true;
-    if (S.barVoice && typeof S.barVoice.busy === 'function' && S.barVoice.busy('ask')) return true;
-    if (S.askBarFade && typeof S.askBarFade.isTyped === 'function' && S.askBarFade.isTyped()) return true;
-    return !!(S.inlinePromptInput && String(S.inlinePromptInput.value || '').trim());
+    return !!((typeof askErrorShown !== 'undefined' && askErrorShown) ||
+      (typeof askConsentShown !== 'undefined' && askConsentShown) ||
+      S.barVoice?.busy?.('ask') || S.askBarFade?.isTyped?.() || String(S.inlinePromptInput?.value || '').trim());
   }
-
-  function askBarHoldsText() {
-    if (!isAskBarOpen()) return false;
-    return askBarHasActiveWork();
-  }
-
-  function suspendAskBar() {
-    if (!S.inlinePromptBar) return false;
-    if (S.askBarFade && typeof S.askBarFade.cancel === 'function') S.askBarFade.cancel();
-    S.inlinePromptBar.classList.add('hidden');
-    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-      window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
-    }
-    S.suspendedAskBarForFind = true;
+  function askBarHoldsText() { return isAskBarOpen() && askBarHasActiveWork(); }
+  const suspendBar = (bar, fade, domId) => {
+    if (!bar) return false;
+    fade?.cancel?.();
+    bar.classList.add('hidden');
+    typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.(domId);
     return true;
-  }
-
+  };
+  const focusEnabled = (el) => { if (el && !el.disabled) el.focus?.(); };
+  function suspendAskBar() { if (!suspendBar(S.inlinePromptBar, S.askBarFade, 'inline-prompt-bar')) return false; S.suspendedAskBarForFind = true; return true; }
   function restoreAskBar() {
     S.suspendedAskBarForFind = false;
-    if (!S.inlinePromptBar || !S.inlinePromptBar.classList.contains('hidden')) return false;
-    if (!S.currentInlinePromptContext) return false;
+    if (!S.inlinePromptBar?.classList.contains('hidden') || !S.currentInlinePromptContext) return false;
     S.inlinePromptBar.classList.remove('hidden');
     if (typeof followAskBarToActiveTab === 'function') followAskBarToActiveTab();
-    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-    if (bl && typeof bl.recalculate === 'function') bl.recalculate();
-    if (S.inlinePromptInput && !S.inlinePromptInput.disabled && typeof S.inlinePromptInput.focus === 'function') {
-      S.inlinePromptInput.focus();
-    }
+    typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.recalculate?.();
+    focusEnabled(S.inlinePromptInput);
     return true;
   }
-
-  function suspendCliFilterBar() {
-    if (!S.cliFilterBar) return false;
-    if (S.cliBarFade && typeof S.cliBarFade.cancel === 'function') S.cliBarFade.cancel();
-    S.cliFilterBar.classList.add('hidden');
-    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-      window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
-    }
-    return true;
-  }
-
+  function suspendCliFilterBar() { return suspendBar(S.cliFilterBar, S.cliBarFade, 'cli-filter-bar'); }
   function restoreCliFilterBar() {
-    if (!S.cliFilterBar || !S.cliFilterBar.classList.contains('hidden')) return false;
+    if (!S.cliFilterBar?.classList.contains('hidden')) return false;
     S.cliFilterBar.classList.remove('hidden');
     const activeEd = getActiveEditor();
-    if (activeEd) {
-      positionCliBar(activeEd);
-    } else {
-      const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-      if (bl && typeof bl.recalculate === 'function') bl.recalculate();
-    }
-    if (S.cliFilterInput && !S.cliFilterInput.disabled && typeof S.cliFilterInput.focus === 'function') {
-      S.cliFilterInput.focus();
-    }
+    if (activeEd) positionCliBar(activeEd);
+    else typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.recalculate?.();
+    focusEnabled(S.cliFilterInput);
     return true;
   }
 
@@ -2799,18 +2730,14 @@
 
   function closeInlinePromptBar() {
     S.suspendedAskBarForFind = false;
-    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
-      floatingBarCoordinator.markClosed('ask');
-    }
+    typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.markClosed('ask');
     if (S.barVoice) S.barVoice.cancel('ask'); // Esc / closing: the recording and an answer on its way are thrown away
     if (S.askBarFade) S.askBarFade.cancel();
     setInlinePromptConsent(false);
     if (S.inlinePromptDiagramSetup) S.inlinePromptDiagramSetup.classList.add('hidden');
     if (S.inlinePromptDiagramScope) S.inlinePromptDiagramScope.classList.add('hidden');
     if (S.inlinePromptBar) S.inlinePromptBar.classList.add('hidden');
-    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-      window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
-    }
+    typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('inline-prompt-bar');
     S.currentInlinePromptContext = null;
     syncInlineDiagramToggleUi();
     if (inlinePromptBarA11y) {
@@ -3832,10 +3759,9 @@
   function makeCliBarFade() {
     if (S.cliBarFade || !window.PanelFade || !S.cliFilterBar) return S.cliBarFade;
     S.cliBarFade = window.PanelFade.create(S.cliFilterBar, {
-      isOpen: () => !S.cliFilterBar.classList.contains('hidden'),
-      close: () => closeCliFilterBar(),
-      getValue: () => (S.cliFilterInput ? S.cliFilterInput.value : ''),
-      isBusy: () => isCliFilterRunning || isAiCliGenerating || !!(S.barVoice && S.barVoice.busy('cmd')),
+      isOpen: () => !S.cliFilterBar.classList.contains('hidden'), close: () => closeCliFilterBar(),
+      getValue: () => S.cliFilterInput?.value || '',
+      isBusy: () => isCliFilterRunning || isAiCliGenerating || !!S.barVoice?.busy?.('cmd'),
       refocus: () => { if (S.cliFilterInput && !S.cliFilterInput.disabled) S.cliFilterInput.focus(); }
     });
     return S.cliBarFade;
@@ -3848,12 +3774,7 @@
     if (!bar) return;
     cliFilterBarBound = true;
     S.cliFilterBar = bar;
-    S.cliFilterBadge = document.getElementById('cli-filter-badge');
-    S.cliFilterInput = document.getElementById('cli-filter-input');
-    S.btnCliFilterSend = document.getElementById('btn-cli-filter-send');
-    S.btnCliFilterClose = document.getElementById('btn-cli-filter-close');
-    S.btnCliFilterExpand = document.getElementById('btn-cli-filter-expand');
-    S.cliFilterPreview = document.getElementById('cli-filter-preview');
+    bindBarIds(['cliFilterBadge', 'cliFilterInput', 'btnCliFilterSend', 'btnCliFilterClose', 'btnCliFilterExpand', 'cliFilterPreview']);
 
     if (S.cliFilterBadge) {
       S.cliFilterBadge.addEventListener('click', toggleCommandBarMode);
@@ -3941,25 +3862,18 @@
     if (coord) {
       const pre = coord.beforeOpenCommand();
       if (pre.action === 'restore-self') {
-        if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
-          closeFindBar();
-        } else if (coord.isSuspended('cmd')) {
-          coord.onFindClosed();
-        }
+        if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) closeFindBar();
+        else if (coord.isSuspended('cmd')) coord.onFindClosed();
         if ((mode === 'ai' || mode === 'cli') && wantAi !== S.isAiCliMode && !isCliFilterRunning && !isAiCliGenerating) {
           setCliMode(wantAi, true);
           if (!wantAi) refreshCommandPresets();
         }
-        if (S.cliFilterInput && !S.cliFilterInput.disabled && typeof S.cliFilterInput.focus === 'function') {
-          S.cliFilterInput.focus();
-        }
+        if (S.cliFilterInput && !S.cliFilterInput.disabled) S.cliFilterInput.focus?.();
         return;
       }
       if (pre.action === 'block') {
         showMessage(t('askBarHasText'), 4000);
-        if (!pre.suspended && S.inlinePromptInput && !S.inlinePromptInput.disabled && typeof S.inlinePromptInput.focus === 'function') {
-          S.inlinePromptInput.focus();
-        }
+        if (!pre.suspended && S.inlinePromptInput && !S.inlinePromptInput.disabled) S.inlinePromptInput.focus?.();
         return;
       }
     }
@@ -4051,9 +3965,7 @@
 
 
   function closeCliFilterBar() {
-    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
-      floatingBarCoordinator.markClosed('cmd');
-    }
+    typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.markClosed('cmd');
     if (S.cliBarFade) S.cliBarFade.cancel();
     if (isCliFilterRunning) {
       cancelActiveCliFilter();
@@ -4064,9 +3976,7 @@
     }
     if (S.barVoice) S.barVoice.cancel('cmd');
     if (S.cliFilterBar) S.cliFilterBar.classList.add('hidden');
-    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-      window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
-    }
+    typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('cli-filter-bar');
     if (S.cliFilterPreview) {
       S.cliFilterPreview.classList.add('hidden');
       S.cliFilterPreview.textContent = '';
@@ -4181,7 +4091,7 @@
         ? cleanCmd.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join('; ')
         : cleanCmd;
 
-      const isCliSuspended = () => typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator && floatingBarCoordinator.isSuspended('cmd');
+      const isCliSuspended = () => typeof floatingBarCoordinator !== 'undefined' && !!floatingBarCoordinator?.isSuspended('cmd');
       isAiCliGenerating = false;
       if (S.cliFilterInput) {
         S.cliFilterInput.disabled = false;
@@ -4194,10 +4104,7 @@
         S.cliBadgeVerdict = 'blocked';
         setCliMode(false);
         showMessage(t('cliBlockedError', { reason: goErr(valResult.reason) }), 6000, { important: true });
-        if (!isCliSuspended() && S.cliFilterInput) {
-          S.cliFilterInput.focus();
-          S.cliFilterInput.scrollLeft = 0;
-        }
+        if (!isCliSuspended() && S.cliFilterInput) { S.cliFilterInput.focus(); S.cliFilterInput.scrollLeft = 0; }
         return;
       }
 
@@ -4218,22 +4125,19 @@
       if (!isCliSuspended()) {
         const activeEd = getActiveEditor();
         if (activeEd) positionCliBar(activeEd);
-
         if (S.cliFilterInput) {
           S.cliFilterInput.focus();
-          S.cliFilterInput.scrollLeft = 0; // Ensure start of command is visible
+          S.cliFilterInput.scrollLeft = 0;
           S.cliFilterInput.setSelectionRange(0, cleanCmd.length, 'backward');
         }
       }
     } catch (e) {
-      const cliSuspendedOnErr = typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator && floatingBarCoordinator.isSuspended('cmd');
+      const cliSuspendedOnErr = typeof floatingBarCoordinator !== 'undefined' && !!floatingBarCoordinator?.isSuspended('cmd');
       resetCliFilterUI();
       if (!(e && e.alreadyNotified)) {
         showMessage(t('cliError', { err: (e && e.message) || String(e) }), 5000, { important: true });
       }
-      if (!cliSuspendedOnErr && S.cliFilterInput) {
-        S.cliFilterInput.focus();
-      }
+      if (!cliSuspendedOnErr && S.cliFilterInput) S.cliFilterInput.focus();
     }
   }
 
@@ -4310,6 +4214,10 @@
 
     showMessage(t('cliRunning', { cmd: cmdStr }), 4000);
 
+    const openCliTab = (title, content) => { const tab = createTab(title, content); tab.isAutoTitle = false; selectTab(tab.id); };
+    const cliErrTip = () => S.config.general?.language === 'ja'
+      ? '> **ヒント**: 上部のコマンド入力バーからコマンドを修正し、`Enter` を押すと即座に再実行できます。キャンセルする場合は `Escape` を押してください。'
+      : '> **Tip**: Modify your command in the top bar and press `Enter` to re-execute immediately, or `Escape` to cancel.';
     try {
       if (!window.backend || (!window.backend.runCommandFilterAsync && !window.backend.runCommandFilter)) {
         throw new Error("CLI execution is only available in native desktop mode.");
@@ -4339,14 +4247,12 @@
       let res = await invokeCliFilterOnce(reqID);
 
       if (res && res.allowed === false) {
-        const decision = res.decision || null;
-        const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
-        const subject = (decision && decision.subject) || '';
-        const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
-
-        if (verdict === 'ask' && subject && typeof window.backend.approveProgram === 'function' && typeof window.confirm === 'function') {
-          const isJa = (S.config.general && S.config.general.language) === 'ja';
-          const promptMsg = isJa
+        const verdictOf = (r) => (r.decision?.verdict ? String(r.decision.verdict).toLowerCase() : 'deny');
+        const reasonOf = (r) => r.decision?.reason || r.error || 'Blocked by security policy';
+        const subject = res.decision?.subject || '';
+        if (verdictOf(res) === 'ask' && subject && typeof window.backend.approveProgram === 'function' && typeof window.confirm === 'function') {
+          const reason = reasonOf(res);
+          const promptMsg = S.config.general?.language === 'ja'
             ? `未承認プログラム「${subject}」の実行を許可しますか？\n\n理由: ${reason}\nコマンド: ${cmdStr}\n\n（承認すると信頼レジストリに保存され、次回以降は確認なしで実行できます）`
             : `Allow executing unapproved program "${subject}"?\n\nReason: ${reason}\nCommand: ${cmdStr}\n\n(Once approved, it is saved in the trust registry for future runs.)`;
           if (window.confirm(promptMsg)) {
@@ -4360,15 +4266,11 @@
             return;
           }
         }
-      }
-
-      if (res && res.allowed === false) {
-        const decision = res.decision || null;
-        const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
-        const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
-        showMessage(t('cliBlockedError', { reason }), 6000, { important: true });
-        reopenCliFilterAfterError(verdict === 'ask' ? 'warn' : 'blocked', cmdStr);
-        return;
+        if (res && res.allowed === false) {
+          showMessage(t('cliBlockedError', { reason: reasonOf(res) }), 6000, { important: true });
+          reopenCliFilterAfterError(verdictOf(res) === 'ask' ? 'warn' : 'blocked', cmdStr);
+          return;
+        }
       }
 
       if (!res) throw new Error("No response from CLI command.");
@@ -4379,28 +4281,8 @@
 
         if (openErrorInNewTab) {
           const cleanCmdPreview = cmdStr.length > 20 ? cmdStr.substring(0, 20) + '...' : cmdStr;
-          const errTitle = `[Error] ${cleanCmdPreview}.md`;
-          const isJa = (S.config.general && S.config.general.language) === 'ja';
-          const tipText = isJa
-            ? '> **ヒント**: 上部のコマンド入力バーからコマンドを修正し、`Enter` を押すと即座に再実行できます。キャンセルする場合は `Escape` を押してください。'
-            : '> **Tip**: Modify your command in the top bar and press `Enter` to re-execute immediately, or `Escape` to cancel.';
-          const errContent = `# CLI Execution Error
-
-- **Command**: \`${cmdStr}\`
-- **Exit Code**: \`${res.exitCode}\`
-- **Timestamp**: ${getFormattedDateTime('header').trim()}
-
-## Standard Error / Failure Details
-\`\`\`
-${res.error || '(no error output)'}
-\`\`\`
-${res.output ? `\n## Standard Output\n\`\`\`\n${res.output}\n\`\`\`\n` : ''}
----
-${tipText}
-`;
-          const errTab = createTab(errTitle, errContent);
-          errTab.isAutoTitle = false;
-          selectTab(errTab.id);
+          const errContent = `# CLI Execution Error\n\n- **Command**: \`${cmdStr}\`\n- **Exit Code**: \`${res.exitCode}\`\n- **Timestamp**: ${getFormattedDateTime('header').trim()}\n\n## Standard Error / Failure Details\n\`\`\`\n${res.error || '(no error output)'}\n\`\`\`\n${res.output ? `\n## Standard Output\n\`\`\`\n${res.output}\n\`\`\`\n` : ''}\n---\n${cliErrTip()}\n`;
+          openCliTab(`[Error] ${cleanCmdPreview}.md`, errContent);
           showMessage(t('cliErrorTabOpened'), 6000, { important: true });
         } else {
           showMessage(t('cliError', { err: errDetail }), 5000, { important: true });
@@ -4423,7 +4305,7 @@ ${tipText}
       const noteLeft = !editor;
       const openResultInNewTab = noteLeft || !S.config.cli || S.config.cli.openResultInNewTab !== false;
 
-      const wasSuspended = typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator && floatingBarCoordinator.isSuspended('cmd');
+      const wasSuspended = typeof floatingBarCoordinator !== 'undefined' && !!floatingBarCoordinator?.isSuspended('cmd');
       const prevFocused = wasSuspended && typeof document !== 'undefined' ? document.activeElement : null;
 
       if (openResultInNewTab) {
@@ -4438,21 +4320,7 @@ ${tipText}
         }
 
         const cleanCmdPreview = cmdStr.length > 20 ? cmdStr.substring(0, 20) + '...' : cmdStr;
-        const successTitle = `[CLI] ${cleanCmdPreview}.md`;
-        const successContent = `# CLI Execution Result
-
-- **Command**: \`${cmdStr}\`
-- **Timestamp**: ${getFormattedDateTime('header').trim()}
-- **Exit Code**: 0
-
-## Output
-\`\`\`
-${res.output || '(no output)'}
-\`\`\`
-`;
-        const resultTab = createTab(successTitle, successContent);
-        resultTab.isAutoTitle = false;
-        selectTab(resultTab.id);
+        openCliTab(`[CLI] ${cleanCmdPreview}.md`, `# CLI Execution Result\n\n- **Command**: \`${cmdStr}\`\n- **Timestamp**: ${getFormattedDateTime('header').trim()}\n- **Exit Code**: 0\n\n## Output\n\`\`\`\n${res.output || '(no output)'}\n\`\`\`\n`);
         showMessage(t(noteLeft ? 'cliNoteLeft' : 'cliSuccessTabOpened'), noteLeft ? 6000 : 3500);
       } else {
         if (!wasSuspended) editor.focus();
@@ -4479,43 +4347,15 @@ ${res.output || '(no output)'}
 
       resetCliFilterUI();
       if (S.cliFilterBar) S.cliFilterBar.classList.add('hidden');
-      if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-        window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
-      }
-      if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
-        floatingBarCoordinator.markClosed('cmd');
-      }
+      typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('cli-filter-bar');
+      typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.markClosed('cmd');
       if (wasSuspended && S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
-        if (prevFocused && typeof prevFocused.focus === 'function' && (!S.findReplaceBar.contains || S.findReplaceBar.contains(prevFocused))) {
-          prevFocused.focus();
-        } else if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
-          floatingBarCoordinator.focus('find');
-        }
+        if (prevFocused?.focus && (!S.findReplaceBar.contains || S.findReplaceBar.contains(prevFocused))) prevFocused.focus();
+        else typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.focus('find');
       }
     } catch (e) {
-      const openErrorInNewTab = !S.config.cli || S.config.cli.openErrorInNewTab !== false;
-
-      if (openErrorInNewTab) {
-        const isJa = (S.config.general && S.config.general.language) === 'ja';
-        const tipText = isJa
-          ? '> **ヒント**: 上部のコマンド入力バーからコマンドを修正し、`Enter` を押すと即座に再実行できます。キャンセルする場合は `Escape` を押してください。'
-          : '> **Tip**: Modify your command in the top bar and press `Enter` to re-execute immediately, or `Escape` to cancel.';
-        const errContent = `# CLI Execution Exception
-
-- **Command**: \`${cmdStr}\`
-- **Error**: \`${e.message || String(e)}\`
-- **Timestamp**: ${getFormattedDateTime('header').trim()}
-
-## Exception Details
-\`\`\`
-${e.stack || e.message || String(e)}
-\`\`\`
----
-${tipText}
-`;
-        const errTab = createTab('[Error] cli-exception.md', errContent);
-        errTab.isAutoTitle = false;
-        selectTab(errTab.id);
+      if (!S.config.cli || S.config.cli.openErrorInNewTab !== false) {
+        openCliTab('[Error] cli-exception.md', `# CLI Execution Exception\n\n- **Command**: \`${cmdStr}\`\n- **Error**: \`${e.message || String(e)}\`\n- **Timestamp**: ${getFormattedDateTime('header').trim()}\n\n## Exception Details\n\`\`\`\n${e.stack || e.message || String(e)}\n\`\`\`\n---\n${cliErrTip()}\n`);
         showMessage(t('cliErrorTabOpened'), 6000, { important: true });
       } else {
         showMessage(t('cliError', { err: e.message || String(e) }), 5000, { important: true });
@@ -4562,22 +4402,15 @@ ${tipText}
   bindCliFilterInputListeners();
 
 
-    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
+  if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
     floatingBarCoordinator.register('ask', {
-      isOpen: isAskBarOpen,
-      hasActiveWork: askBarHasActiveWork,
-      suspend: suspendAskBar,
-      restore: restoreAskBar,
-      close: closeInlinePromptBar,
-      focus: () => { if (S.inlinePromptInput && !S.inlinePromptInput.disabled && typeof S.inlinePromptInput.focus === 'function') S.inlinePromptInput.focus(); }
+      isOpen: isAskBarOpen, hasActiveWork: askBarHasActiveWork, suspend: suspendAskBar, restore: restoreAskBar, close: closeInlinePromptBar,
+      focus: () => focusEnabled(S.inlinePromptInput)
     });
     floatingBarCoordinator.register('cmd', {
       isOpen: () => !!(S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden')),
-      hasActiveWork: cliBarHasActiveWork,
-      suspend: suspendCliFilterBar,
-      restore: restoreCliFilterBar,
-      close: closeCliFilterBar,
-      focus: () => { if (S.cliFilterInput && !S.cliFilterInput.disabled && typeof S.cliFilterInput.focus === 'function') S.cliFilterInput.focus(); }
+      hasActiveWork: cliBarHasActiveWork, suspend: suspendCliFilterBar, restore: restoreCliFilterBar, close: closeCliFilterBar,
+      focus: () => focusEnabled(S.cliFilterInput)
     });
   }
 
