@@ -467,4 +467,97 @@ for (const sig of EXPECTED_DELEGATORS) {
   }
 }
 
+// 10. cancelLlmTask and cancelRewriteRequest share cancelPendingLlmRequest and invoke window.backend.cancelLLMRequest
+{
+  const CANCEL_PENDING_SRC = extractFunctionSource(APP_SRC, 'function cancelPendingLlmRequest(');
+  const CANCEL_TASK_SRC = extractFunctionSource(APP_SRC, 'function cancelLlmTask(');
+  const CANCEL_REWRITE_SRC = extractFunctionSource(APP_SRC, 'function cancelRewriteRequest(');
+
+  function createCancelHarness(backendCancelFn) {
+    const pendingLLMRequests = new Map();
+    const events = [];
+    const tabTexts = new Map([['tab-1', 'Before [WAIT] After']]);
+    const sandbox = {
+      Promise,
+      S: { pendingLLMRequests },
+      window: {
+        backend: backendCancelFn ? { cancelLLMRequest: backendCancelFn } : {},
+      },
+      clearPendingLLMTimer(reqId) { events.push(['clearTimer', reqId]); },
+      updateLLMIndicator() { events.push(['updateIndicator']); },
+      getTabText(tabId) { return tabTexts.has(tabId) ? tabTexts.get(tabId) : null; },
+      applyAnchorReplacement(tabId, anchorId, replacement, baseline, opts) {
+        events.push(['replace', tabId, anchorId, replacement, opts && opts.transient]);
+        const cur = tabTexts.get(tabId);
+        tabTexts.set(tabId, cur.replace(anchorId, replacement));
+      },
+      finishLlmTask(reqId, info, status) { events.push(['finish', reqId, status]); },
+      showMessage(msg, ms) { events.push(['toast', msg, ms]); },
+      t(key) { return key; },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(
+      `${CANCEL_PENDING_SRC}\n${CANCEL_TASK_SRC}\n${CANCEL_REWRITE_SRC}\nthis.cancelLlmTask = cancelLlmTask;\nthis.cancelRewriteRequest = cancelRewriteRequest;`,
+      sandbox
+    );
+    return { sandbox, pendingLLMRequests, events, tabTexts };
+  }
+
+  // 10a. cancelLlmTask dispatches window.backend.cancelLLMRequest(reqId) and cleans up anchor
+  {
+    const backendCanceled = [];
+    const h = createCancelHarness((reqId) => {
+      backendCanceled.push(reqId);
+      return Promise.resolve(true);
+    });
+    h.pendingLLMRequests.set('task_1', {
+      isTask: true,
+      tabId: 'tab-1',
+      anchorId: '[WAIT]',
+      cancelReplacement: '',
+    });
+    assert.strictEqual(h.sandbox.cancelRewriteRequest('task_1'), false, 'isRewrite guard must reject task entry');
+    assert.strictEqual(h.sandbox.cancelLlmTask('task_1'), true);
+    assert.deepStrictEqual(backendCanceled, ['task_1']);
+    assert.strictEqual(h.pendingLLMRequests.has('task_1'), false);
+    assert.strictEqual(h.tabTexts.get('tab-1'), 'Before  After');
+    assert.ok(h.events.some((e) => e[0] === 'finish' && e[1] === 'task_1' && e[2] === 'canceled'));
+    assert.ok(h.events.some((e) => e[0] === 'toast' && e[1] === 'llmTaskCanceled'));
+  }
+
+  // 10b. cancelRewriteRequest dispatches cancelLLMRequest and tolerates rejected promise
+  {
+    const backendCanceled = [];
+    const h = createCancelHarness((reqId) => {
+      backendCanceled.push(reqId);
+      return Promise.reject(new Error('rpc offline'));
+    });
+    h.pendingLLMRequests.set('rw_1', {
+      isRewrite: true,
+      tabId: 'tab-1',
+      anchorId: '[WAIT]',
+      originalText: 'ORIG',
+    });
+    assert.strictEqual(h.sandbox.cancelLlmTask('rw_1'), false, 'isTask guard must reject rewrite entry');
+    assert.strictEqual(h.sandbox.cancelRewriteRequest('rw_1', { silent: true }), true);
+    assert.deepStrictEqual(backendCanceled, ['rw_1']);
+    assert.strictEqual(h.tabTexts.get('tab-1'), 'Before ORIG After');
+    assert.ok(h.events.some((e) => e[0] === 'finish' && e[1] === 'rw_1' && e[2] === 'canceled'));
+    assert.ok(!h.events.some((e) => e[0] === 'toast'), 'silent option suppresses toast');
+  }
+
+  // 10c. Missing window.backend.cancelLLMRequest still completes local cancellation cleanly
+  {
+    const h = createCancelHarness(null);
+    h.pendingLLMRequests.set('task_2', {
+      isTask: true,
+      tabId: 'tab-1',
+      anchorId: '[WAIT]',
+      cancelReplacement: 'FALLBACK',
+    });
+    assert.strictEqual(h.sandbox.cancelLlmTask('task_2'), true);
+    assert.strictEqual(h.tabTexts.get('tab-1'), 'Before FALLBACK After');
+  }
+}
+
 console.log('All cancellable LLM anchor helper tests passed.');
