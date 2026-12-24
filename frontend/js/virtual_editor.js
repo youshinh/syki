@@ -446,38 +446,20 @@
     }
 
     _buildDom() {
-      const doc = this.doc;
-      this.spacerEl = doc.createElement('div');
-      this.spacerEl.className = 'syki-ve-spacer';
-      this.spacerEl.setAttribute('aria-hidden', 'true');
-
-      this.findLayerEl = doc.createElement('div');
-      this.findLayerEl.className = 'syki-ve-find-matches';
-      this.findLayerEl.setAttribute('aria-hidden', 'true');
-
-      this.selLayerEl = doc.createElement('div');
-      this.selLayerEl.className = 'syki-ve-selection';
-      this.selLayerEl.setAttribute('aria-hidden', 'true');
-
-      this.linesEl = doc.createElement('div');
-      this.linesEl.className = 'syki-ve-lines';
-      this.linesEl.setAttribute('aria-hidden', 'true');
-
-      this.caretEl = doc.createElement('div');
-      this.caretEl.className = 'syki-ve-caret';
-      this.caretEl.setAttribute('aria-hidden', 'true');
-
-      this.placeholderEl = doc.createElement('div');
-      this.placeholderEl.className = 'syki-ve-placeholder';
-      this.placeholderEl.setAttribute('aria-hidden', 'true');
+      const mk = (cls) => {
+        const el = this.doc.createElement('div');
+        el.className = 'syki-ve-' + cls;
+        el.setAttribute('aria-hidden', 'true');
+        this.host.appendChild(el);
+        return el;
+      };
+      this.spacerEl = mk('spacer');
+      this.findLayerEl = mk('find-matches');
+      this.selLayerEl = mk('selection');
+      this.linesEl = mk('lines');
+      this.caretEl = mk('caret');
+      this.placeholderEl = mk('placeholder');
       this.placeholderEl.textContent = this._placeholder;
-
-      this.host.appendChild(this.spacerEl);
-      this.host.appendChild(this.findLayerEl);
-      this.host.appendChild(this.selLayerEl);
-      this.host.appendChild(this.linesEl);
-      this.host.appendChild(this.caretEl);
-      this.host.appendChild(this.placeholderEl);
       this._shadowRoot = null;
       this.host.appendChild(this.inputEl);
     }
@@ -1756,10 +1738,11 @@
       let poolIdx = 0;
       const ranges = this._findMatches;
       if (ranges && ranges.length > 0 && lastLine >= firstLine) {
+        const buf = this.buffer;
         const lh = this._lineHeight;
         const contentWidth = _max(20, this._clientWidth - this._padLeft - this._padRight);
-        const firstLineStartOffset = this.buffer.lineColToOffset(firstLine, 0);
-        const lastLineEndOffset = this.buffer.lineColToOffset(lastLine, this.buffer.getLine(lastLine).length);
+        const firstLineStartOffset = buf.lineColToOffset(firstLine, 0);
+        const lastLineEndOffset = buf.lineColToOffset(lastLine, buf.getLine(lastLine).length);
         const maxRowsPerMatch = 60;
 
         let lo = 0;
@@ -1784,11 +1767,12 @@
           }
           const cls = isActive ? 'syki-ve-find-rect syki-ve-find-rect-active find-match-rect' : 'syki-ve-find-rect';
           if (rectEl.className !== cls) rectEl.className = cls;
-          rectEl.style.display = '';
-          rectEl.style.left = _round(leftPx) + 'px';
-          rectEl.style.top = _round(topPx) + 'px';
-          rectEl.style.width = _round(widthPx) + 'px';
-          rectEl.style.height = _round(heightPx) + 'px';
+          const st = rectEl.style;
+          st.display = '';
+          st.left = _round(leftPx) + 'px';
+          st.top = _round(topPx) + 'px';
+          st.width = _round(widthPx) + 'px';
+          st.height = _round(heightPx) + 'px';
           poolIdx++;
         };
 
@@ -1809,17 +1793,17 @@
           if (!m) continue;
           if (m.start > lastLineEndOffset) break;
           if (m.end < firstLineStartOffset) continue;
-          const startOff = clamp(m.start, 0, this.buffer.totalLength);
-          const endOff = clamp(m.end, startOff, this.buffer.totalLength);
-          const startLC = this.buffer.offsetToLineCol(startOff);
-          const endLC = this.buffer.offsetToLineCol(endOff);
+          const startOff = clamp(m.start, 0, buf.totalLength);
+          const endOff = clamp(m.end, startOff, buf.totalLength);
+          const startLC = buf.offsetToLineCol(startOff);
+          const endLC = buf.offsetToLineCol(endOff);
           const fromL = _max(firstLine, startLC.line);
           const toL = _min(lastLine, endLC.line);
           const isActive = i === this._findActiveIndex;
           let emittedRows = 0;
 
           for (let l = fromL; l <= toL && emittedRows < maxRowsPerMatch; l++) {
-            const lineText = this.buffer.getLine(l);
+            const lineText = buf.getLine(l);
             const colA = l === startLC.line ? startLC.col : 0;
             const colB = l === endLC.line ? endLC.col : lineText.length;
 
@@ -2582,22 +2566,22 @@
       const key = e.key;
       const mod = !!(e.ctrlKey || e.metaKey);
       const shift = !!e.shiftKey;
+      const buf = this.buffer;
+      const applyKeyEdit = (from, to, text, inputType, data) => {
+        this._dispatchBeforeInputEvent(inputType, data);
+        this.applyTransaction(from, to, text, { inputType, dispatchInput: true, ensureCaretVisible: true });
+      };
 
       if (mod && !e.altKey && (key === 'a' || key === 'A')) {
         e.preventDefault();
-        this._setSelectionInternal(0, this.buffer.totalLength, 'forward');
+        this._setSelectionInternal(0, buf.totalLength, 'forward');
         return;
       }
 
       if (key === 'Enter' && !mod && !e.altKey) {
         if (this._disabled || this._readOnly) return;
         e.preventDefault();
-        this._dispatchBeforeInputEvent('insertLineBreak', '\n');
-        this.applyTransaction(this._selStart, this._selEnd, '\n', {
-          inputType: 'insertLineBreak',
-          dispatchInput: true,
-          ensureCaretVisible: true
-        });
+        applyKeyEdit(this._selStart, this._selEnd, '\n', 'insertLineBreak', '\n');
         return;
       }
 
@@ -2609,21 +2593,14 @@
         if (from === to) {
           if (from === 0) return;
           if (mod) {
-            from = findWordBoundaryLeft(this.buffer, from);
+            from = findWordBoundaryLeft(buf, from);
           } else {
-            from = from - 1;
-            const prev = this.buffer.slice(from, to);
-            if (from > 0 && prev.charCodeAt(0) >= 0xDC00 && prev.charCodeAt(0) <= 0xDFFF) {
-              from--;
-            }
+            from--;
+            const c = buf.charCodeAt(from);
+            if (from > 0 && c >= 0xDC00 && c <= 0xDFFF) from--;
           }
         }
-        this._dispatchBeforeInputEvent('deleteContentBackward', null);
-        this.applyTransaction(from, to, '', {
-          inputType: 'deleteContentBackward',
-          dispatchInput: true,
-          ensureCaretVisible: true
-        });
+        applyKeyEdit(from, to, '', 'deleteContentBackward', null);
         return;
       }
 
@@ -2633,23 +2610,16 @@
         const from = this._selStart;
         let to = this._selEnd;
         if (from === to) {
-          if (to >= this.buffer.totalLength) return;
+          if (to >= buf.totalLength) return;
           if (mod) {
-            to = findWordBoundaryRight(this.buffer, to);
+            to = findWordBoundaryRight(buf, to);
           } else {
-            to = to + 1;
-            const ch = this.buffer.slice(from, to);
-            if (to < this.buffer.totalLength && ch.charCodeAt(0) >= 0xD800 && ch.charCodeAt(0) <= 0xDBFF) {
-              to++;
-            }
+            const c = buf.charCodeAt(from);
+            to++;
+            if (to < buf.totalLength && c >= 0xD800 && c <= 0xDBFF) to++;
           }
         }
-        this._dispatchBeforeInputEvent('deleteContentForward', null);
-        this.applyTransaction(from, to, '', {
-          inputType: 'deleteContentForward',
-          dispatchInput: true,
-          ensureCaretVisible: true
-        });
+        applyKeyEdit(from, to, '', 'deleteContentForward', null);
         return;
       }
 
@@ -2661,64 +2631,55 @@
       ) {
         if (e.altKey) return;
         e.preventDefault();
-        const len = this.buffer.totalLength;
+        const len = buf.totalLength;
         const anchor = shift ? (this._selDir === 'backward' ? this._selEnd : this._selStart) : -1;
         let focus = this._selDir === 'backward' ? this._selStart : this._selEnd;
 
-        if (key === 'ArrowLeft') {
-          if (!shift && this._selStart !== this._selEnd) {
-            focus = this._selStart;
-          } else if (mod) {
-            focus = findWordBoundaryLeft(this.buffer, focus);
-          } else if (focus > 0) {
-            focus = focus - 1;
-            const c = this.buffer.charCodeAt(focus);
-            if (focus > 0 && c >= 0xDC00 && c <= 0xDFFF) {
-              const prev = this.buffer.charCodeAt(focus - 1);
-              if (prev >= 0xD800 && prev <= 0xDBFF) focus--;
+        if (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Home' || key === 'End') {
+          if (key === 'ArrowLeft') {
+            if (!shift && this._selStart !== this._selEnd) {
+              focus = this._selStart;
+            } else if (mod) {
+              focus = findWordBoundaryLeft(buf, focus);
+            } else if (focus > 0) {
+              focus--;
+              const c = buf.charCodeAt(focus);
+              if (focus > 0 && c >= 0xDC00 && c <= 0xDFFF) {
+                const prev = buf.charCodeAt(focus - 1);
+                if (prev >= 0xD800 && prev <= 0xDBFF) focus--;
+              }
             }
-          }
-          this._desiredCol = -1;
-          this._desiredX = -1;
-        } else if (key === 'ArrowRight') {
-          if (!shift && this._selStart !== this._selEnd) {
-            focus = this._selEnd;
-          } else if (mod) {
-            focus = findWordBoundaryRight(this.buffer, focus);
-          } else if (focus < len) {
-            const c = this.buffer.charCodeAt(focus);
-            focus = focus + 1;
-            if (focus < len && c >= 0xD800 && c <= 0xDBFF) {
-              const next = this.buffer.charCodeAt(focus);
-              if (next >= 0xDC00 && next <= 0xDFFF) focus++;
+          } else if (key === 'ArrowRight') {
+            if (!shift && this._selStart !== this._selEnd) {
+              focus = this._selEnd;
+            } else if (mod) {
+              focus = findWordBoundaryRight(buf, focus);
+            } else if (focus < len) {
+              const c = buf.charCodeAt(focus);
+              focus++;
+              if (focus < len && c >= 0xD800 && c <= 0xDBFF) {
+                const next = buf.charCodeAt(focus);
+                if (next >= 0xDC00 && next <= 0xDFFF) focus++;
+              }
             }
-          }
-          this._desiredCol = -1;
-          this._desiredX = -1;
-        } else if (key === 'Home') {
-          if (mod) {
-            focus = 0;
+          } else if (key === 'Home') {
+            focus = mod ? 0 : buf.getLineStart(buf.offsetToLineCol(focus).line);
           } else {
-            const lc = this.buffer.offsetToLineCol(focus);
-            focus = this.buffer.getLineStart(lc.line);
-          }
-          this._desiredCol = -1;
-          this._desiredX = -1;
-        } else if (key === 'End') {
-          if (mod) {
-            focus = len;
-          } else {
-            const lc = this.buffer.offsetToLineCol(focus);
-            focus = this.buffer.getLineStart(lc.line) + this.buffer.getLine(lc.line).length;
+            if (mod) {
+              focus = len;
+            } else {
+              const lc = buf.offsetToLineCol(focus);
+              focus = buf.getLineStart(lc.line) + buf.getLine(lc.line).length;
+            }
           }
           this._desiredCol = -1;
           this._desiredX = -1;
         } else if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'PageUp' || key === 'PageDown') {
           this._readMetrics();
           this._syncRowLayout();
-          const lc = this.buffer.offsetToLineCol(focus);
+          const lc = buf.offsetToLineCol(focus);
           const contentWidth = this._getContentWidth();
-          const curLineText = this.buffer.getLine(lc.line);
+          const curLineText = buf.getLine(lc.line);
           const curSlices = this._getLineWrapSlices(curLineText, contentWidth);
           const curRowInLine = this._colToWrapRow(curSlices, lc.col);
           const curSlice = curSlices[curRowInLine];
@@ -2726,7 +2687,7 @@
             ? this._desiredX
             : this._measurePrefixWidth(curLineText.slice(curSlice.start, lc.col), lc.col - curSlice.start);
 
-          const lineCount = this.buffer.getLineCount();
+          const lineCount = buf.getLineCount();
           let targetLine = lc.line;
           let targetRowInLine = curRowInLine;
           let targetSlices = curSlices;
@@ -2736,7 +2697,7 @@
               targetRowInLine = curRowInLine - 1;
             } else if (lc.line > 0) {
               targetLine = lc.line - 1;
-              targetSlices = this._getLineWrapSlices(this.buffer.getLine(targetLine), contentWidth);
+              targetSlices = this._getLineWrapSlices(buf.getLine(targetLine), contentWidth);
               targetRowInLine = targetSlices.length - 1;
             }
           } else if (key === 'ArrowDown') {
@@ -2744,7 +2705,7 @@
               targetRowInLine = curRowInLine + 1;
             } else if (lc.line < lineCount - 1) {
               targetLine = lc.line + 1;
-              targetSlices = this._getLineWrapSlices(this.buffer.getLine(targetLine), contentWidth);
+              targetSlices = this._getLineWrapSlices(buf.getLine(targetLine), contentWidth);
               targetRowInLine = 0;
             }
           } else {
@@ -2806,14 +2767,11 @@
 
       host.__sykiVirtualEditor = this;
 
+      const prop = (get, set) => (set ? { configurable: true, enumerable: true, get, set } : { configurable: true, enumerable: true, get });
       Object.defineProperties(host, {
-        value: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self.buffer.getValue();
-          },
-          set(val) {
+        value: prop(
+          () => self.buffer.getValue(),
+          (val) => {
             const str = normalizeEol(val);
             self.buffer.setValue(str);
             const end = self.buffer.totalLength;
@@ -2840,14 +2798,10 @@
             self._resetCompositionState();
             self.scheduleRender();
           }
-        },
-        selectionStart: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._selStart;
-          },
-          set(v) {
+        ),
+        selectionStart: prop(
+          () => self._selStart,
+          (v) => {
             const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
             self._selStart = n;
             if (self._selEnd < n) self._selEnd = n;
@@ -2856,14 +2810,10 @@
             self._syncInputMirror();
             self.scheduleRender();
           }
-        },
-        selectionEnd: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._selEnd;
-          },
-          set(v) {
+        ),
+        selectionEnd: prop(
+          () => self._selEnd,
+          (v) => {
             const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
             self._selEnd = n;
             if (self._selStart > n) self._selStart = n;
@@ -2872,62 +2822,41 @@
             self._syncInputMirror();
             self.scheduleRender();
           }
-        },
-        selectionDirection: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._selDir;
-          },
-          set(v) {
+        ),
+        selectionDirection: prop(
+          () => self._selDir,
+          (v) => {
             self._selDir = (v === 'forward' || v === 'backward') ? v : 'none';
             self._syncInputMirror();
           }
-        },
-        disabled: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._disabled;
-          },
-          set(v) {
+        ),
+        disabled: prop(
+          () => self._disabled,
+          (v) => {
             self._disabled = !!v;
             self.inputEl.disabled = self._disabled;
             self.scheduleRender();
           }
-        },
-        readOnly: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._readOnly;
-          },
-          set(v) {
+        ),
+        readOnly: prop(
+          () => self._readOnly,
+          (v) => {
             self._readOnly = !!v;
             self.inputEl.readOnly = self._readOnly;
             self.scheduleRender();
           }
-        },
-        placeholder: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._placeholder;
-          },
-          set(v) {
+        ),
+        placeholder: prop(
+          () => self._placeholder,
+          (v) => {
             self._placeholder = String(v == null ? '' : v);
             self.placeholderEl.textContent = self._placeholder;
             self.scheduleRender();
           }
-        },
-        scrollTop: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            if (self._pendingScrollTop !== null) return self._pendingScrollTop;
-            return self._getNativeScrollTop();
-          },
-          set(v) {
+        ),
+        scrollTop: prop(
+          () => (self._pendingScrollTop !== null ? self._pendingScrollTop : self._getNativeScrollTop()),
+          (v) => {
             const target = _max(0, Number(v) || 0);
             if (self._dirtyRows || self._dirty) {
               self._readMetrics();
@@ -2938,23 +2867,13 @@
             self._setNativeScrollTop(target);
             self.scheduleRender();
           }
-        },
-        scrollHeight: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            self._readMetrics();
-            self._syncRowLayout();
-            return self._scrollHeightPx();
-          }
-        },
-        isComposing: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._isComposing;
-          }
-        }
+        ),
+        scrollHeight: prop(() => {
+          self._readMetrics();
+          self._syncRowLayout();
+          return self._scrollHeightPx();
+        }),
+        isComposing: prop(() => self._isComposing)
       });
 
       host.setSelectionRange = function (start, end, direction) {
@@ -3104,12 +3023,15 @@
 
     const inputEl = doc.createElement('textarea');
     inputEl.className = 'syki-ve-input';
-    inputEl.setAttribute('tabindex', '0');
-    inputEl.setAttribute('spellcheck', 'false');
-    inputEl.setAttribute('autocomplete', 'off');
-    inputEl.setAttribute('autocorrect', 'off');
-    inputEl.setAttribute('autocapitalize', 'off');
-    inputEl.setAttribute('aria-multiline', 'true');
+    const inputAttrs = [
+      ['tabindex', '0'],
+      ['spellcheck', 'false'],
+      ['autocomplete', 'off'],
+      ['autocorrect', 'off'],
+      ['autocapitalize', 'off'],
+      ['aria-multiline', 'true']
+    ];
+    for (let i = 0; i < inputAttrs.length; i++) inputEl.setAttribute(inputAttrs[i][0], inputAttrs[i][1]);
 
     const ariaCopyAttrs = ['aria-describedby', 'aria-label', 'aria-labelledby'];
     for (let i = 0; i < ariaCopyAttrs.length; i++) {
@@ -3150,7 +3072,7 @@
 
     const origSetAttribute = host.setAttribute.bind(host);
     host.setAttribute = function (name, val) {
-      if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {
+      if (ariaCopyAttrs.indexOf(name) !== -1) {
         inputEl.setAttribute(name, val);
         return;
       }
@@ -3164,7 +3086,7 @@
     if (typeof host.removeAttribute === 'function') {
       const origRemoveAttribute = host.removeAttribute.bind(host);
       host.removeAttribute = function (name) {
-        if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {
+        if (ariaCopyAttrs.indexOf(name) !== -1) {
           inputEl.removeAttribute(name);
           return;
         }
@@ -3175,45 +3097,47 @@
     return host;
   }
 
+  const getVe = (el) => el && el.__sykiVirtualEditor;
+  const rawVal = (el) => (el && typeof el.value === 'string' ? el.value : '');
+
   function isVirtualEditor(el) {
-    return !!(el && el.__sykiVirtualEditor);
+    return !!getVe(el);
   }
 
   function resolveEditorElement(node) {
     if (!node) return null;
-    if (node.__sykiVirtualEditor) return node;
+    if (getVe(node)) return node;
     if (typeof node.closest === 'function') {
       const host = node.closest('.syki-ve');
-      if (host && host.__sykiVirtualEditor) return host;
+      if (getVe(host)) return host;
     }
     return null;
   }
 
   function getLastEdit(el) {
-    return el && el.__sykiVirtualEditor ? el.__sykiVirtualEditor.getLastEdit() : null;
+    const ve = getVe(el);
+    return ve ? ve.getLastEdit() : null;
   }
 
   function slice(el, start, end) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.slice(start, end);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.slice(start, end);
+    const ve = getVe(el);
+    return ve ? ve.slice(start, end) : rawVal(el).slice(start, end);
   }
 
   function charAt(el, index) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.charAt(index);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.charAt(index);
+    const ve = getVe(el);
+    return ve ? ve.charAt(index) : rawVal(el).charAt(index);
   }
 
   function charCodeAt(el, index) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.charCodeAt(index);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.charCodeAt(index);
+    const ve = getVe(el);
+    return ve ? ve.charCodeAt(index) : rawVal(el).charCodeAt(index);
   }
 
   function getLineCount(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLineCount();
-    const v = el && typeof el.value === 'string' ? el.value : '';
+    const ve = getVe(el);
+    if (ve) return ve.getLineCount();
+    const v = rawVal(el);
     if (!v) return 1;
     let count = 1;
     for (let i = v.indexOf('\n'); i !== -1; i = v.indexOf('\n', i + 1)) count++;
@@ -3221,19 +3145,21 @@
   }
 
   function getLength(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLength();
-    return el && typeof el.value === 'string' ? el.value.length : 0;
+    const ve = getVe(el);
+    return ve ? ve.getLength() : rawVal(el).length;
   }
 
   function getCharCount(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getCharCount();
-    const v = el && typeof el.value === 'string' ? el.value : '';
+    const ve = getVe(el);
+    if (ve) return ve.getCharCount();
+    const v = rawVal(el);
     return v.length - countSurrogatePairsInStr(v);
   }
 
   function offsetToLineCol(el, offset) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.offsetToLineCol(offset);
-    const v = el && typeof el.value === 'string' ? el.value : '';
+    const ve = getVe(el);
+    if (ve) return ve.offsetToLineCol(offset);
+    const v = rawVal(el);
     const pos = clamp(_floor(offset), 0, v.length);
     let line = 0;
     let lastNl = -1;

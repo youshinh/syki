@@ -364,6 +364,7 @@
     // Any backtick edit, split/merge across adjacent backticks, version gap, or complex
     // edit invalidates the cache so the next query recomputes exact fence positions.
     applySimpleEdit(newText, editPos, removedCount, insertedText, version) {
+      const inv = () => { this.invalidateFenceCache(); return false; };
       if (this._isLineBuffer(newText)) {
         const buffer = newText;
         if (this._fenceBuffer !== buffer || this._fenceEnds === null) {
@@ -381,49 +382,19 @@
           editPos < 0 ||
           editPos + delLen > this._fenceLength ||
           nextTotalLen !== this._fenceLength - delLen + ins.length
-        ) {
-          this.invalidateFenceCache();
-          return false;
-        }
-        if (delLen === 0 && ins.length === 0) {
-          if (nextVersion !== this._fenceVersion) {
-            this.invalidateFenceCache();
-            return false;
-          }
-          return true;
-        }
-        if (nextVersion !== this._fenceVersion + 1) {
-          this.invalidateFenceCache();
-          return false;
-        }
-        if (delLen > 0 && ins.length > 0) {
-          this.invalidateFenceCache();
-          return false;
-        }
-        if (ins.indexOf('`') !== -1) {
-          this.invalidateFenceCache();
-          return false;
-        }
-        if (delLen > 0) {
-          if (removedStr === null || removedStr.indexOf('`') !== -1) {
-            this.invalidateFenceCache();
-            return false;
-          }
-        }
-        if (typeof buffer.slice !== 'function') {
-          this.invalidateFenceCache();
-          return false;
-        }
-        if (ins.length > 0 && buffer.slice(editPos, editPos + ins.length) !== ins) {
-          this.invalidateFenceCache();
-          return false;
-        }
-        const leftIsBacktick = editPos > 0 && buffer.slice(editPos - 1, editPos) === '`';
+        ) return inv();
+        if (delLen === 0 && ins.length === 0) return nextVersion === this._fenceVersion ? true : inv();
+        if (
+          nextVersion !== this._fenceVersion + 1 ||
+          (delLen > 0 && ins.length > 0) ||
+          ins.indexOf('`') !== -1 ||
+          (delLen > 0 && (removedStr === null || removedStr.indexOf('`') !== -1)) ||
+          typeof buffer.slice !== 'function' ||
+          (ins.length > 0 && buffer.slice(editPos, editPos + ins.length) !== ins)
+        ) return inv();
         const rightIdx = editPos + ins.length;
-        const rightIsBacktick = rightIdx < nextTotalLen && buffer.slice(rightIdx, rightIdx + 1) === '`';
-        if (leftIsBacktick && rightIsBacktick) {
-          this.invalidateFenceCache();
-          return false;
+        if (editPos > 0 && buffer.slice(editPos - 1, editPos) === '`' && rightIdx < nextTotalLen && buffer.slice(rightIdx, rightIdx + 1) === '`') {
+          return inv();
         }
 
         this._shiftFenceEnds(editPos, ins.length - delLen);
@@ -445,43 +416,21 @@
         removedCount < 0 ||
         editPos + removedCount > oldText.length ||
         newText.length !== oldText.length - removedCount + ins.length
-      ) {
-        this.invalidateFenceCache();
-        return false;
-      }
-      if (removedCount === 0 && ins.length === 0) {
-        if (newText !== oldText) {
-          this.invalidateFenceCache();
-          return false;
-        }
-        return true;
-      }
-      if (removedCount > 0 && ins.length > 0) {
-        this.invalidateFenceCache();
-        return false;
-      }
-      if (ins.indexOf('`') !== -1) {
-        this.invalidateFenceCache();
-        return false;
-      }
-      if (ins.length > 0 && newText.slice(editPos, editPos + ins.length) !== ins) {
-        this.invalidateFenceCache();
-        return false;
-      }
+      ) return inv();
+      if (removedCount === 0 && ins.length === 0) return newText === oldText ? true : inv();
+      if (
+        (removedCount > 0 && ins.length > 0) ||
+        ins.indexOf('`') !== -1 ||
+        (ins.length > 0 && newText.slice(editPos, editPos + ins.length) !== ins)
+      ) return inv();
       if (removedCount > 0) {
         for (let i = editPos; i < editPos + removedCount; i++) {
-          if (oldText.charCodeAt(i) === 96) {
-            this.invalidateFenceCache();
-            return false;
-          }
+          if (oldText.charCodeAt(i) === 96) return inv();
         }
       }
-      const leftIsBacktick = editPos > 0 && oldText.charCodeAt(editPos - 1) === 96;
       const rightIdx = editPos + removedCount;
-      const rightIsBacktick = rightIdx < oldText.length && oldText.charCodeAt(rightIdx) === 96;
-      if (leftIsBacktick && rightIsBacktick) {
-        this.invalidateFenceCache();
-        return false;
+      if (editPos > 0 && oldText.charCodeAt(editPos - 1) === 96 && rightIdx < oldText.length && oldText.charCodeAt(rightIdx) === 96) {
+        return inv();
       }
 
       this._shiftFenceEnds(editPos, ins.length - removedCount);
@@ -521,21 +470,21 @@
     isInsideCode(text, cursor) {
       if (!text || cursor <= 0) return false;
       if (this.isInsideCodeBlock(text, cursor)) return true;
+      let str = text;
+      let start = 0;
+      let end = cursor;
       if (this._isLineBuffer(text)) {
         const lc = text.offsetToLineCol(cursor);
-        const line = text.getLine(lc.line);
-        let backtickCount = 0;
-        for (let i = 0; i < lc.col; i++) {
-          if (line.charCodeAt(i) === 96) backtickCount++;
-        }
-        return backtickCount % 2 !== 0;
+        str = text.getLine(lc.line);
+        end = lc.col;
+      } else {
+        start = text.lastIndexOf('\n', cursor - 1) + 1;
       }
-      const lineStart = text.lastIndexOf('\n', cursor - 1) + 1;
       let backtickCount = 0;
-      for (let i = lineStart; i < cursor; i++) {
-        if (text.charCodeAt(i) === 96) backtickCount++;
+      for (let i = start; i < end; i++) {
+        if (str.charCodeAt(i) === 96) backtickCount++;
       }
-      return backtickCount % 2 !== 0;
+      return (backtickCount & 1) !== 0;
     }
 
     isInsideCodeOrUrl(text, cursor) {

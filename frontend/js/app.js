@@ -5118,9 +5118,10 @@
     let cachedPitch = st ? st.pitch : NaN;
     let cachedFontSize = st ? st.fontSize : 0;
     let cachedPadTop = st ? st.padTop : 0;
+    const fs = (el.style && el.style.fontSize) || '';
     const fontKey = ve
-      ? `${(el.style && el.style.fontSize) || ''}|${ve._lineHeight || 0}`
-      : `${(el.style && el.style.fontSize) || ''}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
+      ? `${fs}|${ve._lineHeight || 0}`
+      : `${fs}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
     if (!st || st.fontKey !== fontKey || !(cachedPitch > 0)) {
       const cs = window.getComputedStyle(el);
       cachedFontSize = parseFloat(cs.fontSize) || 14;
@@ -7967,33 +7968,20 @@
         const committed = committedData || '';
         const len = committed.length;
         const committedMatch = len > 0 && pos >= len && (buf ? buf.slice(pos - len, pos) : val.substring(pos - len, pos)) === committed;
-        if (committedMatch) {
-          const beforeStr = pos - len >= lineStart
-            ? linePrefix.slice(0, pos - len - lineStart)
-            : (buf ? '' : val.substring(lineStart, pos - len));
-          const beforeCommit = lexicalPrefixFor(beforeStr);
+        if (committedMatch || pos >= 1) {
+          const target = committedMatch ? committed : (buf ? buf.charAt(pos - 1) : val.charAt(pos - 1));
+          const startPos = committedMatch ? pos - len : pos - 1;
+          const beforeStr = committedMatch
+            ? (startPos >= lineStart ? linePrefix.slice(0, startPos - lineStart) : (buf ? '' : val.substring(lineStart, startPos)))
+            : (linePrefix.length > 0 ? linePrefix.slice(0, linePrefix.length - 1) : '');
           if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
-              shouldSkipCodeZenkakuNormalization(beforeCommit, committed, lexicalOpts)) {
+              shouldSkipCodeZenkakuNormalization(lexicalPrefixFor(beforeStr), target, lexicalOpts)) {
             return false;
           }
-          const norm = normalizeZenkakuCode(committed);
-          if (norm !== committed) {
-            replaceRangeWithUndo(ed, pos - len, pos, norm);
-            ed.setSelectionRange(pos - len + norm.length, pos - len + norm.length);
-            onEditorInput(ed);
-            return true;
-          }
-        } else if (pos >= 1) {
-          const char = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
-          const beforeChar = lexicalPrefixFor(linePrefix.length > 0 ? linePrefix.slice(0, linePrefix.length - 1) : '');
-          if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
-              shouldSkipCodeZenkakuNormalization(beforeChar, char, lexicalOpts)) {
-            return false;
-          }
-          const norm = normalizeZenkakuCode(char);
-          if (norm !== char) {
-            replaceRangeWithUndo(ed, pos - 1, pos, norm);
-            ed.setSelectionRange(pos, pos);
+          const norm = normalizeZenkakuCode(target);
+          if (norm !== target) {
+            replaceRangeWithUndo(ed, startPos, pos, norm);
+            ed.setSelectionRange(startPos + norm.length, startPos + norm.length);
             onEditorInput(ed);
             return true;
           }
@@ -10266,6 +10254,9 @@
     const committedSel = { start: editor.selectionStart, end: editor.selectionEnd };
     const compScrollTop = compSnap ? compSnap.scrollTop : scrollTop;
     let committedText = null;
+    const rec = (text, prevText, selBefore, selAfter, snapScrollTop) => {
+      tabUndoHistory.record(tabId, text, { prevText, selBefore, selAfter, scrollTop: snapScrollTop, atomic: true });
+    };
     const tryDelta = (selBefore, selAfter, snapScrollTop) => {
       if (!ve || !ve.consumeLastEdit || !tabUndoHistory.recordDelta) return null;
       const d = ve.consumeLastEdit();
@@ -10288,13 +10279,7 @@
           : typeof last === 'string'
             ? last
             : (r ? committedText.slice(0, r.pos) + r.removed + committedText.slice(r.newEnd) : '');
-        tabUndoHistory.record(tabId, committedText, {
-          prevText,
-          selBefore: compSnap ? compSnap.sel : undefined,
-          selAfter: committedSel,
-          scrollTop: compScrollTop,
-          atomic: true,
-        });
+        rec(committedText, prevText, compSnap ? compSnap.sel : undefined, committedSel, compScrollTop);
       }
     }
     let guardHandled = false;
@@ -10314,13 +10299,7 @@
         const afterGuardText = editor.value;
         const prevGuardText = committedText !== null ? committedText : tabUndoHistory.getLastText(tabId);
         if (typeof prevGuardText !== 'string' || afterGuardText !== prevGuardText) {
-          tabUndoHistory.record(tabId, afterGuardText, {
-            prevText: typeof prevGuardText === 'string' ? prevGuardText : '',
-            selBefore: committedSel,
-            selAfter: afterSel,
-            scrollTop: scrollTop,
-            atomic: true,
-          });
+          rec(afterGuardText, typeof prevGuardText === 'string' ? prevGuardText : '', committedSel, afterSel, scrollTop);
         }
       }
     }
