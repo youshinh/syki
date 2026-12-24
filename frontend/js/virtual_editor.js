@@ -262,21 +262,10 @@
     }
   }
 
-  let _cachedPlatform = null;
-  function resolvePlatform() {
-    if (global && global.SykiPlatform) return global.SykiPlatform;
-    if (!_cachedPlatform && typeof require === 'function') {
-      try { _cachedPlatform = require('./platform.js'); } catch (_) { _cachedPlatform = null; }
-    }
-    return _cachedPlatform;
-  }
-
   function getMeasureCtx() {
-    const platform = resolvePlatform();
-    if (platform && typeof platform.getMeasureCanvasCtx === 'function') {
-      return platform.getMeasureCanvasCtx(global);
-    }
-    return null;
+    let p = global && global.SykiPlatform;
+    if (!p && typeof require === 'function') { try { p = require('./platform.js'); } catch (_) {} }
+    return p && typeof p.getMeasureCanvasCtx === 'function' ? p.getMeasureCanvasCtx(global) : null;
   }
 
   function isWordChar(ch) {
@@ -422,6 +411,9 @@
       this._estMeta = null;
       this._estDirtyLine = -2;
       this._estPatch = null;
+      this._gPatch = null;
+      this._gActive = false;
+      this._roDirty = 0;
       this._syntaxVersion = 0;
       this._dragging = false;
       this._dragAnchor = 0;
@@ -687,6 +679,8 @@
       this._lastSpacerHeight = -1;
       this._estDirtyLine = -2;
       this._estPatch = null;
+      this._gPatch = null;
+      this._roDirty = 0;
       this._scrollTopSynced = false;
       this._wrapSliceCache.clear();
       this._wrapSliceKey = '';
@@ -1018,29 +1012,46 @@
       if (!this._dirtyRows && this._rowsVersion === this.buffer.version && this._rowsWidth === this._clientWidth) {
         return;
       }
+      const widthChanged = this._rowsWidth !== this._clientWidth;
+      if (widthChanged) this._roDirty = 0;
+      const prevRows = this._rows;
       this._rowsVersion = this.buffer.version;
       this._rowsWidth = this._clientWidth;
       this._dirtyRows = false;
       this._rowsRevision = (this._rowsRevision || 0) + 1;
 
+      const lg = global.LineGutter;
       let rows = null;
-      if (this._clientWidth > 0 && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
-        if (!this._reconcileBound && typeof global.LineGutter.onReconcile === 'function') {
-          this._reconcileBound = true;
-          global.LineGutter.onReconcile(this.host, () => {
-            if (this._destroyed) return;
-            this._dirtyRows = true;
-            this._wrapSliceCache.clear();
-            this.scheduleRender();
-          });
-        }
-        try {
-          const computed = global.LineGutter.rowsFor(this.host, 150000);
-          if (computed && computed.length === lineCount) {
-            rows = computed;
+      let fromLineGutter = false;
+      if (this.buffer.totalLength <= 150000) {
+        if (this._clientWidth > 0 && lg && typeof lg.rowsFor === 'function') {
+          if (!this._reconcileBound && typeof lg.onReconcile === 'function') {
+            this._reconcileBound = true;
+            lg.onReconcile(this.host, () => {
+              if (this._destroyed) return;
+              this._dirtyRows = true;
+              this._gPatch = null;
+              this._roDirty = 0;
+              this._wrapSliceCache.clear();
+              this.scheduleRender();
+            });
           }
-        } catch (_) {
-          rows = null;
+          try {
+            this._gActive = true;
+            const computed = lg.rowsFor(this.host, 150000);
+            if (computed && computed.length === lineCount) {
+              rows = computed;
+              fromLineGutter = true;
+            }
+          } catch (_) {
+            rows = null;
+          }
+        }
+      } else {
+        this._gPatch = null;
+        if (this._gActive && lg && typeof lg.rowsFor === 'function') {
+          this._gActive = false;
+          try { lg.rowsFor(this.host, 150000); } catch (_) { /* ignore */ }
         }
       }
 
@@ -1055,21 +1066,36 @@
         this._rows = null;
         this._rowOffsets = null;
         this._totalRows = lineCount;
+        this._roDirty = 0;
         return;
       }
 
       this._rows = rows;
       let offsets = this._rowOffsets;
-      if (!offsets || offsets.length !== lineCount) {
-        offsets = new Int32Array(lineCount);
-        this._rowOffsets = offsets;
+      if (fromLineGutter && rows === prevRows && offsets && offsets.length === lineCount && !widthChanged) {
+        this._roDirty = lineCount;
+        return;
       }
-      let acc = 0;
-      for (let i = 0; i < lineCount; i++) {
+      let startIdx = 0;
+      const dirtyFrom = this._roDirty;
+      if (!offsets || offsets.length !== lineCount) {
+        const prevOffsets = offsets;
+        offsets = new Int32Array(lineCount);
+        if (prevOffsets && dirtyFrom > 0 && dirtyFrom <= prevOffsets.length && dirtyFrom <= lineCount) {
+          offsets.set(prevOffsets.subarray(0, dirtyFrom), 0);
+          startIdx = dirtyFrom;
+        }
+        this._rowOffsets = offsets;
+      } else if (dirtyFrom > 0) {
+        startIdx = dirtyFrom < lineCount ? dirtyFrom : lineCount;
+      }
+      let acc = startIdx > 0 ? (offsets[startIdx - 1] + (rows[startIdx - 1] || 1)) : 0;
+      for (let i = startIdx; i < lineCount; i++) {
         offsets[i] = acc;
         acc += rows[i] || 1;
       }
       this._totalRows = acc;
+      this._roDirty = lineCount;
     }
 
     _lineTopPx(lineIndex) {
@@ -1967,6 +1993,12 @@
       return null;
     }
 
+    consumeGutterPatch(expectedBaseVersion) {
+      const p = this._gPatch;
+      this._gPatch = null;
+      return (p && p.baseVersion === expectedBaseVersion) ? p : null;
+    }
+
     getCachedRows() {
       if (!this._dirtyRows && this._rowsVersion === this.buffer.version && this._rowsWidth === this._clientWidth) {
         return { rows: this._rows, lineCount: this.buffer.getLineCount() };
@@ -1983,7 +2015,20 @@
       const prevSelStart = this._selStart;
       const prevSelEnd = this._selEnd;
       const removed = s < e ? this.buffer.slice(s, e) : '';
+      const prevVersion = this.buffer.version;
+      let prevEditedLineText = null;
+      if (this._wrapSliceCache.size > 0 && removed.indexOf('\n') === -1) {
+        prevEditedLineText = this.buffer.getLine(this.buffer.offsetToLineCol(s).line);
+      }
       const res = this.buffer.replaceRange(s, e, replacement);
+      if (this.buffer.version !== prevVersion) {
+        this._gPatch = this._gPatch === null ? {
+          baseVersion: prevVersion,
+          startLine: res.startLine,
+          removedLineCount: res.removedLineCount,
+          insertedLineCount: res.insertedLineCount
+        } : null;
+      }
       if (res.removedLineCount === 1 && res.insertedLineCount === 1 && (this._estDirtyLine === -1 || this._estDirtyLine === res.startLine)) {
         this._estDirtyLine = res.startLine;
         this._estPatch = null;
@@ -2060,7 +2105,13 @@
       if (SYNTAX_MARKER_RE.test(res.normText) || (removed.length > 0 && SYNTAX_MARKER_RE.test(removed))) {
         this._syntaxVersion++;
       }
-      this._wrapSliceCache.clear();
+      if (this._wrapSliceCache.size > 0) {
+        if (res.removedLineCount === 1 && res.insertedLineCount === 1) {
+          if (prevEditedLineText !== null) this._wrapSliceCache.delete(prevEditedLineText);
+        } else {
+          this._wrapSliceCache.clear();
+        }
+      }
       const contentWidth = _max(0, this._clientWidth - this._padLeft - this._padRight);
       const editedLine = this.buffer.getLine(res.startLine);
       const prevRows = this._lineRowCount(res.startLine);
@@ -2082,6 +2133,9 @@
         this._rowsVersion = this.buffer.version;
       } else {
         this._dirtyRows = true;
+        if (this.buffer.version !== prevVersion && res.startLine < this._roDirty) {
+          this._roDirty = res.startLine;
+        }
       }
 
       if (o.ensureCaretVisible) {
@@ -2754,6 +2808,9 @@
             self._dirtyRows = true;
             self._estDirtyLine = -2;
             self._estPatch = null;
+            self._gPatch = null;
+            self._roDirty = 0;
+            self._wrapSliceCache.clear();
             self._scrollTopSynced = false;
             self._lastEdit = null;
             self._lastEditConsumed = true;
