@@ -1,6 +1,7 @@
 //! Embedded Windows ConPTY terminal manager, gate detection, and Git worktree helper (#13).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -8,7 +9,7 @@ use std::os::windows::io::{FromRawHandle, IntoRawHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
@@ -233,17 +234,6 @@ fn forward_pty_output<R: Read>(
     }
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 fn write_auth_handshake<W: Write>(writer: &mut W, token: &str) -> std::io::Result<()> {
     let payload = token.as_bytes();
     let mut hdr = [0u8; 5];
@@ -274,7 +264,7 @@ fn verify_auth_handshake<R: Read>(reader: &mut R, expected_token: &str) -> std::
     }
     let mut received = vec![0u8; len];
     reader.read_exact(&mut received)?;
-    if !constant_time_eq(&received, expected) {
+    if !syki_core::ipc::constant_time_eq(&received, expected) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "auth token mismatch",
@@ -2237,32 +2227,52 @@ fn has_command_in_dirs(cmd: &str, dirs: &[PathBuf], pathext: &[String]) -> bool 
     false
 }
 
-fn is_command_on_path(cmd: &str) -> bool {
-    let dirs = path_env_dirs();
-    let pathext_raw =
-        std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.PS1".to_string());
-    let pathext: Vec<String> = pathext_raw
-        .split(';')
+const AVAILABLE_PRESETS_CACHE_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AvailablePresetsCacheKey {
+    path: Option<OsString>,
+    pathext: Option<OsString>,
+}
+
+struct CachedAvailablePresets {
+    key: AvailablePresetsCacheKey,
+    computed_at: Instant,
+    value: Value,
+}
+
+fn available_presets_cache() -> &'static Mutex<Option<CachedAvailablePresets>> {
+    static CACHE: OnceLock<Mutex<Option<CachedAvailablePresets>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn parse_pathext_env(pathext_raw: Option<&OsString>) -> Vec<String> {
+    let raw = pathext_raw
+        .and_then(|v| v.to_str())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD;.PS1".to_string());
+    raw.split(';')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .collect();
-    has_command_in_dirs(cmd, &dirs, &pathext)
+        .collect()
 }
 
-fn is_ps_available() -> bool {
-    resolve_ps_exe_path().is_some()
-}
+fn compute_available_presets(key: &AvailablePresetsCacheKey) -> Value {
+    let dirs: Vec<PathBuf> = key
+        .path
+        .as_deref()
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    let pathext = parse_pathext_env(key.pathext.as_ref());
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let sr = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let comspec = std::env::var_os("ComSpec").map(PathBuf::from);
 
-fn is_cmd_available() -> bool {
-    resolve_cmd_exe_path().is_some()
-}
-
-pub fn available_presets() -> Value {
     let mut presets: Vec<syki_core::pty_helpers::PtyPresetInfo> =
         syki_core::pty_helpers::ai_preset_entries(
-            is_command_on_path("claude"),
-            is_command_on_path("codex"),
-            is_command_on_path("agy"),
+            has_command_in_dirs("claude", &dirs, &pathext),
+            has_command_in_dirs("codex", &dirs, &pathext),
+            has_command_in_dirs("agy", &dirs, &pathext),
         )
         .into_iter()
         .collect();
@@ -2270,15 +2280,57 @@ pub fn available_presets() -> Value {
         id: "shell",
         label: "PS",
         short: "ps",
-        available: is_ps_available(),
+        available: resolve_ps_exe_in_env(pf.as_deref(), sr.as_deref(), &dirs).is_some(),
     });
     presets.push(syki_core::pty_helpers::PtyPresetInfo {
         id: "cmd",
         label: "CMD",
         short: "cmd",
-        available: is_cmd_available(),
+        available: resolve_cmd_exe_in_env(comspec.as_deref(), sr.as_deref(), &dirs).is_some(),
     });
     serde_json::to_value(presets).unwrap_or_else(|_| json!([]))
+}
+
+fn available_presets_cached_with<F>(
+    cache: &Mutex<Option<CachedAvailablePresets>>,
+    key: AvailablePresetsCacheKey,
+    now: Instant,
+    ttl: Duration,
+    compute: F,
+) -> Value
+where
+    F: FnOnce() -> Value,
+{
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.key == key && now.saturating_duration_since(entry.computed_at) < ttl {
+                return entry.value.clone();
+            }
+        }
+    }
+    let value = compute();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(CachedAvailablePresets {
+            key,
+            computed_at: now,
+            value: value.clone(),
+        });
+    }
+    value
+}
+
+pub fn available_presets() -> Value {
+    let key = AvailablePresetsCacheKey {
+        path: std::env::var_os("PATH"),
+        pathext: std::env::var_os("PATHEXT"),
+    };
+    available_presets_cached_with(
+        available_presets_cache(),
+        key.clone(),
+        Instant::now(),
+        AVAILABLE_PRESETS_CACHE_TTL,
+        || compute_available_presets(&key),
+    )
 }
 
 /// Detects the primary verification/test command for `dir`.
@@ -2830,6 +2882,112 @@ mod tests {
         assert!(arr
             .iter()
             .any(|p| p["id"] == "cmd" && p["available"] == true));
+    }
+
+    #[test]
+    fn available_presets_cache_hits_and_invalidates_on_path_pathext_or_ttl() {
+        let dir_with_claude =
+            std::env::temp_dir().join(format!("syki-pty-cache-a-{}", generate_token()));
+        let dir_empty = std::env::temp_dir().join(format!("syki-pty-cache-b-{}", generate_token()));
+        std::fs::create_dir_all(&dir_with_claude).unwrap();
+        std::fs::create_dir_all(&dir_empty).unwrap();
+        std::fs::write(dir_with_claude.join("claude.cmd"), b"@echo off\r\n").unwrap();
+
+        let cache = Mutex::new(None);
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(5);
+        let mut scans = 0usize;
+
+        let key_with_claude = AvailablePresetsCacheKey {
+            path: Some(dir_with_claude.as_os_str().to_os_string()),
+            pathext: Some(OsString::from(".EXE;.CMD")),
+        };
+
+        // 1. Cold scan populates cache
+        let v1 = available_presets_cached_with(&cache, key_with_claude.clone(), t0, ttl, || {
+            scans += 1;
+            compute_available_presets(&key_with_claude)
+        });
+        assert_eq!(scans, 1);
+        assert!(v1
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "cc" && p["available"] == true));
+
+        // 2. Second call within TTL with same PATH/PATHEXT hits cache without rescanning
+        let v2 = available_presets_cached_with(
+            &cache,
+            key_with_claude.clone(),
+            t0 + Duration::from_secs(2),
+            ttl,
+            || {
+                scans += 1;
+                compute_available_presets(&key_with_claude)
+            },
+        );
+        assert_eq!(scans, 1);
+        assert_eq!(v1, v2);
+
+        // 3. Changing PATH invalidates cache immediately even within TTL
+        let key_empty = AvailablePresetsCacheKey {
+            path: Some(dir_empty.as_os_str().to_os_string()),
+            pathext: Some(OsString::from(".EXE;.CMD")),
+        };
+        let v3 = available_presets_cached_with(
+            &cache,
+            key_empty.clone(),
+            t0 + Duration::from_secs(3),
+            ttl,
+            || {
+                scans += 1;
+                compute_available_presets(&key_empty)
+            },
+        );
+        assert_eq!(scans, 2);
+        assert!(v3
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "cc" && p["available"] == false));
+
+        // 4. Changing PATHEXT invalidates cache immediately
+        let key_pathext_changed = AvailablePresetsCacheKey {
+            path: Some(dir_with_claude.as_os_str().to_os_string()),
+            pathext: Some(OsString::from(".EXE")),
+        };
+        let v4 = available_presets_cached_with(
+            &cache,
+            key_pathext_changed.clone(),
+            t0 + Duration::from_secs(3),
+            ttl,
+            || {
+                scans += 1;
+                compute_available_presets(&key_pathext_changed)
+            },
+        );
+        assert_eq!(scans, 3);
+        assert!(v4
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "cc" && p["available"] == false));
+
+        // 5. Advancing past TTL invalidates cache and triggers rescan
+        let _v5 = available_presets_cached_with(
+            &cache,
+            key_pathext_changed.clone(),
+            t0 + Duration::from_secs(3) + ttl,
+            ttl,
+            || {
+                scans += 1;
+                compute_available_presets(&key_pathext_changed)
+            },
+        );
+        assert_eq!(scans, 4);
+
+        let _ = std::fs::remove_dir_all(&dir_with_claude);
+        let _ = std::fs::remove_dir_all(&dir_empty);
     }
 
     fn create_test_named_pipe(
