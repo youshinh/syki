@@ -5060,26 +5060,29 @@
     const ve = editor.__sykiVirtualEditor;
     if (ve && st && !st.overlay && st.lastEmptySyntaxVersion === ve._syntaxVersion) return;
     if (!ve && st && !st.overlay && st.lastEmptyText === editor.value) return;
-    const text = editor.value;
-    const blocks = RB.findResultBlocks(text);
-    if (blocks.length === 0) {
-      if (st && st.overlay) {
-        if (st.overlay.parentNode === el) el.removeChild(st.overlay);
-        st.overlay = null;
-        st.sig = '';
-      }
-      if (!st) {
-        st = { overlay: null, sig: '', lastEmptyText: ve ? null : text, lastEmptySyntaxVersion: ve ? ve._syntaxVersion : -1 };
-        resultAccents.set(el, st);
-      } else {
+    const cb = ve && st && st.cb;
+    let blocks;
+    if (cb && cb.ve === ve && cb.sv === ve._syntaxVersion && cb.lv === ve._lineStructureVersion) {
+      blocks = cb.b;
+    } else {
+      const text = editor.value;
+      blocks = RB.findResultBlocks(text);
+      if (blocks.length === 0) {
+        if (st && st.overlay) {
+          if (st.overlay.parentNode === el) el.removeChild(st.overlay);
+          st.overlay = null;
+          st.sig = '';
+        }
+        if (!st) resultAccents.set(el, (st = { overlay: null, sig: '' }));
         st.lastEmptyText = ve ? null : text;
         st.lastEmptySyntaxVersion = ve ? ve._syntaxVersion : -1;
+        st.cb = null;
+        return;
       }
-      return;
-    }
-    if (st) {
+      if (!st) resultAccents.set(el, (st = { overlay: null, sig: '' }));
       st.lastEmptyText = null;
       st.lastEmptySyntaxVersion = -1;
+      st.cb = ve ? { ve, sv: ve._syntaxVersion, lv: ve._lineStructureVersion, b: blocks } : null;
     }
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
     // refreshes the numbers).
@@ -5087,7 +5090,10 @@
     let cachedPitch = st ? st.pitch : NaN;
     let cachedFontSize = st ? st.fontSize : 0;
     let cachedPadTop = st ? st.padTop : 0;
-    const fontKey = `${(el.style && el.style.fontSize) || ''}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
+    const fs = (el.style && el.style.fontSize) || '';
+    const fontKey = ve
+      ? `${fs}|${ve._lineHeight || 0}`
+      : `${fs}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
     if (!st || st.fontKey !== fontKey || !(cachedPitch > 0)) {
       const cs = window.getComputedStyle(el);
       cachedFontSize = parseFloat(cs.fontSize) || 14;
@@ -7998,13 +8004,25 @@
     const pos = ed.selectionStart;
     if (pos <= 0 || ed.selectionEnd !== pos) return;
 
-    const val = ed.value;
+    const ve = ed.__sykiVirtualEditor;
+    const buf = ve && ve.buffer ? ve.buffer : null;
+    const val = buf ? null : ed.value;
+    const source = buf || val;
     const guardian = getImeGuardian();
 
+    let lineStart;
+    let linePrefix;
+    if (buf) {
+      const lc = buf.offsetToLineCol(pos);
+      lineStart = buf.getLineStart(lc.line);
+      linePrefix = buf.getLine(lc.line).slice(0, lc.col);
+    } else {
+      lineStart = val.lastIndexOf('\n', pos - 1) + 1;
+      linePrefix = val.substring(lineStart, pos);
+    }
+
     // 1. Inside Code: surgically normalize only the newly committed snippet or the character at cursor
-    if (guardian && guardian.isInsideCode && guardian.isInsideCode(val, pos)) {
-      const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
-      const linePrefix = val.substring(lineStart, pos);
+    if (guardian && guardian.isInsideCode && guardian.isInsideCode(source, pos)) {
       if (/^[ \t]*('{3}|"{3}|@{3}|｀{3})[ \t]*$/.test(linePrefix)) {
         const indent = linePrefix.match(/^[ \t]*/)[0];
         replaceRangeWithUndo(ed, lineStart, pos, indent + '```');
@@ -8013,7 +8031,7 @@
         return true;
       }
       if (typeof normalizeZenkakuCode === 'function') {
-        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(val, pos));
+        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(source, pos));
         const lexicalOpts = { allowBacktickQuote: inCodeBlock };
         const lexicalPrefixFor = (beforeStr) => {
           if (inCodeBlock) return beforeStr;
@@ -8022,30 +8040,21 @@
         };
         const committed = committedData || '';
         const len = committed.length;
-        if (len > 0 && pos >= len && val.substring(pos - len, pos) === committed) {
-          const beforeCommit = lexicalPrefixFor(val.substring(lineStart, pos - len));
+        const committedMatch = len > 0 && pos >= len && (buf ? buf.slice(pos - len, pos) : val.substring(pos - len, pos)) === committed;
+        if (committedMatch || pos >= 1) {
+          const target = committedMatch ? committed : (buf ? buf.charAt(pos - 1) : val.charAt(pos - 1));
+          const startPos = committedMatch ? pos - len : pos - 1;
+          const beforeStr = committedMatch
+            ? (startPos >= lineStart ? linePrefix.slice(0, startPos - lineStart) : (buf ? '' : val.substring(lineStart, startPos)))
+            : (linePrefix.length > 0 ? linePrefix.slice(0, linePrefix.length - 1) : '');
           if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
-              shouldSkipCodeZenkakuNormalization(beforeCommit, committed, lexicalOpts)) {
+              shouldSkipCodeZenkakuNormalization(lexicalPrefixFor(beforeStr), target, lexicalOpts)) {
             return false;
           }
-          const norm = normalizeZenkakuCode(committed);
-          if (norm !== committed) {
-            replaceRangeWithUndo(ed, pos - len, pos, norm);
-            ed.setSelectionRange(pos - len + norm.length, pos - len + norm.length);
-            onEditorInput(ed);
-            return true;
-          }
-        } else if (pos >= 1) {
-          const char = val.charAt(pos - 1);
-          const beforeChar = lexicalPrefixFor(val.substring(lineStart, pos - 1));
-          if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
-              shouldSkipCodeZenkakuNormalization(beforeChar, char, lexicalOpts)) {
-            return false;
-          }
-          const norm = normalizeZenkakuCode(char);
-          if (norm !== char) {
-            replaceRangeWithUndo(ed, pos - 1, pos, norm);
-            ed.setSelectionRange(pos, pos);
+          const norm = normalizeZenkakuCode(target);
+          if (norm !== target) {
+            replaceRangeWithUndo(ed, startPos, pos, norm);
+            ed.setSelectionRange(startPos + norm.length, startPos + norm.length);
             onEditorInput(ed);
             return true;
           }
@@ -8056,7 +8065,8 @@
 
     // 2. Outside Code:
     // 2a. Inline backtick: ｀ right before caret becomes `
-    if (pos >= 1 && val.charAt(pos - 1) === '｀') {
+    const prevChar = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
+    if (pos >= 1 && prevChar === '｀') {
       replaceRangeWithUndo(ed, pos - 1, pos, '`');
       ed.setSelectionRange(pos, pos);
       onEditorInput(ed);
@@ -8064,8 +8074,6 @@
     }
 
     // 2b. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
-    const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
-    const linePrefix = val.substring(lineStart, pos);
     if (typeof normalizeZenkakuMarkdownPrefix === 'function') {
       const normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
       if (normPrefix !== linePrefix) {
@@ -10307,8 +10315,9 @@
   editorEl.addEventListener('compositionstart', () => {
     isComposing = true;
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
+    const ve = editorEl.__sykiVirtualEditor;
     pendingCompositionSnap.set(editorEl, {
-      text: editorEl.value,
+      text: ve ? null : editorEl.value,
       sel: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
       scrollTop: cachedPrimaryScrollTop,
     });
@@ -10325,18 +10334,37 @@
     isComposing = false;
     const compSnap = pendingCompositionSnap.get(editor);
     pendingCompositionSnap.delete(editor);
-    const committedText = editor.value;
+    const ve = editor.__sykiVirtualEditor;
     const committedSel = { start: editor.selectionStart, end: editor.selectionEnd };
     const compScrollTop = compSnap ? compSnap.scrollTop : scrollTop;
-    if (tabUndoHistory && tabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(tabId);
-      tabUndoHistory.record(tabId, committedText, {
-        prevText: typeof prevText === 'string' ? prevText : '',
-        selBefore: compSnap ? compSnap.sel : undefined,
-        selAfter: committedSel,
-        scrollTop: compScrollTop,
+    let committedText = null;
+    const rec = (text, prevText, selBefore, selAfter, snapScrollTop) => {
+      tabUndoHistory.record(tabId, text, { prevText, selBefore, selAfter, scrollTop: snapScrollTop, atomic: true });
+    };
+    const tryDelta = (selBefore, selAfter, snapScrollTop) => {
+      if (!ve || !ve.consumeLastEdit || !tabUndoHistory.recordDelta) return null;
+      const d = ve.consumeLastEdit();
+      if (!d) return null;
+      if (!d.removed.length && !d.inserted.length) return true;
+      return tabUndoHistory.recordDelta(tabId, d, {
+        selBefore: selBefore || d.selBefore,
+        selAfter,
+        scrollTop: snapScrollTop,
         atomic: true,
-      });
+      }) ? true : d;
+    };
+    if (tabUndoHistory && tabId) {
+      const r = tryDelta(compSnap && compSnap.sel, committedSel, compScrollTop);
+      if (r !== true) {
+        committedText = editor.value;
+        const last = tabUndoHistory.getLastText(tabId);
+        const prevText = compSnap && typeof compSnap.text === 'string'
+          ? compSnap.text
+          : typeof last === 'string'
+            ? last
+            : (r ? committedText.slice(0, r.pos) + r.removed + committedText.slice(r.newEnd) : '');
+        rec(committedText, prevText, compSnap ? compSnap.sel : undefined, committedSel, compScrollTop);
+      }
     }
     let guardHandled = false;
     suppressAutoHistoryDepth++;
@@ -10349,14 +10377,15 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (guardHandled && tabUndoHistory && tabId && editor.value !== committedText) {
-      tabUndoHistory.record(tabId, editor.value, {
-        prevText: committedText,
-        selBefore: committedSel,
-        selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
-        scrollTop: scrollTop,
-        atomic: true,
-      });
+    if (guardHandled && tabUndoHistory && tabId) {
+      const afterSel = { start: editor.selectionStart, end: editor.selectionEnd };
+      if (tryDelta(committedSel, afterSel, scrollTop) !== true) {
+        const afterGuardText = editor.value;
+        const prevGuardText = committedText !== null ? committedText : tabUndoHistory.getLastText(tabId);
+        if (typeof prevGuardText !== 'string' || afterGuardText !== prevGuardText) {
+          rec(afterGuardText, typeof prevGuardText === 'string' ? prevGuardText : '', committedSel, afterSel, scrollTop);
+        }
+      }
     }
     if (agentBridge) {
       agentBridge.flushPendingLoopNoteSyncs();
@@ -10536,8 +10565,9 @@
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
       if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
+      const ve = editorSecondary.__sykiVirtualEditor;
       pendingCompositionSnap.set(editorSecondary, {
-        text: editorSecondary.value,
+        text: ve ? null : editorSecondary.value,
         sel: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
         scrollTop: cachedSecondaryScrollTop,
       });
