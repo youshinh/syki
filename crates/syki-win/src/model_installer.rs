@@ -107,18 +107,10 @@ pub fn resolve_llama_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
 /// `syki-decision`, or `syki-ghost`) is still installed under `data_dir`.
 pub fn has_any_managed_local_model(data_dir: &Path) -> bool {
     let models_dir = data_dir.join("models");
-    let lite_and_diagram_files = [
-        crate::lite_sidecar::LITE_V7_MODEL_FILE,
-        crate::lite_sidecar::LITE_V7_MINI_MODEL_FILE,
-        crate::lite_sidecar::LITE_V6_MODEL_FILE,
-        crate::lite_sidecar::LITE_V5_MODEL_FILE,
-        "syki-lite-v5-Q4_K_M.gguf",
-        crate::lite_sidecar::LITE_V4_MODEL_FILE,
-        crate::lite_sidecar::LITE_V3_MODEL_FILE,
-        crate::lite_sidecar::DIAGRAM_MODEL_FILE,
-    ];
-    if lite_and_diagram_files
+    if crate::lite_sidecar::MANAGED_LITE_MODEL_FILES
         .iter()
+        .copied()
+        .chain(std::iter::once(crate::lite_sidecar::DIAGRAM_MODEL_FILE))
         .any(|f| models_dir.join(f).is_file() || data_dir.join(f).is_file())
     {
         return true;
@@ -1472,6 +1464,48 @@ mod tests {
             Some(std::fs::canonicalize(&valid_bin).unwrap())
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn has_any_managed_local_model_recognizes_all_managed_lite_and_diagram_files() {
+        let root = temp_test_dir("managed-local-model");
+        for (idx, filename) in crate::lite_sidecar::MANAGED_LITE_MODEL_FILES
+            .iter()
+            .copied()
+            .chain(std::iter::once(crate::lite_sidecar::DIAGRAM_MODEL_FILE))
+            .enumerate()
+        {
+            for in_models_dir in [true, false] {
+                let case_dir = root.join(format!(
+                    "case-{idx}-{}",
+                    if in_models_dir { "models" } else { "root" }
+                ));
+                let target_dir = if in_models_dir {
+                    case_dir.join("models")
+                } else {
+                    case_dir.clone()
+                };
+                std::fs::create_dir_all(&target_dir).unwrap();
+                assert!(
+                    !has_any_managed_local_model(&case_dir),
+                    "empty data_dir must not report a managed model"
+                );
+
+                let model_path = target_dir.join(filename);
+                std::fs::write(&model_path, b"stub-gguf").unwrap();
+                assert!(
+                    has_any_managed_local_model(&case_dir),
+                    "expected has_any_managed_local_model to detect {filename} (in_models_dir={in_models_dir})"
+                );
+
+                std::fs::remove_file(&model_path).unwrap();
+                assert!(
+                    !has_any_managed_local_model(&case_dir),
+                    "expected has_any_managed_local_model to return false after removing {filename}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
