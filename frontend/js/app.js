@@ -5670,26 +5670,27 @@
 
   function bindSecondaryPaneOnce() {
     if (secondaryPaneBound) return;
-    const sp = document.getElementById('secondary-pane');
+    const g = (id) => document.getElementById(id);
+    const sp = g('secondary-pane');
     if (!sp) return;
     secondaryPaneBound = true;
     secondaryPane = sp;
-    secondaryPaneHeader = document.getElementById('secondary-pane-header');
-    secondaryPaneTitle = document.getElementById('secondary-pane-title');
-    btnSecondarySync = document.getElementById('btn-secondary-sync');
-    btnSecondaryMode = document.getElementById('btn-secondary-mode');
-    btnSecondaryAgent = document.getElementById('btn-secondary-agent');
-    btnSecondaryPrint = document.getElementById('btn-secondary-print');
-    btnSecondaryOverflow = document.getElementById('btn-secondary-overflow');
-    btnSecondaryClose = document.getElementById('btn-secondary-close');
-    secondaryEditorPane = document.getElementById('secondary-editor-pane');
-    secondaryLineNumbers = document.getElementById('secondary-line-numbers');
-    const rawSec = document.getElementById('editor-secondary');
+    secondaryPaneHeader = g('secondary-pane-header');
+    secondaryPaneTitle = g('secondary-pane-title');
+    btnSecondarySync = g('btn-secondary-sync');
+    btnSecondaryMode = g('btn-secondary-mode');
+    btnSecondaryAgent = g('btn-secondary-agent');
+    btnSecondaryPrint = g('btn-secondary-print');
+    btnSecondaryOverflow = g('btn-secondary-overflow');
+    btnSecondaryClose = g('btn-secondary-close');
+    secondaryEditorPane = g('secondary-editor-pane');
+    secondaryLineNumbers = g('secondary-line-numbers');
+    const rawSec = g('editor-secondary');
     editorSecondary = (rawSec && window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
       ? window.VirtualEditor.mount(rawSec)
       : rawSec;
-    secondaryPreviewPane = document.getElementById('secondary-preview-pane');
-    secondaryAgentPane = document.getElementById('secondary-agent-pane');
+    secondaryPreviewPane = g('secondary-preview-pane');
+    secondaryAgentPane = g('secondary-agent-pane');
 
     if (typeof bindSecondaryPreviewListeners === 'function') bindSecondaryPreviewListeners();
     if (typeof bindSecondaryEditorListeners === 'function') bindSecondaryEditorListeners();
@@ -17916,8 +17917,9 @@ OUTPUT FORMAT:
     const titleWithKey = (label, key) => formatTitleWithShortcut(label, key);
     const titleWithFixedShortcut = (label, combo) => `${stripShortcutFromLabel(label)} (${formatShortcutForDisplay(combo)})`;
 
+    const g = (id) => document.getElementById(id);
     if (btnNewTab) btnNewTab.title = titleWithKey(t('newTabTitle'), 'newTab');
-    const pinEl = document.getElementById('btn-pin-tabs');
+    const pinEl = g('btn-pin-tabs');
     if (pinEl) pinEl.title = t((typeof isTabsPinned !== 'undefined' && isTabsPinned) ? 'unpinTabsTitle' : 'pinTabsTitle');
     if (btnOpenFile) btnOpenFile.title = titleWithKey(t('openFileTitle'), 'openFile');
     if (btnOpenFolder) btnOpenFolder.title = titleWithKey(t('openFolderTitle'), 'openFolder');
@@ -17927,7 +17929,7 @@ OUTPUT FORMAT:
     if (btnHeaderLLM) btnHeaderLLM.title = titleWithKey(t('llmTitle'), 'inlinePrompt');
     if (btnToggleSplit) btnToggleSplit.title = titleWithKey(t('splitViewTitle'), 'toggleSplit');
     if (btnTogglePreview) btnTogglePreview.title = formatTogglePreviewTitle();
-    const quickCaptureBtnEl = document.getElementById('btn-quick-capture');
+    const quickCaptureBtnEl = g('btn-quick-capture');
     if (quickCaptureBtnEl) quickCaptureBtnEl.title = titleWithKey(t('quickCaptureTitle'), 'quickCapture');
     if (btnVoiceInput) btnVoiceInput.title = titleWithKey(t('voiceInputTitle'), 'voiceInput');
     if (btnPreviewSide) btnPreviewSide.title = titleWithKey(t('previewToSideTitle'), 'previewToSide');
@@ -17936,24 +17938,24 @@ OUTPUT FORMAT:
     if (btnFullscreen) btnFullscreen.title = titleWithKey(t('fullscreenTitle'), 'toggleFullscreen');
 
     // Platform-specific modifier formatting for localized placeholders, Find bar tooltips, and Task list button.
-    const editorElForHint = document.getElementById('editor');
+    const editorElForHint = g('editor');
     if (editorElForHint) {
       const inlinePromptSc = formatShortcutForDisplay(getEffectiveShortcut('inlinePrompt') || 'Ctrl+L');
       editorElForHint.placeholder = t('editorPlaceholder').replace('Ctrl+L', inlinePromptSc);
     }
-    const scrapsSearchInputEl = document.getElementById('scraps-search-input');
+    const scrapsSearchInputEl = g('scraps-search-input');
     if (scrapsSearchInputEl && scrapsSearchInputEl.placeholder !== t('scrapsSearchPlaceholderMeaning')) {
       scrapsSearchInputEl.placeholder = formatScrapsSearchPlaceholder();
     }
-    const toggleReplaceBtnEl = document.getElementById('btn-toggle-replace');
+    const toggleReplaceBtnEl = g('btn-toggle-replace');
     if (toggleReplaceBtnEl) toggleReplaceBtnEl.title = titleWithKey(t('tipToggleReplace'), 'replace');
-    const findCaseBtnEl = document.getElementById('btn-find-case');
+    const findCaseBtnEl = g('btn-find-case');
     if (findCaseBtnEl) findCaseBtnEl.title = titleWithFixedShortcut(t('tipMatchCase'), 'Alt+C');
-    const findWordBtnEl = document.getElementById('btn-find-word');
+    const findWordBtnEl = g('btn-find-word');
     if (findWordBtnEl) findWordBtnEl.title = titleWithFixedShortcut(t('tipMatchWord'), 'Alt+W');
-    const findRegexBtnEl = document.getElementById('btn-find-regex');
+    const findRegexBtnEl = g('btn-find-regex');
     if (findRegexBtnEl) findRegexBtnEl.title = titleWithFixedShortcut(t('tipRegex'), 'Alt+R');
-    const statTasksBtnEl = document.getElementById('stat-tasks');
+    const statTasksBtnEl = g('stat-tasks');
     if (statTasksBtnEl) statTasksBtnEl.title = titleWithFixedShortcut(t('taskListTitle'), 'Alt+T');
 
     if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
@@ -20380,7 +20382,8 @@ OUTPUT FORMAT:
   let voiceRecoveryBarA11y = null;
   function ensureVoiceBannerWired() {
     if (voiceBannerWired) return;
-    const banner = document.getElementById('voice-inline-banner');
+    const g = (id) => document.getElementById(id);
+    const banner = g('voice-inline-banner');
     if (!banner) return;
     voiceBannerWired = true;
     voiceBannerA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
@@ -20389,10 +20392,10 @@ OUTPUT FORMAT:
           onClose: () => hideVoiceBanner()
         })
       : null;
-    const btnClose = document.getElementById('btn-voice-banner-close');
-    const btnSettings = document.getElementById('btn-voice-banner-settings');
-    const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
-    const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
+    const btnClose = g('btn-voice-banner-close');
+    const btnSettings = g('btn-voice-banner-settings');
+    const btnInstallLocal = g('btn-voice-banner-install-local');
+    const btnCheckAudio = g('btn-voice-banner-check-audio');
     if (btnClose) btnClose.onclick = () => hideVoiceBanner();
     if (btnSettings) btnSettings.onclick = () => {
       hideVoiceBanner('setup');
@@ -20403,8 +20406,8 @@ OUTPUT FORMAT:
       await openSettings('media');
       setTimeout(() => {
         const candidates = [
-          { btn: document.getElementById('btn-speech-model-install-rt'), panel: document.getElementById('speech-whisper-rt') },
-          { btn: document.getElementById('btn-speech-model-install-bt'), panel: document.getElementById('speech-whisper-bt') }
+          { btn: g('btn-speech-model-install-rt'), panel: g('speech-whisper-rt') },
+          { btn: g('btn-speech-model-install-bt'), panel: g('speech-whisper-bt') }
         ];
         const target = candidates.find(({ btn, panel }) => {
           if (!btn || btn.disabled || btn.classList.contains('hidden')) return false;
@@ -20421,20 +20424,21 @@ OUTPUT FORMAT:
     if (btnCheckAudio) btnCheckAudio.onclick = async () => {
       await openSettings('media');
       setTimeout(() => {
-        const checkBtn = document.getElementById('btn-check-meeting-audio');
+        const checkBtn = g('btn-check-meeting-audio');
         if (checkBtn && !checkBtn.disabled) checkBtn.click();
       }, 120);
     };
   }
 
   function renderVoiceBanner(opts) {
-    const banner = document.getElementById('voice-inline-banner');
-    const textEl = document.getElementById('voice-inline-banner-text');
-    const metaEl = document.getElementById('voice-inline-banner-meta');
-    const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
-    const btnInstallLocal = document.getElementById('btn-voice-banner-install-local');
-    const btnSettings = document.getElementById('btn-voice-banner-settings');
-    const btnClose = document.getElementById('btn-voice-banner-close');
+    const g = (id) => document.getElementById(id);
+    const banner = g('voice-inline-banner');
+    const textEl = g('voice-inline-banner-text');
+    const metaEl = g('voice-inline-banner-meta');
+    const btnCheckAudio = g('btn-voice-banner-check-audio');
+    const btnInstallLocal = g('btn-voice-banner-install-local');
+    const btnSettings = g('btn-voice-banner-settings');
+    const btnClose = g('btn-voice-banner-close');
     if (!banner || !textEl) return;
     ensureVoiceBannerWired();
     const o = opts || {};
@@ -20506,16 +20510,17 @@ OUTPUT FORMAT:
       if (!Array.isArray(caches) || caches.length === 0) return;
 
       await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
-      const bar = document.getElementById('voice-recovery-bar');
-      const textEl = document.getElementById('voice-recovery-text');
-      const progressWrap = document.getElementById('voice-recovery-progress-wrap');
-      const progressEl = document.getElementById('voice-recovery-progress');
-      const btnTranscribe = document.getElementById('btn-voice-recovery-transcribe');
-      const btnRetry = document.getElementById('btn-voice-recovery-retry');
-      const btnSettings = document.getElementById('btn-voice-recovery-settings');
-      const btnCancel = document.getElementById('btn-voice-recovery-cancel');
-      const btnDiscard = document.getElementById('btn-voice-recovery-discard');
-      const btnClose = document.getElementById('btn-voice-recovery-close');
+      const g = (id) => document.getElementById(id);
+      const bar = g('voice-recovery-bar');
+      const textEl = g('voice-recovery-text');
+      const progressWrap = g('voice-recovery-progress-wrap');
+      const progressEl = g('voice-recovery-progress');
+      const btnTranscribe = g('btn-voice-recovery-transcribe');
+      const btnRetry = g('btn-voice-recovery-retry');
+      const btnSettings = g('btn-voice-recovery-settings');
+      const btnCancel = g('btn-voice-recovery-cancel');
+      const btnDiscard = g('btn-voice-recovery-discard');
+      const btnClose = g('btn-voice-recovery-close');
       if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
 
       let activeItems = caches.slice();
