@@ -2873,8 +2873,8 @@
       input.ondblclick = (e) => { e.stopPropagation(); };
       input.onkeydown = (e) => {
         e.stopPropagation();
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') {
-          if (e.isComposing || e.keyCode === 229) return;
           if (typeof e.preventDefault === 'function') e.preventDefault();
           commit();
         } else if (e.key === 'Escape') {

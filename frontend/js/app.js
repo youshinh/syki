@@ -12368,8 +12368,8 @@
       renderQuickPickList({ announce: true });
     });
     quickPickInput.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e)) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'Home' || e.key === 'End') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) {
-        if (isImeComposingKey(e)) return;
         const itemCount = quickPickRenderedItems.length;
         if (itemCount > 0) {
           e.preventDefault();
@@ -12385,7 +12385,6 @@
           }
         }
       } else if (e.key === 'Enter') {
-        if (isImeComposingKey(e)) return; // the Enter that confirms a conversion must not run the first command
         e.preventDefault();
         const selectedItem = quickPickRenderedItems[quickPickSelectedIndex];
         if (selectedItem && typeof selectedItem.action === 'function') {
@@ -14204,8 +14203,8 @@
   if (!findInput || !replaceInput) return;
   findInput.addEventListener('input', searchMatchesDebounced);
   findInput.addEventListener('keydown', (e) => {
+    if (isImeComposingKey(e)) return; // the Enter/Escape during IME composition belongs to the IME
     if (e.key === 'Enter') {
-      if (isImeComposingKey(e)) return; // the Enter that confirms a conversion belongs to the IME (WKWebView sends it as a plain Enter)
       e.preventDefault();
       e.stopPropagation(); // the key is answered here: the note's line shortcuts (Shift+Enter = a line below) must not see it too
       if (e.shiftKey) findPrev();
@@ -14218,8 +14217,8 @@
   });
 
   replaceInput.addEventListener('keydown', (e) => {
+    if (isImeComposingKey(e)) return; // else the half-typed kana is what replaces the match or closes the bar
     if (e.key === 'Enter') {
-      if (isImeComposingKey(e)) return; // else the half-typed kana is what replaces the match
       e.preventDefault();
       replaceOne();
     } else if (e.key === 'Escape') {
@@ -14355,6 +14354,7 @@
     btnGotoCancel.onclick = closeGotoLineModal;
     btnGotoConfirm.onclick = executeGotoLine;
     gotoLineInput.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         executeGotoLine();
@@ -15073,6 +15073,7 @@
     // Escape priority order: Ghost / IME suggestion -> Inline prompt -> CLI filter -> Find bar -> Modals -> Zen mode
     // (Never minimize window to prevent accidental hiding while typing/editing)
     if (e.key === 'Escape') {
+      if (isImeComposingKey(e)) return;
       if (isAnyContextMenuOpen()) {
         e.preventDefault();
         hideAllContextMenus({ restoreFocus: true });
@@ -15125,7 +15126,7 @@
         closeAgentMermaidOverlay({ restoreFocus: true });
         return;
       }
-      if (!e.isComposing && e.keyCode !== 229 && isInteractiveToastOpen()) {
+      if (isInteractiveToastOpen()) {
         e.preventDefault();
         dismissFloatingToast({ restoreFocus: true });
         return;

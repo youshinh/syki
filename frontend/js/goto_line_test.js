@@ -5,6 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const GotoLine = require('./goto_line.js');
+const A11y = require('./a11y.js');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 let failed = 0;
 function check(name, fn) {
@@ -140,6 +142,64 @@ check('the same answers app.js gives today', () => {
   const target = 2;
   assert.strictEqual(GotoLine.calculateTargetPosition(editorValue, target).charPos,
     editorValue.split('\n').slice(0, target - 1).reduce((n, l) => n + l.length + 1, 0));
+});
+
+check('gotoLineInput ignores IME Enter and Escape (isComposing / keyCode 229) and handles normal keys', () => {
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const startMarker = '  // --- Go to Line Modal ---';
+  const endMarker = '  async function openGotoLineModal() {';
+  const start = appSrc.indexOf(startMarker);
+  const end = appSrc.indexOf(endMarker, start);
+  assert.ok(start !== -1 && end > start, 'Expected Go to Line section in frontend/js/app.js');
+  const slice = appSrc.slice(start, end) + '\n  bindGotoLineModalControlsOnce();';
+
+  const btnCancel = createMockNode('button');
+  const btnConfirm = createMockNode('button');
+  const gotoLineInput = createMockNode('input');
+  const calls = [];
+
+  const ctx = {
+    getBtnGotoCancel: () => btnCancel,
+    getBtnGotoConfirm: () => btnConfirm,
+    getGotoLineInput: () => gotoLineInput,
+    isImeComposingKey: A11y.isImeComposingKey,
+    closeGotoLineModal: () => calls.push('close'),
+    executeGotoLine: () => calls.push('execute')
+  };
+  vm.createContext(ctx);
+  vm.runInContext(slice, ctx);
+
+  const makeEvt = (props) => Object.assign({
+    key: '',
+    keyCode: 0,
+    isComposing: false,
+    defaultPrevented: false,
+    propagationStopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.propagationStopped = true; }
+  }, props);
+
+  for (const imeEvt of [
+    { key: 'Enter', isComposing: true },
+    { key: 'Enter', keyCode: 229 },
+    { key: 'Escape', isComposing: true },
+    { key: 'Escape', keyCode: 229 }
+  ]) {
+    const ev = gotoLineInput.dispatch('keydown', makeEvt(imeEvt));
+    assert.strictEqual(calls.length, 0, `IME ${imeEvt.key} must not trigger gotoLine action`);
+    assert.strictEqual(ev.defaultPrevented, false, `IME ${imeEvt.key} must not preventDefault`);
+    assert.strictEqual(ev.propagationStopped, false, `IME ${imeEvt.key} must not stopPropagation`);
+  }
+
+  const normalEnter = gotoLineInput.dispatch('keydown', makeEvt({ key: 'Enter' }));
+  assert.deepStrictEqual(calls, ['execute']);
+  assert.strictEqual(normalEnter.defaultPrevented, true);
+
+  calls.length = 0;
+  const normalEsc = gotoLineInput.dispatch('keydown', makeEvt({ key: 'Escape' }));
+  assert.deepStrictEqual(calls, ['close']);
+  assert.strictEqual(normalEsc.defaultPrevented, true);
+  assert.strictEqual(normalEsc.propagationStopped, true);
 });
 
 if (failed) {

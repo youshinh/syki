@@ -1779,15 +1779,32 @@ async function runDomPointermoveTests() {
     assert.ok(ta1 && ta1.classList.contains('img-draw-text-editor'), 'text editor textarea created');
     assert.strictEqual(mockDoc.activeElement, ta1, 'text editor receives focus');
 
+    // IME composition Escape must not cancel or remove text editor
+    const imeEsc1 = ta1.dispatch('keydown', { key: 'Escape', isComposing: true });
+    const imeEsc2 = ta1.dispatch('keydown', { key: 'Escape', keyCode: 229 });
+    assert.strictEqual(imeEsc1.defaultPrevented, false, 'IME isComposing Escape must not preventDefault');
+    assert.strictEqual(imeEsc2.defaultPrevented, false, 'IME keyCode 229 Escape must not preventDefault');
+    assert.strictEqual(stage.querySelectorAll('textarea').length, 1, 'IME Escape keeps text editor open');
+
     // Escape in text editor cancels and restores focus to svg
     ta1.dispatch('keydown', { key: 'Escape' });
     assert.strictEqual(stage.querySelectorAll('textarea').length, 0, 'Escape removes text editor');
     assert.strictEqual(mockDoc.activeElement, svg, 'Escape in text editor restores focus to svg');
 
-    // Open text editor again and commit with Ctrl+Enter -> restores focus to svg
+    // Open text editor again and verify IME Ctrl/Cmd+Enter does not commit prematurely
     mockDoc.dispatchKeyDown({ key: 'Enter' });
     const ta2 = stage.querySelectorAll('textarea')[0];
     ta2.value = 'Note A';
+    for (const imeCommit of [
+      { key: 'Enter', ctrlKey: true, isComposing: true },
+      { key: 'Enter', ctrlKey: true, keyCode: 229 },
+      { key: 'Enter', metaKey: true, isComposing: true },
+      { key: 'Enter', metaKey: true, keyCode: 229 }
+    ]) {
+      const ev = ta2.dispatch('keydown', imeCommit);
+      assert.strictEqual(ev.defaultPrevented, false, 'IME Ctrl/Cmd+Enter must not preventDefault');
+      assert.strictEqual(stage.querySelectorAll('textarea').length, 1, 'IME Ctrl/Cmd+Enter keeps text editor open');
+    }
     ta2.dispatch('keydown', { key: 'Enter', ctrlKey: true });
     assert.strictEqual(stage.querySelectorAll('textarea').length, 0, 'Ctrl+Enter removes text editor');
     assert.strictEqual(mockDoc.activeElement, svg, 'Ctrl+Enter commit restores focus to svg');
