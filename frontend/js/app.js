@@ -12402,6 +12402,7 @@ OUTPUT FORMAT:
           selectedItem.action();
         }
       } else if (e.key === 'Escape') {
+        if (isImeComposingKey(e)) return;
         e.preventDefault();
         e.stopPropagation(); // one Esc closes one panel (see the ask bar)
         closeQuickPick();
@@ -14187,6 +14188,7 @@ OUTPUT FORMAT:
       if (e.shiftKey) findPrev();
       else findNext();
     } else if (e.key === 'Escape') {
+      if (isImeComposingKey(e)) return;
       e.preventDefault();
       e.stopPropagation(); // one Esc closes one panel (see the ask bar)
       closeFindBar();
@@ -14199,6 +14201,7 @@ OUTPUT FORMAT:
       e.preventDefault();
       replaceOne();
     } else if (e.key === 'Escape') {
+      if (isImeComposingKey(e)) return;
       e.preventDefault();
       e.stopPropagation(); // one Esc closes one panel (see the ask bar)
       closeFindBar();
@@ -14310,9 +14313,11 @@ OUTPUT FORMAT:
     btnGotoConfirm.onclick = executeGotoLine;
     gotoLineInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
+        if (isImeComposingKey(e)) return;
         e.preventDefault();
         executeGotoLine();
       } else if (e.key === 'Escape') {
+        if (isImeComposingKey(e)) return;
         e.preventDefault();
         e.stopPropagation(); // one Esc closes one panel (see the ask bar)
         closeGotoLineModal();
@@ -15027,6 +15032,7 @@ OUTPUT FORMAT:
     // Escape priority order: Ghost / IME suggestion -> Inline prompt -> CLI filter -> Find bar -> Modals -> Zen mode
     // (Never minimize window to prevent accidental hiding while typing/editing)
     if (e.key === 'Escape') {
+      if (isImeComposingKey(e)) return;
       if (isAnyContextMenuOpen()) {
         e.preventDefault();
         hideAllContextMenus({ restoreFocus: true });
@@ -15079,7 +15085,7 @@ OUTPUT FORMAT:
         closeAgentMermaidOverlay({ restoreFocus: true });
         return;
       }
-      if (!e.isComposing && e.keyCode !== 229 && isInteractiveToastOpen()) {
+      if (isInteractiveToastOpen()) {
         e.preventDefault();
         dismissFloatingToast({ restoreFocus: true });
         return;
