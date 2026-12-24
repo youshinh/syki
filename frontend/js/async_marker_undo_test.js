@@ -35,6 +35,7 @@ const EXTRACTED_FNS = [
   'function persistedContent(',
   'function applyAnchorReplacement(',
 ].map((sig) => extractFunctionSource(APP_SRC, sig)).concat([
+  'function cancelPendingLlmRequest(',
   'function cancelLlmTask(',
   'function cancelRewriteRequest(',
   'function cancelImageRead(',
