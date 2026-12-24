@@ -516,8 +516,46 @@ class MockDocument {
   assert.strictEqual(md.renderInline('English**(補足)**日本語'), 'English<strong>(補足)</strong>日本語');
   assert.strictEqual(md.renderInline('日本語**(補足)**English'), '日本語<strong>(補足)</strong>English');
   assert.strictEqual(md.renderInline('English**“重要”**English'), 'English<strong>“重要”</strong>English');
-  // Pure ASCII punctuation span keeps stock CommonMark behavior
+  assert.strictEqual(md.renderInline('React**(v19)**で導入された'), 'React<strong>(v19)</strong>で導入された');
+  assert.strictEqual(md.renderInline('日本語**(v19)**English'), '日本語<strong>(v19)</strong>English');
+  assert.strictEqual(md.renderInline('Python~~(v2)~~は非推奨'), 'Python<s>(v2)</s>は非推奨');
+  assert.strictEqual(md.renderInline('日本語~~(v2)~~English'), '日本語<s>(v2)</s>English');
+  assert.strictEqual(md.renderInline('React*(v19)*で導入された'), 'React<em>(v19)</em>で導入された');
+  assert.strictEqual(md.renderInline('日本語*(v19)*English'), '日本語<em>(v19)</em>English');
+  assert.strictEqual(md.renderInline('日本語__(v19)__日本語'), '日本語<strong>(v19)</strong>日本語');
+  assert.strictEqual(md.renderInline('日本語_(v19)_日本語'), '日本語<em>(v19)</em>日本語');
+  assert.strictEqual(md.renderInline('English**(補足)(v19)**English'), 'English<strong>(補足)(v19)</strong>English');
+  assert.strictEqual(md.renderInline('React**(v19 `code` \\*)**で導入された'), 'React<strong>(v19 <code>code</code> *)</strong>で導入された');
+  // Multi-character punctuation runs adjacent to CJK text
+  assert.strictEqual(md.renderInline('English**……日本語**English'), 'English<strong>……日本語</strong>English');
+  assert.strictEqual(md.renderInline('English**日本語……**English'), 'English<strong>日本語……</strong>English');
+  assert.strictEqual(md.renderInline('English**——日本語——**English'), 'English<strong>——日本語——</strong>English');
+  assert.strictEqual(md.renderInline('English**日本語!?**English'), 'English<strong>日本語!?</strong>English');
+  assert.strictEqual(md.renderInline('English**((補足))**English'), 'English<strong>((補足))</strong>English');
+  assert.strictEqual(md.renderInline('English**((v19))**日本語'), 'English<strong>((v19))</strong>日本語');
+  assert.strictEqual(md.renderInline('日本語……**(v19)**English'), '日本語……<strong>(v19)</strong>English');
+  assert.strictEqual(md.renderInline('English**(v19)**……日本語'), 'English<strong>(v19)</strong>……日本語');
+  // Non-BMP (astral) CJK code points (Extensions B–I and Compatibility Ideographs Supplement)
+  assert.strictEqual(md.renderInline('𠮟**(補足)**𠮟'), '𠮟<strong>(補足)</strong>𠮟');
+  assert.strictEqual(md.renderInline('English**(𠮟)**English'), 'English<strong>(𠮟)</strong>English');
+  assert.strictEqual(md.renderInline('𠮟**(v19)**English'), '𠮟<strong>(v19)</strong>English');
+  assert.strictEqual(md.renderInline('English**(v19)**𠮟'), 'English<strong>(v19)</strong>𠮟');
+  assert.strictEqual(md.renderInline('𠮟~~(v2)~~𠮟'), '𠮟<s>(v2)</s>𠮟');
+  assert.strictEqual(md.renderInline('𠮟_(補足)_𠮟'), '𠮟<em>(補足)</em>𠮟');
+  assert.strictEqual(md.renderInline('English**(𰀀)**English'), 'English<strong>(𰀀)</strong>English');
+  assert.strictEqual(md.renderInline('English**(丽)**English'), 'English<strong>(丽)</strong>English');
+  // Lone surrogates at string boundaries must not throw or hang
+  assert.strictEqual(md.renderInline('\uD800*(a)*\uDC00'), '\uD800*(a)*\uDC00');
+  assert.strictEqual(md.renderInline('\uDC00*(a)*\uD800'), '\uDC00*(a)*\uD800');
+  // Pure ASCII punctuation span keeps stock CommonMark behavior even with CJK text in same paragraph
   assert.strictEqual(md.renderInline('foo*(bar)*baz'), 'foo*(bar)*baz');
+  assert.strictEqual(md.renderInline('foo*(bar)*baz あいう**太字**えお'), 'foo*(bar)*baz あいう<strong>太字</strong>えお');
+  assert.strictEqual(md.renderInline('foo**(bar)**baz あいう*斜体*えお'), 'foo**(bar)**baz あいう<em>斜体</em>えお');
+  assert.strictEqual(md.renderInline('foo*(bar)*baz あいう*斜体*えお'), 'foo*(bar)<em>baz あいう</em>斜体*えお');
+  assert.strictEqual(md.renderInline('foo**(bar)**baz あいう**太字**えお'), 'foo**(bar)<strong>baz あいう</strong>太字**えお');
+  assert.strictEqual(md.renderInline('あいう*斜体*えお foo*(bar)*baz'), 'あいう<em>斜体</em>えお foo*(bar)*baz');
+  assert.strictEqual(md.renderInline('React_(v19)_で導入された'), 'React_(v19)_で導入された');
+  assert.strictEqual(md.renderInline('日本語_(v19)_English'), '日本語_(v19)_English');
 
   // Asymmetric delimiter runs and closing-punctuation opener preservation
   assert.strictEqual(md.renderInline('あ**「テスト」*い'), 'あ*<em>「テスト」</em>い');
