@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
     } = H;
 
   async function refreshSendToStatus() {
@@ -58,16 +58,6 @@
         }
       }
     });
-  }
-
-  function formatGhostBytes(bytes) {
-    if (window.LocalModelController && typeof window.LocalModelController.formatBytes === 'function') {
-      return window.LocalModelController.formatBytes(bytes);
-    }
-    const n = Number(bytes || 0);
-    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
-    if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
-    return n + ' B';
   }
 
   function localModelDeps() {
@@ -374,6 +364,7 @@
           installBtn: 'btn-lite-install',
           cancelBtn: 'btn-lite-cancel',
           removeBtn: 'btn-lite-remove',
+          progress: 'lite-local-progress',
           feedback: 'lite-local-feedback',
         },
         rpc: {
@@ -400,11 +391,19 @@
           if (els.installBtn) els.installBtn.disabled = downloading;
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = downloading;
           setVisible(els.cancelBtn, downloading);
+          if (els.progEl) {
+            setVisible(els.progEl, downloading);
+            els.progEl.value = downloading ? (S.liteDownloadPct || 0) : 0;
+          }
           if (downloading) setVisible(els.removeBtn, false);
           return true;
         },
         onNoBackend(els, { setVisible }) {
           setVisible(els.removeBtn, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
           if (!downloading && els.statusEl && st) {
@@ -416,6 +415,10 @@
               els.statusEl.textContent = tr(readyOffline ? 'liteStatusInstalled' : 'liteStatusMissing');
             }
             setVisible(els.removeBtn, anyLiteModelInstalled && !downloading);
+            if (els.progEl) {
+              setVisible(els.progEl, false);
+              els.progEl.value = 0;
+            }
           }
         },
         onRefreshError(_err, els, { setVisible }) {
@@ -423,6 +426,10 @@
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
           setVisible(els.cancelBtn, false);
           setVisible(els.removeBtn, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           if (els.statusEl) els.statusEl.classList.remove('is-installed');
           refreshStatusAI();
         },
@@ -454,14 +461,10 @@
         canRefreshAfterError(els, backend) {
           return Boolean(typeof refreshLiteLocalUi === 'function' && els.box && backend && backend.getLiteStatus);
         },
-        onProgress(els, { stage, done, total, message, setDownloadPct, tr }) {
-          const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
-          setDownloadPct(pct);
-          const mb = Math.round((done || 0) / (1024 * 1024));
-          if (els.statusEl) els.statusEl.textContent = tr('liteDownloadProgress', { stage: message || stage || '', pct, mb });
+        onProgressRendered(_els, { pct, text }) {
           if (S.liteInstallFromAskBar || isAskBarOpen()) {
             setInlinePromptChoiceState(true);
-            setInlineLiteInstallUi({ active: true, pct, statusText: tr('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
+            setInlineLiteInstallUi({ active: true, pct, statusText: text });
           }
           refreshStatusAI();
         },
@@ -472,8 +475,8 @@
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
           return { fromAskBar, updateInline };
         },
-        onDone(els, { message, terminalCtx, tr, showToast, invalidateCapabilities }) {
-          if (els.statusEl) els.statusEl.textContent = tr('liteDownloadCompleted', { name: message || 'syki-lite' });
+        onDone(els, { terminalCtx, tr, showToast, invalidateCapabilities }) {
+          if (els.statusEl) els.statusEl.textContent = tr('liteStatusInstalled');
           if (terminalCtx.fromAskBar) {
             commitSykiLiteConfig();
           }
@@ -554,6 +557,7 @@
           installBtn: 'btn-diagram-install',
           cancelBtn: 'btn-diagram-cancel',
           removeBtn: 'btn-diagram-remove',
+          progress: 'diagram-local-progress',
           feedback: 'diagram-local-feedback',
           busyNote: 'diagram-local-busy-note',
         },
@@ -583,10 +587,18 @@
             setVisible(els.cancelBtn, true);
             setVisible(els.removeBtn, false);
             setVisible(els.busyNote, false);
+            if (els.progEl) {
+              setVisible(els.progEl, true);
+              els.progEl.value = S.diagramDownloadPct || 0;
+            }
             syncDiagramEnabledToggleUi(false);
             return false;
           }
           setVisible(els.cancelBtn, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           return true;
         },
         onNoBackend(els, { preserveStatus, setVisible, tr }) {
@@ -603,6 +615,10 @@
           }
           setVisible(els.removeBtn, installed);
           setVisible(els.busyNote, busyWithLite && !installed);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           syncDiagramEnabledToggleUi(installed);
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
@@ -634,6 +650,10 @@
           }
           setVisible(els.removeBtn, false);
           setVisible(els.busyNote, busyNow);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           syncDiagramEnabledToggleUi(S.diagramModelInstalled === true);
         },
         canStartInstall(_els, startOpts) {
@@ -676,16 +696,11 @@
           refreshStatusAI();
           return false;
         },
-        onProgress(els, { done, total, setDownloadPct, tr }) {
-          const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
-          setDownloadPct(pct);
-          const mb = Math.round((done || 0) / (1024 * 1024));
-          const progressText = tr('sykiDiagramInstallProgress', { pct, mb });
-          if (els.statusEl) els.statusEl.textContent = progressText;
+        onProgressRendered(_els, { pct, text }) {
           const updateInline = S.diagramInstallFromAskBar || (isAskBarOpen() && Boolean(S.currentInlinePromptContext && S.currentInlinePromptContext.diagramMode));
           if (updateInline) {
             if (S.inlinePromptDiagramSetup) S.inlinePromptDiagramSetup.classList.remove('hidden');
-            setInlineDiagramInstallUi({ active: true, pct, statusText: progressText });
+            setInlineDiagramInstallUi({ active: true, pct, statusText: text });
           }
           refreshStatusAI();
         },
@@ -864,6 +879,41 @@
       if (typeof o.pct === 'number') S.inlinePromptDiagramBar.value = o.pct;
     }
     if (S.btnInlineDiagramCancel) S.btnInlineDiagramCancel.classList.toggle('hidden', !active);
+  }
+
+  function reopenAskBarForDownload(kind) {
+    const isDiagram = kind === 'diagram' || (!S.liteDownloading && S.diagramDownloading);
+    if (!isAskBarOpen()) {
+      openInlinePromptBar();
+    }
+    if (isDiagram) {
+      if (S.currentInlinePromptContext) S.currentInlinePromptContext.diagramMode = true;
+      syncInlinePromptDiagramState();
+      const pct = (typeof S.diagramDownloadPct === 'number' && Number.isFinite(S.diagramDownloadPct)) ? S.diagramDownloadPct : 0;
+      const statusText = (S.inlinePromptDiagramStatus && S.inlinePromptDiagramStatus.textContent)
+        ? undefined
+        : t('sykiDiagramInstallPreparing');
+      setInlineDiagramInstallUi({ active: true, pct, statusText });
+      if (S.btnInlineDiagramCancel && !S.btnInlineDiagramCancel.classList.contains('hidden')) {
+        S.btnInlineDiagramCancel.focus();
+      }
+      return;
+    }
+    if (S.currentInlinePromptContext) S.currentInlinePromptContext.diagramMode = false;
+    syncInlinePromptDiagramState();
+    setInlinePromptSetupState(false);
+    setInlinePromptChoiceState(true);
+    if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = true;
+    const pct = (typeof S.liteDownloadPct === 'number' && Number.isFinite(S.liteDownloadPct)) ? S.liteDownloadPct : 0;
+    const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
+    const model = (preset && preset.defaultModel) || 'syki-lite-v7';
+    const statusText = (S.inlinePromptLiteStatus && S.inlinePromptLiteStatus.textContent)
+      ? undefined
+      : t('aiChoiceLitePreparing', { model });
+    setInlineLiteInstallUi({ active: true, pct, statusText });
+    if (S.btnAiChoiceLiteCancel && !S.btnAiChoiceLiteCancel.classList.contains('hidden')) {
+      S.btnAiChoiceLiteCancel.focus();
+    }
   }
 
   async function startDiagramInstallFromAskBar() {
@@ -1139,17 +1189,23 @@
     if (filterRemoveBtn) filterRemoveBtn.disabled = !enabled || isFilterRemoving;
   }
 
+  function getPiiSettingsElements() {
+    return {
+      enabledEl: document.getElementById('cfg-pii-enabled'),
+      presetEl: document.getElementById('cfg-pii-preset'),
+      confirmModeEl: document.getElementById('cfg-pii-confirm-mode'),
+      keyEl: document.getElementById('cfg-pii-key'),
+      entitiesEl: document.getElementById('cfg-pii-entities'),
+      contactEl: document.getElementById('cfg-pii-contact'),
+      idEl: document.getElementById('cfg-pii-id'),
+      finEl: document.getElementById('cfg-pii-fin'),
+      techEl: document.getElementById('cfg-pii-tech')
+    };
+  }
+
   function syncPiiMaskSettingsUi() {
     if (!window.PiiMasker) return;
-    const enabledEl = document.getElementById('cfg-pii-enabled');
-    const presetEl = document.getElementById('cfg-pii-preset');
-    const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
-    const keyEl = document.getElementById('cfg-pii-key');
-    const entitiesEl = document.getElementById('cfg-pii-entities');
-    const contactEl = document.getElementById('cfg-pii-contact');
-    const idEl = document.getElementById('cfg-pii-id');
-    const finEl = document.getElementById('cfg-pii-fin');
-    const techEl = document.getElementById('cfg-pii-tech');
+    const { enabledEl, presetEl, confirmModeEl, keyEl, entitiesEl, contactEl, idEl, finEl, techEl } = getPiiSettingsElements();
     if (!presetEl || !keyEl || !entitiesEl || !contactEl || !idEl || !finEl || !techEl) return;
 
     const loaded = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
@@ -1236,6 +1292,7 @@
           installBtn: 'btn-pii-filter-install',
           cancelBtn: 'btn-pii-filter-cancel',
           removeBtn: 'btn-pii-filter-remove',
+          progress: 'pii-filter-progress',
           feedback: 'pii-filter-feedback',
         },
         rpc: {
@@ -1251,8 +1308,12 @@
         beforeRefresh(els) {
           return Boolean(els.statusEl && els.installBtn);
         },
-        onNoBackend(els, { tr }) {
+        onNoBackend(els, { setVisible, tr }) {
           els.statusEl.textContent = tr('piiFilterStatusNoBackend');
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
         },
         applyStatus(st, els, { preserveStatus, setDownloading, setVisible, tr }) {
           const downloading = Boolean(st && st.downloading);
@@ -1261,9 +1322,14 @@
             setVisible(els.installBtn, false);
             setVisible(els.cancelBtn, true);
             setVisible(els.removeBtn, false);
+            setVisible(els.progEl, true);
             return;
           }
           setVisible(els.cancelBtn, false);
+          if (els.progEl) {
+            setVisible(els.progEl, false);
+            els.progEl.value = 0;
+          }
           if (st && st.available) {
             if (!preserveStatus) {
               const mb = st.size_bytes ? (st.size_bytes / (1024 * 1024)).toFixed(1) : '127.4';
@@ -1283,11 +1349,6 @@
             els.installBtn.disabled = false;
             setVisible(els.removeBtn, false);
           }
-        },
-        onProgress(els, { stage, done, total, setDownloadPct, tr }) {
-          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-          setDownloadPct(pct);
-          if (els.statusEl) els.statusEl.textContent = `${tr('piiFilterStatusDownloading')} (${stage}: ${pct}%)`;
         },
         onCanceled(els, { setVisible }) {
           setVisible(els.installBtn, true);
@@ -1917,9 +1978,22 @@
       prepareSearch: () => {
         const toolbarHost = getLayoutToolbarHostEl();
         const contextHost = getLayoutContextHostEl();
-        const layoutUnrendered = (!toolbarHost || toolbarHost.children.length === 0) && (!contextHost || contextHost.children.length === 0);
-        if (layoutUnrendered) {
-          renderLayoutEditors();
+        const toolbarEmpty = !toolbarHost || toolbarHost.children.length === 0;
+        const contextEmpty = !contextHost || contextHost.children.length === 0;
+        if (toolbarEmpty || contextEmpty) {
+          const hadContextMenu = !!document.getElementById('context-menu');
+          const pending = renderLayoutEditors();
+          if (!hadContextMenu && pending && typeof pending.then === 'function') {
+            pending.then(() => {
+              const currentContextHost = getLayoutContextHostEl();
+              const searchEl = document.getElementById('cfg-settings-search');
+              if (currentContextHost && currentContextHost.children.length > 0
+                && searchEl && String(searchEl.value || '').trim()
+                && window.SettingsCompact && typeof window.SettingsCompact.reapplySearch === 'function') {
+                window.SettingsCompact.reapplySearch(document);
+              }
+            });
+          }
         }
       },
       syncShortcutsFilter: (query) => {
@@ -1993,18 +2067,20 @@
         if (!S.config.general) return;
         S.config.general.cloudConsent = {};
         renderCloudConsentRow();
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.notifyUserEdit === 'function') ctrl.notifyUserEdit();
         showMessage(t('cloudConsentForgotten'), 4000);
       };
     }
 
     const btnLayoutReset = getBtnLayoutReset();
     if (btnLayoutReset) {
-      btnLayoutReset.onclick = () => {
+      btnLayoutReset.onclick = async () => {
         const layoutApi = window.ChromeLayout;
         if (!layoutApi) return;
         layoutApi.reset('toolbar', layoutApi.ensureLayout(S.config, 'toolbar'));
         layoutApi.reset('context', layoutApi.ensureLayout(S.config, 'context'));
-        renderLayoutEditors();
+        await renderLayoutEditors();
         const ctrl = ensureSettingsModal();
         if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
       };
@@ -2050,13 +2126,14 @@
       if (sendToSection) sendToSection.classList.add('hidden');
       if (sendToCard) sendToCard.classList.add('hidden');
     }
-    const btnInstallSendTo = document.getElementById('btn-install-sendto');
-    if (btnInstallSendTo) {
-      btnInstallSendTo.addEventListener('click', async () => {
+    function bindSendToActionButton(buttonId, backendMethodName) {
+      const btn = document.getElementById(buttonId);
+      if (!btn) return;
+      btn.addEventListener('click', async () => {
         const hint = document.getElementById('sendto-result-hint');
-        if (!window.backend || !window.backend.installSendToShortcut) return;
+        if (!window.backend || typeof window.backend[backendMethodName] !== 'function') return;
         try {
-          await window.backend.installSendToShortcut();
+          await window.backend[backendMethodName]();
           if (hint) { hint.textContent = ''; }
         } catch (e) {
           if (hint) hint.textContent = t('sendToInstallFailed', { err: (e && e.message) || String(e) });
@@ -2064,20 +2141,8 @@
         refreshSendToStatus();
       });
     }
-    const btnUninstallSendTo = document.getElementById('btn-uninstall-sendto');
-    if (btnUninstallSendTo) {
-      btnUninstallSendTo.addEventListener('click', async () => {
-        const hint = document.getElementById('sendto-result-hint');
-        if (!window.backend || !window.backend.uninstallSendToShortcut) return;
-        try {
-          await window.backend.uninstallSendToShortcut();
-          if (hint) { hint.textContent = ''; }
-        } catch (e) {
-          if (hint) hint.textContent = t('sendToInstallFailed', { err: (e && e.message) || String(e) });
-        }
-        refreshSendToStatus();
-      });
-    }
+    bindSendToActionButton('btn-install-sendto', 'installSendToShortcut');
+    bindSendToActionButton('btn-uninstall-sendto', 'uninstallSendToShortcut');
 
     bindGhostLocalButtons();
     bindDecisionLocalButtons();
@@ -2367,14 +2432,7 @@
     if (checkUpdatesSaveCheckbox) S.config.general.checkUpdates = checkUpdatesSaveCheckbox.checked;
 
     if (window.PiiMasker && typeof window.localStorage !== 'undefined') {
-      const enabledEl = document.getElementById('cfg-pii-enabled');
-      const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
-      const keyEl = document.getElementById('cfg-pii-key');
-      const entitiesEl = document.getElementById('cfg-pii-entities');
-      const contactEl = document.getElementById('cfg-pii-contact');
-      const idEl = document.getElementById('cfg-pii-id');
-      const finEl = document.getElementById('cfg-pii-fin');
-      const techEl = document.getElementById('cfg-pii-tech');
+      const { enabledEl, confirmModeEl, keyEl, entitiesEl, contactEl, idEl, finEl, techEl } = getPiiSettingsElements();
       if (keyEl && entitiesEl && contactEl && idEl && finEl && techEl) {
         const savedPii = window.PiiMasker.saveMaskSettings(window.localStorage, {
           enabled: enabledEl ? enabledEl.checked : true,
@@ -2819,11 +2877,11 @@
       openHelpMenu,
       closeHelpMenu,
       isHelpMenuOpen,
-      refreshSendToStatus, updateApiKeyPlaceholders, formatGhostBytes,
+      refreshSendToStatus, updateApiKeyPlaceholders,
       refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError, clearLocalModelFeedback,
       refreshDecisionLocalUi, bindDecisionLocalButtons, checkDiagramModelInstalled, refreshLiteLocalUi,
       syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-      setInlineDiagramInstallUi, refreshDiagramLocalUi, bindLiteLocalButtons,
+      setInlineDiagramInstallUi, reopenAskBarForDownload, refreshDiagramLocalUi, bindLiteLocalButtons,
     };
   }
 

@@ -3,39 +3,21 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 
 const { extractFunctionSource: extractFunction } = require('../../tests/helpers/source_extract.js');
-const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { createSandbox, loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'app.js'), 'utf8');
 const I18N = loadI18n(path.join(REPO_ROOT, 'frontend', 'js'));
-
-function makeClassList(initial) {
-  const set = new Set(initial || []);
-  return {
-    add: (c) => set.add(c),
-    remove: (c) => set.delete(c),
-    contains: (c) => set.has(c),
-    toggle: (c, force) => {
-      if (force === undefined) {
-        if (set.has(c)) { set.delete(c); return false; }
-        set.add(c); return true;
-      }
-      if (force) set.add(c);
-      else set.delete(c);
-      return !!force;
-    }
-  };
-}
 
 async function run() {
   // 1. writeCanvasPngToClipboard falls back to navigator.clipboard.write when copyPNGToClipboard is absent
   {
     const fnSrc = extractFunction(appSrc, /async\s+function\s+writeCanvasPngToClipboard\s*\(/);
     const written = [];
-    const ctx = {
+    const ctx = createSandbox({
       window: { backend: {} },
       navigator: {
         clipboard: {
@@ -43,8 +25,7 @@ async function run() {
         }
       },
       ClipboardItem: function (map) { this.map = map; }
-    };
-    vm.runInNewContext(fnSrc, ctx);
+    }, fnSrc);
     const fakeBlob = { size: 42, type: 'image/png' };
     const canvas = {
       toDataURL() { throw new Error('must not call toDataURL when copyPNGToClipboard is absent'); },
@@ -60,7 +41,7 @@ async function run() {
   {
     const fnSrc = extractFunction(appSrc, /async\s+function\s+savePastedImageBlob\s*\(/);
     const messages = [];
-    const ctx = {
+    const ctx = createSandbox({
       window: { backend: {} },
       t: createTranslator(I18N, 'en'),
       getTabIdForEditor: () => 't1',
@@ -68,8 +49,7 @@ async function run() {
       getNoteDir: async () => '/tmp',
       convertBlobToBase64: async () => ({ mimeType: 'image/png', base64: 'AA==' }),
       showMessage: (msg, ms, opts) => messages.push({ msg, ms, opts })
-    };
-    vm.runInNewContext(fnSrc, ctx);
+    }, fnSrc);
     await ctx.savePastedImageBlob({}, {}, 'pasteImageSaved', 't1');
     assert.strictEqual(messages.length, 1);
     assert.strictEqual(messages[0].msg, I18N.en.fanchorImportUnavailable);
@@ -80,15 +60,9 @@ async function run() {
   {
     const syncSrc = extractFunction(appSrc, /function\s+syncPluginsHubToolbarState\s*\(/);
     const openSrc = extractFunction(appSrc, /async\s+function\s+openPluginsFolder\s*\(/);
-    const openBtn = {
-      disabled: false,
-      classList: makeClassList(),
-      attrs: {},
-      setAttribute(k, v) { this.attrs[k] = v; },
-      removeAttribute(k) { delete this.attrs[k]; }
-    };
+    const openBtn = createMockNode('button');
     const errors = [];
-    const ctx = {
+    const ctx = createSandbox({
       window: { backend: {} },
       document: {
         getElementById: (id) => (id === 'btn-plugins-open-folder' ? openBtn : null)
@@ -98,8 +72,7 @@ async function run() {
       setPluginsHubError: (msg, opts) => errors.push({ msg, opts }),
       formatPluginErrorDetail: (err) => String((err && err.message) || err || ''),
       console: { warn: () => {} }
-    };
-    vm.runInNewContext(`${syncSrc}\n${openSrc}`, ctx);
+    }, `${syncSrc}\n${openSrc}`);
     ctx.syncPluginsHubToolbarState();
     assert.strictEqual(openBtn.classList.contains('hidden'), true);
     assert.strictEqual(openBtn.disabled, true);
@@ -115,14 +88,14 @@ async function run() {
     const openSrc = extractFunction(llmSrc, /function\s+openInlinePromptBar\s*\(/);
     const messages = [];
     let ensured = false;
-    const ctx = {
+    const globals = {
       window: { backend: { getAppInfo: async () => ({ os: 'darwin' }) } },
       t: createTranslator(I18N, 'en'),
       showMessage: (msg, ms, opts) => messages.push({ msg, ms, opts }),
       ensureFeature: async () => { ensured = true; }
     };
-    ctx.S = ctx;
-    vm.runInNewContext(openSrc, ctx);
+    globals.S = globals;
+    const ctx = createSandbox(globals, openSrc);
     ctx.openInlinePromptBar();
     assert.strictEqual(ensured, false, 'must not hydrate AI feature when queryLLMAsync is absent');
     assert.strictEqual(messages.length, 1);
@@ -135,7 +108,7 @@ async function run() {
     const applyHotkeySrc = extractFunction(appSrc, /function\s+applyGlobalHotkeyCapabilityUI\s*\(/);
     const matchSrc = extractFunction(appSrc, /function\s+getMatchingShortcutsForGroup\s*\(/);
     let renderCalls = 0;
-    const ctx = {
+    const ctx = createSandbox({
       window: {
         backend: {
           getPlatformCapabilities: async () => ({
@@ -158,8 +131,7 @@ async function run() {
       applyTrayCapabilityUI: () => {},
       renderShortcutsTable: () => { renderCalls += 1; },
       console: { warn: () => {} }
-    };
-    vm.runInNewContext(`${loadSrc}\n${applyHotkeySrc}\n${matchSrc}`, ctx);
+    }, `${loadSrc}\n${applyHotkeySrc}\n${matchSrc}`);
     await ctx.loadPlatformCapabilities();
     assert.strictEqual(ctx.platformCapabilities.globalHotkey, false);
     assert.strictEqual(ctx.activeRecordingAction, null);
