@@ -2418,26 +2418,26 @@ function parseTranslate3d(transformStr) {
 
   // Immediate synchronous mirror sync on focus, compositionstart, copy, and setSelectionRange
   inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
-  assert.equal(ve._pendingMirrorSync, true);
+  assert.equal(ve._mirrorDirty, true);
   inputEl.dispatchEvent(new FakeEvent('focus', { bubbles: false }));
-  assert.equal(ve._pendingMirrorSync, false, 'focus must flush mirror sync synchronously');
+  assert.equal(ve._mirrorDirty, false, 'focus must flush mirror sync synchronously');
   assert.equal(inputEl.selectionStart, 3);
 
   inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
-  assert.equal(ve._pendingMirrorSync, true);
+  assert.equal(ve._mirrorDirty, true);
   inputEl.dispatchEvent(new FakeEvent('copy', { bubbles: true, cancelable: true }));
-  assert.equal(ve._pendingMirrorSync, false, 'copy must flush mirror sync synchronously');
+  assert.equal(ve._mirrorDirty, false, 'copy must flush mirror sync synchronously');
   assert.equal(inputEl.selectionStart, 4);
 
   inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
-  assert.equal(ve._pendingMirrorSync, true);
+  assert.equal(ve._mirrorDirty, true);
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  assert.equal(ve._pendingMirrorSync, false, 'compositionstart must flush mirror sync synchronously');
+  assert.equal(ve._mirrorDirty, false, 'compositionstart must flush mirror sync synchronously');
   assert.equal(inputEl.selectionStart, 5);
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
 
   ed.setSelectionRange(1, 3, 'forward');
-  assert.equal(ve._pendingMirrorSync, false, 'setSelectionRange must sync synchronously');
+  assert.equal(ve._mirrorDirty, false, 'setSelectionRange must sync synchronously');
   assert.equal(inputEl.selectionStart, 1);
   assert.equal(inputEl.selectionEnd, 3);
 }
