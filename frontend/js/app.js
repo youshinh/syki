@@ -14224,11 +14224,13 @@ OUTPUT FORMAT:
   }
 
   // The settings rows are built only when the section is opened (and redrawn after a language change).
-  function renderLayoutEditors() {
+  let layoutEditorsRenderToken = 0;
+  async function renderLayoutEditors() {
     const layoutApi = window.ChromeLayout;
     const layoutToolbarHostEl = getLayoutToolbarHostEl();
     const layoutContextHostEl = getLayoutContextHostEl();
     if (!layoutApi || !layoutToolbarHostEl || !layoutContextHostEl) return;
+    const renderToken = ++layoutEditorsRenderToken;
     const opts = {
       labels: {
         up: t('layoutMoveUp'),
@@ -14241,6 +14243,21 @@ OUTPUT FORMAT:
       }
     };
     layoutApi.renderEditor('toolbar', layoutToolbarHostEl, layoutApi.ensureLayout(config, 'toolbar'), opts);
+    if (!document.getElementById('context-menu')) {
+      try {
+        await ensureContextMenuHydrated();
+      } catch (err) {
+        if (typeof console !== 'undefined' && console && typeof console.error === 'function') {
+          console.error('Failed to hydrate context menu for layout editor:', err);
+        }
+        return;
+      }
+      if (renderToken !== layoutEditorsRenderToken) return;
+      const currentContextHostEl = getLayoutContextHostEl();
+      if (!currentContextHostEl || currentContextHostEl !== layoutContextHostEl) return;
+      if (typeof currentContextHostEl.isConnected === 'boolean' && !currentContextHostEl.isConnected) return;
+      if (!document.getElementById('context-menu')) return;
+    }
     layoutApi.renderEditor('context', layoutContextHostEl, layoutApi.ensureLayout(config, 'context'), opts);
   }
 
@@ -14257,7 +14274,8 @@ OUTPUT FORMAT:
     if (t0 && t0.matches && t0.matches('details.settings-section') && layoutDetailsEl && t0.contains(layoutDetailsEl) && t0.open) {
       const searchEl = document.getElementById('cfg-settings-search');
       const toolbarHost = getLayoutToolbarHostEl();
-      if (searchEl && searchEl.value.trim() && toolbarHost && toolbarHost.children.length > 0) return;
+      const contextHost = getLayoutContextHostEl();
+      if (searchEl && searchEl.value.trim() && toolbarHost && toolbarHost.children.length > 0 && contextHost && contextHost.children.length > 0) return;
       renderLayoutEditors();
     }
   }, true);
@@ -16760,7 +16778,7 @@ OUTPUT FORMAT:
     if (section) {
       section.open = true;
     }
-    renderLayoutEditors();
+    await renderLayoutEditors();
     const target = section || layoutDetailsEl;
     if (target && typeof target.scrollIntoView === 'function') {
       const scrollNow = () => {
