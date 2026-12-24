@@ -99,6 +99,121 @@ pub fn wait_event(rx: &mpsc::Receiver<RpcEvent>, req_id: &str, timeout_secs: u64
 }
 
 #[allow(dead_code)]
+pub fn wait_non_empty_event_field(
+    rx: &mpsc::Receiver<RpcEvent>,
+    req_id: &str,
+    field: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let ev = wait_event_opt(rx, req_id, timeout_secs)?;
+    let err = ev.payload["error"].as_str().unwrap_or("");
+    let val = ev.payload[field].as_str().unwrap_or("");
+    if !err.is_empty() || val.trim().is_empty() {
+        return Err(format!("err={err} {field}={val}"));
+    }
+    Ok(format!(
+        "-> {}",
+        val.trim().chars().take(30).collect::<String>()
+    ))
+}
+
+#[allow(dead_code)]
+pub fn query_llm_async_expect_non_empty(
+    state: &CoreState,
+    rx: &mpsc::Receiver<RpcEvent>,
+    req_id: &str,
+    prompt: &str,
+    cfg: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    state.dispatch(&rpc_req(
+        req_id,
+        "queryLLMAsync",
+        json!([req_id, prompt, cfg]),
+    ));
+    wait_non_empty_event_field(rx, req_id, "result", timeout_secs)
+}
+
+#[allow(dead_code)]
+pub fn autocomplete_async_expect_non_empty(
+    state: &CoreState,
+    rx: &mpsc::Receiver<RpcEvent>,
+    req_id: &str,
+    prefix: &str,
+    suffix: &str,
+    cfg: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
+    state.dispatch(&rpc_req(
+        req_id,
+        "autocompleteAsync",
+        json!([req_id, prefix, suffix, cfg]),
+    ));
+    wait_non_empty_event_field(rx, req_id, "suggestion", timeout_secs)
+}
+
+#[allow(dead_code)]
+pub fn fetch_models_expect_non_empty(
+    state: &CoreState,
+    req_id: &str,
+    base_url: &str,
+    api_key: &str,
+) -> Result<String, String> {
+    let r = state.dispatch(&rpc_req(req_id, "fetchModels", json!([base_url, api_key])));
+    if !r.ok {
+        return Err(format!("{:?}", r.error));
+    }
+    let models = r.result.unwrap()["models"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if models.is_empty() {
+        return Err("0 models returned".into());
+    }
+    Ok(format!("{} models", models.len()))
+}
+
+#[allow(dead_code)]
+pub fn start_pty_session(
+    state: &CoreState,
+    req_id: &str,
+    shell: &str,
+    cwd: &std::path::Path,
+    cols: u16,
+    rows: u16,
+) -> String {
+    let s = state.dispatch(&rpc_req(
+        req_id,
+        "ptyStart",
+        json!([shell, cwd.to_string_lossy(), cols, rows]),
+    ));
+    serde_json::from_str::<Value>(s.result.unwrap().as_str().unwrap()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[allow(dead_code)]
+pub fn print_summary_and_cleanup(
+    rec: &Recorder,
+    heading: &str,
+    pass_cnt: usize,
+    fail_cnt: usize,
+    root: &std::path::Path,
+) {
+    println!(
+        "\n=== {heading}: total={} pass={} fail={} ===",
+        rec.results.len(),
+        pass_cnt,
+        fail_cnt
+    );
+    for v in rec.results.values().filter(|v| v["ok"] == false) {
+        println!("  [FAIL] {} {}: {}", v["id"], v["name"], v["error"]);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[allow(dead_code)]
 pub fn tiny_png_b64() -> String {
     // 1x1 red PNG
     let png_bytes: &[u8] = &[

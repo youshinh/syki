@@ -1,6 +1,6 @@
 [test-groups.timing-sensitive]
-# Serialize tests with sub-second wall-clock assertions so parallel nextest workers do not
-# cause spurious scheduler-contention failures on Windows CI runners.
+# Serialize tests with subprocess spawns, file watchers, and sub-second wall-clock assertions
+# so parallel nextest workers do not cause spurious scheduler-contention failures on Windows CI runners.
 max-threads = 1
 
 [profile.ci]
@@ -22,6 +22,7 @@ filter = '''
   | test(=ipc::tests::named_pipe_server_handles_rapid_back_to_back_and_concurrent_requests)
   | test(=ipc::tests::send_ipc_request_retries_busy_pipe_without_sleep_and_fails_fast_on_shutdown)
   | test(=storage::watch::tests::dropping_watcher_exits_debounce_thread_immediately_and_stops_events)
+  | test(=storage::watch::tests::watcher_emits_within_500ms_on_in_place_clear_and_atomic_write_and_stops_on_unwatch)
 ))
 | (package(syki-win) & (
   test(=webview_host::tests::blocking_lane_saturation_does_not_stall_fast_rpc)
@@ -33,6 +34,7 @@ filter = '''
   | test(=webview_host::tests::reclassified_blocking_rpcs_do_not_stall_fast_interactive_rpcs)
   | test(=webview_host::tests::search_and_plugin_blocking_rpcs_do_not_stall_fast_interactive_rpcs)
   | test(=webview_host::tests::newly_reclassified_heavy_rpcs_do_not_stall_fast_interactive_rpcs)
+  | test(=webview_host::tests::single_shared_pool_stalls_fast_rpc_under_four_blocking_calls)
   | test(=webview_host::tests::resource_worker_pool_offloads_slow_dynamic_routes_and_ignores_stale_detach_completions)
   | test(=webview_host::tests::resource_worker_pool_shutdown_drains_inflight_and_respawns_lazily)
   | test(=webview_host::tests::deferred_image_route_benchmark_20mb_reduces_ui_dispatch_and_revalidates_304)
@@ -45,9 +47,24 @@ filter = '''
   | test(=llama_sidecar::tests::stop_terminates_immediately_even_while_lease_is_held)
   | test(=llama_sidecar::tests::reap_if_idle_async_terminates_unleased_sidecar_before_idle_timeout)
   | test(=pty::tests::coalescer_flushes_immediately_after_idle_and_before_pty_exit_on_eof)
+  | test(=pty::tests::conpty_starts_writes_echos_and_closes)
+  | test(=pty::tests::conpty_explicit_id_reuse_closes_previous_and_preserves_new_session)
+  | test(=pty::tests::elevated_bridge_streams_conpty_output_and_resize_over_named_pipes)
   | test(=quick_capture::tests::async_mic_transcription_dispatch_does_not_block_caller)
   | test(=quick_capture::tests::run_vision_ocr_jobs_parallel_speeds_up_delayed_http_requests_and_replaces_all_markers)
   | test(=meeting_audio::tests::start_while_starting_returns_already_active_without_blocking)
+  | test(=rpc_dispatch::tests::watch_active_file_emits_file_changed_event)
+  | test(=rpc_dispatch::tests::pty_write_decodes_base64_and_streams_conpty_output)
+  | test(=rpc_dispatch::tests::save_asset_import_asset_and_retype_ime_dispatch)
+  | test(=rpc_dispatch::tests::run_program_policy_denies_shell_host_asks_unknown_and_allows_approved)
+  | test(=rpc_dispatch::tests::shell_pipe_rpc_enforces_policy_audit_and_evasion_blocks)
+  | test(=rpc_dispatch::tests::core_state_set_host_handle_wires_task_guard_for_async_rpcs_and_policy_denials)
+  | test(=rpc_dispatch::tests::watch_active_file_suppresses_self_writes_and_emits_external_writes)
+  | test(=rpc_dispatch::tests::different_note_paths_save_in_parallel_without_cross_file_blocking)
+  | test(=rpc_dispatch::tests::concurrent_plugin_trust_updates_persist_latest_state_and_do_not_block_in_memory_checks)
+  | test(=shell_pipe::tests::shell_pipe_manager_async_emits_cli_result)
+  | test(=shell_pipe::tests::shell_pipe_manager_run_parsed_async_emits_cli_result_and_cleans_up_cancel_entry)
+  | test(=shell_pipe::tests::shell_pipe_manager_cancel_terminates_cmd_grandchild_and_cleans_up)
 ))
 '''
 test-group = "timing-sensitive"
