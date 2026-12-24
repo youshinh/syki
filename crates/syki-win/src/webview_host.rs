@@ -1406,14 +1406,17 @@ fn spawn_rpc_workers(
         let q = Arc::clone(&event_queue);
         let notify = Arc::clone(&notify);
         std::thread::spawn(move || loop {
-            let raw_json = {
-                let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
-                match guard.recv() {
-                    Ok(msg) => msg,
-                    Err(_) => break,
-                }
+            let parsed = {
+                let raw_json = {
+                    let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.recv() {
+                        Ok(msg) => msg,
+                        Err(_) => break,
+                    }
+                };
+                serde_json::from_str::<RpcRequest>(&raw_json)
             };
-            let reply_json = match serde_json::from_str::<RpcRequest>(&raw_json) {
+            let reply_json = match parsed {
                 Ok(req) => {
                     let resp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         rpc(&req)
