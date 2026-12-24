@@ -312,6 +312,7 @@
               </div>
               <div id="syki-lite-local-box" class="form-group hidden" style="padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 10px;">
                 <div id="lite-local-status" role="status" aria-live="polite" style="font-size: 12px; margin-bottom: 6px;" data-i18n="liteStatusChecking">syki-lite 状態を確認中...</div>
+                <progress id="lite-local-progress" class="hidden" max="100" value="0" aria-label="syki-lite download progress" data-i18n-aria-label="aiChoiceLiteProgressLabel" aria-describedby="lite-local-status" style="width:100%; height:6px; margin-bottom:6px;"></progress>
                 <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                   <button type="button" id="btn-lite-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="liteInstallBtn">モデルをダウンロード (約2.5 GB)</button>
                   <button type="button" id="btn-lite-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">キャンセル</button>
@@ -576,6 +577,7 @@
                     <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                   </div>
                 </div>
+                <progress id="pii-filter-progress" class="hidden" max="100" value="0" aria-label="On-device privacy detector download progress" data-i18n-aria-label="piiFilterProgressLabel" aria-describedby="pii-filter-status" style="width:100%; height:6px; margin-top:6px;"></progress>
                 <div id="pii-filter-feedback" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
               </div>
               </div>
@@ -1048,6 +1050,7 @@
                 <span data-i18n="sykiDiagramCardTitle">Local diagram model (~510 MB)</span>
                 <span id="diagram-local-status" class="diagram-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="sykiDiagramStatusChecking">Checking local diagram model...</span>
               </div>
+              <progress id="diagram-local-progress" class="hidden" max="100" value="0" aria-label="Diagram model download progress" data-i18n-aria-label="sykiDiagramInstallProgressLabel" aria-describedby="diagram-local-status" style="width:100%; height:6px; margin-bottom:8px;"></progress>
               <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px;">
                 <button type="button" id="btn-diagram-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="sykiDiagramInstallBtn">Download diagram model (~510 MB)</button>
                 <button type="button" id="btn-diagram-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">Cancel</button>

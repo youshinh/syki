@@ -163,7 +163,7 @@ const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const windowRestoredSrc = extractSlice(
   appSrc,
   '  let windowRestoreVerifyTimer = null;',
-  '  window.__onNewTabRequested = function () {'
+  '  // Get the tab corresponding to the currently active pane'
 );
 const reconcileSrc = extractSlice(appSrc, '  function reconcileWithDisk(', '  // slot_agent.js');
 const verifySrc = extractSlice(
