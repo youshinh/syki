@@ -1888,13 +1888,7 @@
         }
 
         const pushRect = (leftPx, topPx, widthPx, heightPx, isActive) => {
-          collected.push({
-            left: _round(leftPx),
-            top: _round(topPx),
-            width: _round(widthPx),
-            height: _round(heightPx),
-            isActive: isActive
-          });
+          collected.push({ left: _round(leftPx), top: _round(topPx), width: _round(widthPx), height: _round(heightPx), isActive });
         };
 
         const canUseRange = !!(
@@ -2567,10 +2561,8 @@
         }
       };
 
-      this._onMouseUp = () => {
-        this._dragging = false;
-        this._stopDragAutoScroll();
-      };
+      const stopDrag = () => { this._dragging = false; this._stopDragAutoScroll(); };
+      this._onMouseUp = stopDrag;
 
       this._onWindowBlur = () => {
         this._dragging = false;
@@ -3159,12 +3151,7 @@
 
     textareaEl.parentNode.replaceChild(host, textareaEl);
 
-    const instance = new VirtualEditorInstance(host, inputEl, {
-      initialValue: initialValue,
-      placeholder: placeholder,
-      disabled: disabled,
-      readOnly: readOnly
-    });
+    const instance = new VirtualEditorInstance(host, inputEl, { initialValue, placeholder, disabled, readOnly });
 
     const origSetAttribute = host.setAttribute.bind(host);
     host.setAttribute = function (name, val) {
@@ -3263,43 +3250,17 @@
       line++;
       lastNl = i;
     }
-    return { line: line, col: pos - lastNl - 1 };
+    return { line, col: pos - lastNl - 1 };
   }
 
-  function getLineTopPx(el, lineIndex) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLineTopPx(lineIndex);
-    return NaN;
-  }
-
-  function getLayoutRevision(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLayoutRevision();
-    return null;
-  }
+  const getLineTopPx = (el, lineIndex) => { const ve = getVe(el); return ve ? ve.getLineTopPx(lineIndex) : NaN; };
+  const getLayoutRevision = (el) => { const ve = getVe(el); return ve ? ve.getLayoutRevision() : null; };
 
   const api = {
-    OVERSCAN_LINES: OVERSCAN_LINES,
-    MIRROR_FULL_MAX_CHARS: MIRROR_FULL_MAX_CHARS,
-    MIRROR_WINDOW_RADIUS_LINES: MIRROR_WINDOW_RADIUS_LINES,
-    COMPOSITION_RESET_EVENT: COMPOSITION_RESET_EVENT,
-    LineBuffer: LineBuffer,
-    ViewportRenderer: ViewportRenderer,
-    SelectionOverlay: SelectionOverlay,
-    FindOverlay: FindOverlay,
-    InputSink: InputSink,
-    VirtualEditorInstance: VirtualEditorInstance,
-    mount: mount,
-    isVirtualEditor: isVirtualEditor,
-    resolveEditorElement: resolveEditorElement,
-    getLastEdit: getLastEdit,
-    slice: slice,
-    charAt: charAt,
-    charCodeAt: charCodeAt,
-    getLineCount: getLineCount,
-    getLength: getLength,
-    getCharCount: getCharCount,
-    offsetToLineCol: offsetToLineCol,
-    getLineTopPx: getLineTopPx,
-    getLayoutRevision: getLayoutRevision
+    OVERSCAN_LINES, MIRROR_FULL_MAX_CHARS, MIRROR_WINDOW_RADIUS_LINES, COMPOSITION_RESET_EVENT,
+    LineBuffer, ViewportRenderer, SelectionOverlay, FindOverlay, InputSink, VirtualEditorInstance,
+    mount, isVirtualEditor, resolveEditorElement, getLastEdit, slice, charAt, charCodeAt,
+    getLineCount, getLength, getCharCount, offsetToLineCol, getLineTopPx, getLayoutRevision
   };
 
   global.VirtualEditor = api;
