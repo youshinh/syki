@@ -26,14 +26,73 @@
   const X_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
     'stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"></line><line x1="18" y1="6" x2="6" y2="18"></line></svg>';
 
+  function isNodeHidden(el, win) {
+    if (!el) return true;
+    if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('hidden')) return true;
+    if (typeof el.closest === 'function' && el.closest('.hidden')) return true;
+    if (win && typeof win.getComputedStyle === 'function') {
+      try {
+        const cs = win.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return true;
+      } catch (e) { /* ignore mock elements */ }
+    }
+    return false;
+  }
+
+  function hasOpenModal(doc, win) {
+    if (!doc) return false;
+    if (typeof doc.querySelectorAll === 'function') {
+      const list = doc.querySelectorAll('.modal-backdrop:not(.hidden), .quick-pick-modal');
+      for (let i = 0; i < list.length; i++) {
+        if (!isNodeHidden(list[i], win)) return true;
+      }
+      return false;
+    }
+    if (typeof doc.querySelector === 'function') {
+      const backdrop = doc.querySelector('.modal-backdrop:not(.hidden)');
+      if (backdrop && !isNodeHidden(backdrop, win)) return true;
+      const qp = doc.querySelector('.quick-pick-modal');
+      if (qp && !isNodeHidden(qp, win)) return true;
+    }
+    return false;
+  }
+
+  function isChromeActive(el, doc) {
+    if (!el) return false;
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('data-pin')) return true;
+    try {
+      if (typeof el.matches === 'function' && el.matches(':focus-within')) return true;
+    } catch (e) { /* mock DOM without :focus-within */ }
+    const active = doc && doc.activeElement;
+    if (active && (active === el || (typeof el.contains === 'function' && el.contains(active)))) return true;
+    return false;
+  }
+
+  function isOverlaySuppressed(doc, win) {
+    if (!doc) return false;
+    if (hasOpenModal(doc, win)) return true;
+    const getById = typeof doc.getElementById === 'function' ? doc.getElementById.bind(doc) : null;
+    if (getById) {
+      if (isChromeActive(getById('header'), doc)) return true;
+      const tabsTop = !!(doc.body && doc.body.classList && typeof doc.body.classList.contains === 'function' && doc.body.classList.contains('tabs-top'));
+      if (tabsTop && isChromeActive(getById('tab-index-left'), doc)) return true;
+    }
+    return false;
+  }
+
   function create(opts) {
     const doc = opts.document;
     const win = opts.window;
     const setT = opts.setTimeout || global.setTimeout.bind(global);
     const clearT = opts.clearTimeout || global.clearTimeout.bind(global);
+    const customSuppressed = typeof opts.isSuppressed === 'function' ? opts.isSuppressed : null;
     let btn = null;
     let shown = false;
     let timer = null;
+
+    function isBlocked() {
+      return customSuppressed ? !!customSuppressed() : isOverlaySuppressed(doc, win);
+    }
 
     function build() {
       btn = doc.createElement('button');
@@ -48,7 +107,7 @@
         setShown(false);
         opts.onExit();
       });
-      btn.addEventListener('focus', function () { setShown(true); });
+      btn.addEventListener('focus', function () { if (!isBlocked()) setShown(true); });
       btn.addEventListener('blur', function () { setShown(false); });
       doc.body.appendChild(btn);
       syncAvailable();
@@ -59,7 +118,7 @@
       if (!btn) return;
       const on = !!opts.isImmersive();
       btn.classList.toggle('is-available', on);
-      if (!on) setShown(false);
+      if (!on || isBlocked()) setShown(false);
     }
 
     function setShown(on) {
@@ -70,7 +129,7 @@
     }
 
     function onMove(e) {
-      if (!opts.isImmersive()) { if (shown) setShown(false); return; }
+      if (!opts.isImmersive() || isBlocked()) { if (shown) setShown(false); return; }
       if (!btn) build();
       if (!btn.classList.contains('is-available')) syncAvailable();
       if (inZone(e.clientX, e.clientY, win.innerWidth, shown)) {
@@ -83,14 +142,41 @@
     win.addEventListener('pointermove', onMove, { passive: true });
     if (typeof opts.MutationObserver === 'function' || typeof global.MutationObserver === 'function') {
       const Observer = opts.MutationObserver || global.MutationObserver;
-      new Observer(syncAvailable).observe(doc.body, { attributes: true, attributeFilter: ['class'] });
+      const observedModals = typeof WeakSet === 'function' ? new WeakSet() : null;
+      const observer = new Observer(function (records) {
+        if (records && records.some && records.some(function (r) { return r && r.type === 'childList'; })) {
+          watchModals();
+        }
+        syncAvailable();
+      });
+      function watchModals() {
+        if (typeof doc.querySelectorAll !== 'function') return;
+        const modals = doc.querySelectorAll('.modal-backdrop, .quick-pick-modal');
+        for (let i = 0; i < modals.length; i++) {
+          const el = modals[i];
+          if (!el || (observedModals && observedModals.has(el))) continue;
+          if (observedModals) observedModals.add(el);
+          try { observer.observe(el, { attributes: true, attributeFilter: ['class'] }); } catch (e) { /* ignore */ }
+        }
+      }
+      if (doc.body) observer.observe(doc.body, { attributes: true, attributeFilter: ['class'], childList: true });
+      if (typeof doc.getElementById === 'function') {
+        const header = doc.getElementById('header');
+        const topTabs = doc.getElementById('tab-index-left');
+        const appRoot = doc.getElementById('app');
+        if (header) observer.observe(header, { attributes: true, attributeFilter: ['data-pin'] });
+        if (topTabs) observer.observe(topTabs, { attributes: true, attributeFilter: ['data-pin'] });
+        if (appRoot && appRoot !== doc.body) observer.observe(appRoot, { childList: true });
+      }
+      watchModals();
     }
+    doc.addEventListener('focusin', function () { if (shown && isBlocked()) setShown(false); });
     doc.addEventListener('mouseleave', function () { if (shown && doc.activeElement !== btn) setShown(false); });
     // Tab reaches the button even before the pointer has called it (a keyboard user): it is built as soon as there is something to leave.
     return { onMove: onMove, isShown: function () { return shown; }, ensure: function () { if (!btn) build(); return btn; }, sync: syncAvailable };
   }
 
-  const api = { inZone: inZone, create: create, AWAY_DELAY_MS: AWAY_DELAY_MS };
+  const api = { inZone: inZone, isOverlaySuppressed: isOverlaySuppressed, create: create, AWAY_DELAY_MS: AWAY_DELAY_MS };
   global.ImmersiveExit = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -106,9 +106,7 @@ pub fn should_use_interactions_api(api_style: &str, model: &str) -> bool {
         || (api_style.eq_ignore_ascii_case("auto") && model.contains("3.5-transcribe"))
 }
 
-pub fn is_no_speech_error(err: &str) -> bool {
-    err.contains(NO_SPEECH_ERROR_MSG) || err.contains("文字起こし結果が空でした")
-}
+pub use crate::voice_error::is_no_speech_error;
 
 pub fn should_cloud_fallback(cfg: &Value, err: &str) -> bool {
     cfg.pointer("/whisper/cloudFallback")
@@ -523,5 +521,19 @@ mod tests {
             ),
             "text-gemini-key"
         );
+    }
+
+    #[test]
+    fn is_no_speech_error_matches_ascii_and_japanese_messages() {
+        assert!(is_no_speech_error(NO_SPEECH_ERROR_MSG));
+        assert!(is_no_speech_error("文字起こし結果が空でした"));
+        assert!(is_no_speech_error("No Speech detected in recording"));
+        assert!(is_no_speech_error("whisper: NO SPEECH"));
+        assert!(!is_no_speech_error(""));
+        assert!(!is_no_speech_error("Gemini APIエラー (503): unavailable"));
+
+        let cfg = json!({ "whisper": { "cloudFallback": true } });
+        assert!(!should_cloud_fallback(&cfg, "No Speech detected"));
+        assert!(should_cloud_fallback(&cfg, "local stt process crashed"));
     }
 }

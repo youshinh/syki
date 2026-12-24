@@ -9,7 +9,6 @@
   // DeepSearch, JEV/AutoSelector, SlotAgent, Lessons, OllamaOps, WinRT OCR, NewWindow).
   const KEPT_METHODS = Object.freeze([
     // Lifecycle, config, session & Win32 window/shell integration
-    'uiReady',
     'getAppVersion',
     'getAppInfo',
     'getPlatformCapabilities',
@@ -120,7 +119,6 @@
     'ptyAvailablePresets',
     'ptyClose',
     'ptyDetectGate',
-    'ptyHistory',
     'ptyPickFolder',
     'ptyPrepareWorktree',
     'ptyRecentSessions',
@@ -155,8 +153,6 @@
     'abortMeetingRecording',
 
     // Extension platform: PolicyDecisionEngine, Program Allowlist, QcTheme cache
-    'runProgramAsync',
-    'getPolicyAuditLog',
     'listPlugins',
     'openPluginsFolder',
     'evaluatePluginLoad',
@@ -164,7 +160,13 @@
     'revokePlugin',
     'setPluginDevMode',
     'approveProgram',
-    'saveQcThemeCache'
+    'saveQcThemeCache',
+
+    // Host, CLI, and E2E contract methods (reserved for Rust host/CLI/plugin/E2E callers; not invoked directly by core UI)
+    'uiReady',
+    'ptyHistory',
+    'runProgramAsync',
+    'getPolicyAuditLog'
   ]);
 
   const DEFAULT_TIMEOUT_MS = 30000;
@@ -196,7 +198,6 @@
 
   const INSTALL_FIELDS = ' reqId stage state done total message';
   const TOPIC_ARGS = {
-    'file:written': '__onDiskTextWritten path text',
     'llm:result': '__onLLMResult reqId result error',
     'llm:decisionResult': '__onLLMDecisionResult reqId choiceId reason by ok',
     'autocomplete:result': '__onAutocompleteResult reqId suggestion error',
@@ -212,8 +213,6 @@
     'media:dropped': '__onDroppedMedia reqId text error',
     'speech:install': '__onSpeechInstall reqId state done total message code',
     'window:restored': '__onWindowRestored',
-    'window:newTab': '__onNewTabRequested',
-    'window:requestClose': '__sykiRequestCloseWindow',
     'pty:data': '__onPtyData id b64',
     'pty:exit': '__onPtyExit id code error'
   };
@@ -262,8 +261,7 @@
           });
         }
         break;
-      case 'host:flushSession':
-      case 'host:flush': {
+      case 'host:flushSession': {
         const isClose = p.close === true;
         const hideToken = !isClose && p.hide === true && Number.isSafeInteger(p.token) && p.token > 0 ? p.token : 0;
         const sendAck = () => {
@@ -421,7 +419,11 @@
           preload.config = null;
           return Promise.resolve(v);
         }
-        if (method === 'getSession' && typeof preload.session === 'string') {
+        if (
+          method === 'getSession' &&
+          (typeof preload.session === 'string' ||
+            (preload.session && typeof preload.session === 'object'))
+        ) {
           const v = preload.session;
           preload.session = null;
           return Promise.resolve(v);
