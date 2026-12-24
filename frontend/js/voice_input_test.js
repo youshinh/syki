@@ -1411,10 +1411,13 @@ function rescueAnchor(id) {
     assert.strictEqual(settingsOpened, 1);
 
     // Click Retry in pill -> calls retryVoiceCacheAsync and removes pill
+    const retryTimers = useFakeTimers();
     buttons[0].listeners.click[0]({ stopPropagation() {} });
     assert.strictEqual(retried.length, 1, 'clicking Retry in floating pill retries cached audio');
     assert.strictEqual(retried[0][1], 'C:/cache/rec.wav');
     assert.strictEqual(appended.find((el) => el.id === 'voice-rescue-pill'), undefined, 'pill hides after retry');
+    retryTimers.length = 0;
+    restore();
 
     global.document.createElement = realCreate;
     global.document.body = realBody;
@@ -1506,6 +1509,7 @@ function rescueAnchor(id) {
     }
 
     // Retry, Keep, Discard, Close all remove the pill and restore focus to opener
+    useFakeTimers();
     for (const [idx, label] of [[0, 'Retry'], [1, 'Keep'], [2, 'Discard'], [4, 'Close']]) {
       const { pill, buttons } = await mountFailedPill(openerBtn);
       buttons[idx].focus();
@@ -1514,6 +1518,7 @@ function rescueAnchor(id) {
       assert.strictEqual(global.document.activeElement, openerBtn, `${label} restores focus to opener (never body)`);
       assert.strictEqual((pill.listeners.keydown || []).length, 0, `${label} destroys keydown listener`);
     }
+    restore();
 
     // Escape dismisses pill (ignoring IME) and falls back to #editor when opener is disconnected
     {

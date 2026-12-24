@@ -227,7 +227,7 @@ async function run() {
   {
     assert.ok(!fnExecuteCliFilter.includes('window.confirm'), 'executeCliFilter must never call window.confirm');
     assert.ok(fnExecuteCliFilter.includes('customConfirm'), 'executeCliFilter must use customConfirm');
-    assert.ok(appSrc.includes('queryDecisionModel, customConfirm,'), 'app.js deferredHost must expose customConfirm');
+    assert.ok(/\bcustomConfirm\b/.test(appSrc.slice(appSrc.indexOf('const deferredHost =') >= 0 ? appSrc.indexOf('const deferredHost =') : 0)) && /copyTextToClipboard,[^\n]*\bcustomConfirm\b/.test(appSrc), 'app.js deferredHost must expose customConfirm');
     console.log('PASS: static source contract verified (no window.confirm in executeCliFilter; deferredHost exposes customConfirm)');
   }
 

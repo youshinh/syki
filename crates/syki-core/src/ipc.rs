@@ -62,9 +62,9 @@ use windows::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 #[cfg(windows)]
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
-#[cfg(all(windows, feature = "full"))]
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, WaitForSingleObject,
+};
 #[cfg(windows)]
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 #[cfg(windows)]
@@ -1251,6 +1251,7 @@ mod tests {
 
         server.stop();
         let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn exchange_ipc_line_surfaces_explicit_timeout_error() {

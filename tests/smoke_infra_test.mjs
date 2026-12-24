@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { startServer } from '../tools/eval_server/server.mjs';
 import { CDP, Page } from '../tools/eval_server/cdp.mjs';
@@ -229,7 +230,7 @@ await test('isTransientInfraError classifies infra faults and excludes assertion
 // 9. Teardown contracts: kit.mjs always closes server in finally with bounded browser grace timeout,
 //    and autotune_bench.mjs flushes stdout and exits cleanly via process.exit(0).
 await test('kit.mjs closes server in finally and autotune_bench.mjs flushes stdout and exits cleanly', async () => {
-  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const kitSrc = fs.readFileSync(path.join(repoRoot, 'tools', 'explore', 'kit.mjs'), 'utf8');
   const closeIdx = kitSrc.indexOf('s.close = async function close()');
   assert.ok(closeIdx >= 0, 'kit.mjs must define s.close');

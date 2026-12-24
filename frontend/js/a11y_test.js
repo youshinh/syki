@@ -3846,7 +3846,7 @@ console.log('a11y_test: all assertions passed');
         const openAskStart = llmBarsSrc.indexOf('  function openInlinePromptBarSync(opts) {');
         const openAskEnd = llmBarsSrc.indexOf('  function syncInlinePromptBadgeA11y() {', openAskStart);
         const activeWorkStart = llmBarsSrc.indexOf('  function cliBarHasActiveWork() {');
-        const activeWorkEnd = llmBarsSrc.indexOf('  function askDestination() {', activeWorkStart);
+        const activeWorkEnd = llmBarsSrc.indexOf('  function askDestination(', activeWorkStart);
         const closeAskStart = llmBarsSrc.indexOf('  function closeInlinePromptBar() {');
         const closeAskEnd = llmBarsSrc.indexOf('  async function executeInlinePromptQuery(', closeAskStart);
         const cliSyncStart = llmBarsSrc.indexOf('  function syncCliFilterPreviewExpanded() {');
@@ -3860,7 +3860,7 @@ console.log('a11y_test: all assertions passed');
         const genAiStart = llmBarsSrc.indexOf('  async function generateAiCliCommand() {');
         const genAiEnd = llmBarsSrc.indexOf('  function bindCliFilterInputListeners() {', genAiStart);
         const regHooksStart = llmBarsSrc.indexOf('  function createFloatingBarCoordinator() {');
-        const regHooksEnd = llmBarsSrc.indexOf('\n  return {', regHooksStart);
+        const regHooksEnd = llmBarsSrc.indexOf('\n  return {\n      finishLlmTask', regHooksStart);
 
         assert.ok(
           isAskOpenStart !== -1 && openAskStart !== -1 && activeWorkStart !== -1 &&
@@ -4252,8 +4252,7 @@ console.log('a11y_test: all assertions passed');
           await h.sandbox.openCommandBar('ai');
           h.cliInput.value = 'sort unique lines';
           const genPromise = h.sandbox.generateAiCliCommand();
-          await Promise.resolve();
-          await Promise.resolve();
+          for (let i = 0; i < 6; i++) await Promise.resolve();
           assert.strictEqual(h.sandbox.getAiGenerating(), true, 'AI CLI generation is in flight');
 
           await h.sandbox.openFindBar(false);
