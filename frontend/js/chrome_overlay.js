@@ -1,42 +1,13 @@
-// The header and the status bar are overlays: they sit over the top and the bottom of the window and the text scrolls under them
-// (css/chrome.css; docs/design/v2-plan-P2.md). This module is the small part of that which needs script.
-//
-// Auto-hide. While you write or scroll the bars fade away (body.chrome-faded: opacity 0 and pointer-events none, nothing else -
-// no layout, no visibility change, so they stay in the reading order and a screen reader still reads the status line); a mouse
-// move brings them back. Two states, no timer:
-//   SHOWN  the bars are there. Listening: a trusted `input` or `compositionstart` in a note editor (Japanese IME keydowns say
-//          key "Process", so keydown is no use), a scroll the person caused (see below), and where the pointer is (two numbers).
-//   AWAY   body.chrome-faded. Listening: the mouse moving more than a few px, a touch, focus leaving the note for something else
-//          (the ask bar, a dialog). Not listening to typing or scrolling any more.
-//   The bars stay visible in AWAY while keyboard focus is inside them (:focus-within, in CSS), while a menu of the header is open,
-//   and while the status bar has something to say (data-pin, set here from FOOTER_PINS / HEADER_PINS).
-// A scroll hides the bars only after a wheel, a navigation key or a press on the text or on its scrollbar (INTENT_MS): switching
-// tabs or jumping to a search hit scrolls the text by script, and that must not make the header you just clicked disappear.
-// Switched off (autoHide false) or never configured, nothing is listening at all.
-//
-// Zen mode (setZen; body.zen-mode is the permanent switch, Shift+F11) is the same away state made permanent, with a narrower way
-// back: the mouse moving does NOT bring the bars back. A bar comes back (data-pin, so it fades in like any other) when the pointer
-// stays HOT_DWELL_MS in the 6px band at the top (the header) or at the bottom (the status bar) edge of the window, and goes
-// HOT_LEAVE_MS after the pointer left the bar again; when focus is inside it (F6 / Tab, CSS :focus-within); while a failure is
-// on the status line (a message shown with showMessage's { important: true }); while something is being recorded; and while a
-// menu of the bar is open. The two timers exist only inside Zen mode. Zen needs no autoHide: it brings its own listeners.
-//
-//   insets(el)   how much of the top and of the bottom of `el` the two bars cover, in px, read from where the bars really are. The
-//                code that places things by hand (a panel docked under the header, the line a search jumps to, the Jev panel) asks
-//                this instead of knowing the bars' heights: an element that starts below the header (the second pane's own strip)
-//                gets 0 at the top, and a bar that is hidden by Zen mode (height 0) covers nothing. Without the bars (a page that
-//                does not have them, a test) it answers 0 and 0.
+// Chrome overlay controller: auto-hide (body.chrome-faded), Zen mode (edge peek), F6 focus ring, insets, and bottomLayout.
 (function (global) {
   'use strict';
 
-  const DEAD_ZONE = 6; // px the mouse has to travel, from where it was when the bars went away, to bring them back
-  const HOT_ZONE = 6; // Zen mode: px of the window's top and bottom edge that call a bar
-  const HOT_DWELL_MS = 150; // Zen mode: how long the pointer has to stay in that band
-  const HOT_LEAVE_MS = 700; // Zen mode: how long after the pointer left the bar before the bar goes
-  const INTENT_MS = 300; // a scroll this soon after a wheel / navigation key / press is the person's
+  const DEAD_ZONE = 6;
+  const HOT_ZONE = 6;
+  const HOT_DWELL_MS = 150;
+  const HOT_LEAVE_MS = 700;
+  const INTENT_MS = 300;
   const AWAY_CLASS = 'chrome-faded';
-  // What keeps the status bar in view while the rest is away: something is being said, running or recorded, or its popover is open.
-  // A quiet message (the automatic "Saved") does not count.
   const FOOTER_PINS = [
     '#stat-message:not(:empty):not([data-quiet]):not([data-toast-active])',
     '#stat-llm-indicator:not(.hidden)',
@@ -47,8 +18,6 @@
     '#stat-zoom[aria-expanded="true"]',
     '#stat-encoding[aria-expanded="true"]'
   ];
-  // In Zen mode the status line stays away for everything but a failure (a message shown with { important: true }), a recording and its
-  // own open popover: a running task or AI request, an ordinary message and the like do not call it back.
   const ZEN_FOOTER_PINS = [
     '#stat-message[data-important]:not(:empty):not([data-toast-active])',
     '#stat-recording:not(.hidden)',
@@ -57,17 +26,15 @@
     '#stat-zoom[aria-expanded="true"]',
     '#stat-encoding[aria-expanded="true"]'
   ];
-  // The header stays while one of its menus (Help, All tabs) is open.
   const HEADER_PINS = ['[aria-expanded="true"]'];
   const NAV_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
 
-  // ---- pure parts (exported for Node tests) -------------------------------------------------------------------------------
+  // ---- pure helpers ----
 
   function rectOf(el) {
     return el && typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
   }
 
-  // The part of `box`'s top and bottom edge that is under `header` / `footer` (all rectangles in the same viewport coordinates).
   function coverage(box, header, footer) {
     if (!box) return { top: 0, bottom: 0 };
     const top = header ? Math.max(0, Math.min(header.bottom, box.bottom) - box.top) : 0;
@@ -85,7 +52,6 @@
     }
   }
 
-  // Which edge band of a window `height` px tall is the pointer at `y` in? 'top', 'bottom' or null.
   function hotZoneOf(y, height, zone) {
     const z = zone === undefined ? HOT_ZONE : zone;
     if (typeof y !== 'number' || !(y >= 0)) return null;
@@ -94,14 +60,11 @@
     return null;
   }
 
-  // Has the pointer left the dead zone around `anchor` ({x, y})? A mouse that only trembles, or a synthetic move to the same
-  // spot, stays inside.
   function movedFar(anchor, x, y, zone) {
     if (!anchor) return false;
     return Math.abs(x - anchor.x) + Math.abs(y - anchor.y) >= (zone === undefined ? DEAD_ZONE : zone);
   }
 
-  // A key that scrolls the text by itself. Ctrl+Home / Ctrl+End too; Alt and Cmd chords are commands, not scrolling.
   function isNavigationKey(e) {
     if (!e || e.altKey || e.metaKey) return false;
     if (NAV_KEYS.indexOf(e.key) === -1) return false;
@@ -109,17 +72,8 @@
     return true;
   }
 
-  // ---- the controller -----------------------------------------------------------------------------------------------------
+  // ---- controller ----
 
-  // create(opts) -> controller
-  //   opts.isEditor(node)    is `node` one of the note editors (the textareas)?
-  //   opts.scrollers()       the elements whose scrolling counts: the editors and the two previews
-  //   opts.focusNote()       put the focus back in the note (F6 round trip, Esc from a bar)
-  //   opts.strips()          the strips of the index tabs (docs/design/v2-plan-P3.md) that F6 stops at between the header and the status bar,
-  //                          left page first: elements, or nothing for a strip that is not there
-  //   opts.footerPins / opts.headerPins   selector lists (default: FOOTER_PINS / HEADER_PINS)
-  //   opts.doc / opts.win / opts.setTimeout / opts.MutationObserver   test seams
-  // Nothing is listened to until configure({ autoHide: true }).
   function create(opts) {
     const o = opts || {};
     const doc = o.doc || (typeof document !== 'undefined' ? document : null);
@@ -139,21 +93,19 @@
 
     let enabled = false;
     let away = false;
-    let intentAt = -Infinity; // timeStamp of the last wheel / navigation key / press on the text
-    let lastX = null; // where the pointer was last seen while the bars were shown
+    let intentAt = -Infinity;
+    let lastX = null;
     let lastY = null;
-    let anchor = null; // where it was when the bars went away
+    let anchor = null;
     let shownSet = [];
     let awaySet = [];
     let zenSet = [];
     let attached = 0;
     let observer = null;
-    // Zen mode: the permanent away state, and the bar the pointer has called back (peek) with where that bar ends (the pointer is
-    // still "on" it above/below that line).
     let zen = false;
     const peek = { top: false, bottom: false };
     const peekEdge = { top: 0, bottom: 0 };
-    let dwellZone = null; // the edge band the pointer is in now, while it is not yet called a bar
+    let dwellZone = null;
     let dwellTimer = null;
     let leaveTimer = null;
     let lastLiveTop = null;
@@ -199,7 +151,6 @@
       if (inScroller(e.target) || e.target === doc.body || e.target === doc.documentElement) intentAt = e.timeStamp;
     }
 
-    // A press on the text, or on its scrollbar (the scrollbar belongs to the scrolling box, so the press lands on it).
     function onPointerDown(e) {
       if (trusted(e) && inScroller(e.target)) intentAt = e.timeStamp;
     }
@@ -213,10 +164,6 @@
       }
     }
 
-    // While the bars are shown the pointer's position is only noted (two numbers per move, no work); when the bars have gone away that
-    // spot is the anchor, and the mouse has to leave it by a few px to bring them back. A pointer that has not been seen at all (the
-    // first move since the page opened, a mouse that jumps in from elsewhere) is a real move: the bars come back at once. The moves
-    // the browser makes itself after a scroll or a layout change stay on the spot and do nothing.
     function onPointerNote(e) {
       lastX = e.clientX;
       lastY = e.clientY;
@@ -229,17 +176,15 @@
         anchor = { x: lastX, y: lastY };
       }
       if (movedFar(anchor, e.clientX, e.clientY)) {
-        onPointerNote(e); // the move that brings the bars back is where the pointer is now
+        onPointerNote(e);
         goShown();
       }
     }
 
-    // A finger or a pen that touches the screen has no moves before it: the bars come back for the touch itself.
     function onPointerDownAway(e) {
       if (trusted(e) && e.pointerType && e.pointerType !== 'mouse') goShown();
     }
 
-    // Focus left a note editor: if it did not go to the other pane, the person is doing something else (the ask bar, a dialog).
     function onFocusOut(e) {
       if (!isEditor(e.target)) return;
       later(() => {
@@ -545,8 +490,6 @@
       return !!el && (el.offsetParent !== null || (el.getClientRects && el.getClientRects().length > 0));
     }
 
-    // The first control of a bar that takes the focus (a hidden or disabled one, or one that cannot be focused, is passed over). A stop that is
-    // itself a roving tab stop (the divider between two pages: tabindex="0", nothing inside) takes the focus itself.
     function focusFirstIn(bar) {
       if (bar && typeof bar.getAttribute === 'function' && bar.getAttribute('tabindex') === '0' && visible(bar) && typeof bar.focus === 'function') {
         bar.focus();
@@ -570,18 +513,13 @@
       return false;
     }
 
-    // The name a stop of the round goes by in what focusBar returns: 'strip-left' / 'strip-right' (by data-side), else its data-stop (the
-    // divider between two pages is 'divider'), else 'strip'.
     function stripName(strip) {
       const get = (k) => (strip && typeof strip.getAttribute === 'function' ? strip.getAttribute(k) : null);
       const side = get('data-side');
       return side ? 'strip-' + side : get('data-stop') || 'strip';
     }
 
-    // F6 / Shift+F6: the note -> the header -> the strips of the index tabs (the left page's, then the right page's, when there are two)
-    // -> the divider between the two pages (when there are two; the editors keep Tab for indenting, so F6 is how the keyboard gets to it)
-    // -> the status bar -> an active interactive toast (when visible) -> the note. The bars come back for it; a stop that cannot take the
-    // focus (a strip that is hidden, a bar with nothing in it) is passed over.
+    // F6 / Shift+F6 cycle: note -> header -> strips -> divider -> footer -> interactive toast -> note.
     function focusBar(direction) {
       const step = direction < 0 ? -1 : 1;
       const a = doc && doc.activeElement;
@@ -640,10 +578,7 @@
     return controller;
   }
 
-  // ---- bottom-edge overlay layout registry --------------------------------------------------------------------------------
-  // Coordinates bottom-anchored overlays (#inline-prompt-bar, #cli-filter-bar, #running-tasks-panel, #status-ai-pop,
-  // #status-overflow-menu, #voice-rescue-pill, .voice-indicator, #floating-toast) above the live rendered height of
-  // #status-bar without mutating --ov-bottom or --ov-inset-bottom.
+  // ---- bottom-edge overlay layout registry ----
 
   const OVERLAY_GAP = 8;
   const TOAST_GAP = 10;
