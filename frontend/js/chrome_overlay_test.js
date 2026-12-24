@@ -811,6 +811,155 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
   console.log('PASS: Zen tabs-top: unified top-edge peek, combined peekEdge.top, menu pin, and stale-pin cleanup.');
 }
 
+// Z12. Live --ov-live-top custom property in Zen mode: hover-peek, menu-pin, focus-within/F6/Escape, tabs-top toggle, resize, and Zen exit cleanup
+{
+  const rootProps = new Map();
+  const winListeners = {};
+  const win = {
+    innerHeight: 720,
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); },
+    fire(type, evt) { (winListeners[type] || []).slice().forEach((fn) => fn(evt || {})); },
+    listenerCount() { return Object.keys(winListeners).reduce((n, k) => n + winListeners[k].length, 0); }
+  };
+
+  const tabAttrs = new Map();
+  let topTabsBottom = 72;
+  let headerBottom = 38;
+  const topTabBtn = { name: 'top-tab-btn', focused: 0, disabled: false, offsetParent: {} };
+  const topTabs = {
+    name: 'tab-index-left',
+    setAttribute: (k, v) => tabAttrs.set(k, v),
+    hasAttribute: (k) => tabAttrs.has(k),
+    removeAttribute: (k) => tabAttrs.delete(k),
+    contains: (n) => n === topTabs || n === topTabBtn,
+    querySelectorAll: () => [topTabBtn],
+    getBoundingClientRect: () => ({ top: headerBottom, bottom: topTabsBottom, left: 0, right: 1050 })
+  };
+
+  const d = makeDom();
+  d.doc.documentElement.style = {
+    setProperty(k, v) { rootProps.set(k, v); },
+    getPropertyValue(k) { return rootProps.get(k) || ''; }
+  };
+  d.header.getBoundingClientRect = () => ({ top: 0, bottom: headerBottom, left: 0, right: 1050 });
+  d.footer.getBoundingClientRect = () => ({ top: 696, bottom: 720, left: 0, right: 1050 });
+  topTabBtn.focus = () => { topTabBtn.focused++; d.doc.activeElement = topTabBtn; };
+
+  const timers = [];
+  const c = CO.create({
+    doc: d.doc,
+    win: Object.assign(win, { MutationObserver: d.FakeObserver }),
+    body: d.doc.body,
+    header: d.header,
+    footer: d.footer,
+    topTabs: topTabs,
+    isEditor: (n) => n === d.editor,
+    scrollers: () => [d.editor],
+    focusNote: () => { d.editor.focus(); },
+    strips: () => [topTabs],
+    setTimeout: (fn, ms) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+    clearTimeout: (t) => { if (t) t.live = false; }
+  });
+  const live = (ms) => timers.filter((t) => t.live && (ms === undefined || t.ms === ms));
+  const fire = (ms) => { const t = live(ms)[0]; assert.ok(t, 'expected timer ' + ms); t.live = false; t.fn(); };
+  const move = (y) => d.doc.fire('pointermove', { clientX: 500, clientY: y });
+  const liveTop = () => rootProps.get('--ov-live-top');
+
+  assert.strictEqual(CO.LIVE_TOP_PROP, '--ov-live-top', 'exports LIVE_TOP_PROP');
+  assert.strictEqual(win.listenerCount(), 0, 'no window listeners before Zen mode');
+
+  // Side-tab Zen hover-peek: 0px -> 38px -> 0px
+  c.setZen(true);
+  assert.strictEqual(liveTop(), '0px', 'Zen entry initializes --ov-live-top to 0px');
+  assert.strictEqual(rootProps.has('--ov-inset-top'), false, 'never mutates --ov-inset-top');
+  assert.strictEqual(rootProps.has('--ov-top'), false, 'never mutates --ov-top');
+  assert.strictEqual(win.listenerCount(), 2, 'attaches focusin and focusout on window in Zen mode (no duplicate resize listener)');
+
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '38px', 'side-tab Zen top-edge peek sets --ov-live-top to 38px');
+  move(200);
+  fire(700);
+  assert.strictEqual(liveTop(), '0px', 'leaving top chrome resets --ov-live-top to 0px');
+
+  // tabs-top Zen hover-peek: 0px -> 72px -> 0px
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '0px', 'tabs-top without active reveal keeps --ov-live-top at 0px');
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '72px', 'tabs-top Zen top-edge peek sets --ov-live-top to 72px');
+
+  // Toggling tabs-top off during active Zen peek updates --ov-live-top immediately from 72px to 38px and back
+  d.doc.body.classList.remove('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '38px', 'toggling tabs-top off during active peek shrinks --ov-live-top to 38px');
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '72px', 'toggling tabs-top back on during active peek expands --ov-live-top to 72px');
+
+  // Window resize during active peek recalculates --ov-live-top via bottomLayout's single resize listener
+  const bl = CO.createBottomLayout({ doc: d.doc, win, footer: d.footer, header: d.header, ResizeObserver: null });
+  bl.start();
+  assert.strictEqual((winListeners.resize || []).length, 1, 'single window resize listener shared with bottomLayout');
+  topTabsBottom = 76;
+  win.fire('resize');
+  assert.strictEqual(liveTop(), '76px', 'window resize recalculates --ov-live-top during active Zen peek');
+  topTabsBottom = 72;
+  win.fire('resize');
+  assert.strictEqual(liveTop(), '72px');
+  bl.stop();
+
+  move(200);
+  fire(700);
+  assert.strictEqual(liveTop(), '0px', 'unpinning after peek resets --ov-live-top to 0px');
+
+  // Open header menu (data-pin) sets --ov-live-top and resets when closed
+  d.header.pinned.add('[aria-expanded="true"]');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '72px', 'open header menu in tabs-top Zen sets --ov-live-top to 72px');
+  d.header.pinned.delete('[aria-expanded="true"]');
+  d.observers[0].cb([]);
+  assert.strictEqual(liveTop(), '0px', 'closing header menu resets --ov-live-top to 0px');
+
+  // Keyboard focus into #header and #tab-index-left (focusin/focusout + F6/Escape)
+  d.doc.activeElement = d.helpBtn;
+  win.fire('focusin', { target: d.helpBtn });
+  assert.strictEqual(liveTop(), '72px', 'focusin inside #header in tabs-top Zen sets --ov-live-top to 72px');
+  // Moving focus from #header to #tab-index-left keeps --ov-live-top active without dropping to 0px
+  d.doc.activeElement = topTabBtn;
+  win.fire('focusout', { target: d.helpBtn, relatedTarget: topTabBtn });
+  assert.strictEqual(liveTop(), '72px', 'focus moving from #header to #tab-index-left keeps --ov-live-top at 72px');
+  // Focusing back to editor resets --ov-live-top to 0px
+  d.doc.activeElement = d.editor;
+  win.fire('focusout', { target: topTabBtn, relatedTarget: d.editor });
+  assert.strictEqual(liveTop(), '0px', 'focus leaving top chrome to editor resets --ov-live-top to 0px');
+
+  // Side-tab Zen: focusing #tab-index-left (left strip, not top chrome) keeps --ov-live-top at 0px; focusing #header sets 38px
+  d.doc.body.classList.remove('tabs-top');
+  d.observers[0].cb([]);
+  d.doc.activeElement = topTabBtn;
+  win.fire('focusin', { target: topTabBtn });
+  assert.strictEqual(liveTop(), '0px', 'side-tab Zen focus in left tab strip keeps --ov-live-top at 0px');
+  d.doc.activeElement = d.editor;
+  assert.strictEqual(c.focusBar(1), 'header');
+  assert.strictEqual(liveTop(), '38px', 'F6 into #header in side-tab Zen sets --ov-live-top to 38px');
+  assert.strictEqual(c.leaveBar(), true);
+  assert.strictEqual(liveTop(), '0px', 'Escape (leaveBar) resets --ov-live-top to 0px');
+
+  // Exiting Zen mode while peeked resets --ov-live-top to 0px and removes window listeners
+  d.doc.body.classList.add('tabs-top');
+  d.observers[0].cb([]);
+  move(2);
+  fire(150);
+  assert.strictEqual(liveTop(), '72px');
+  c.setZen(false);
+  assert.strictEqual(liveTop(), '0px', 'leaving Zen mode resets --ov-live-top to 0px');
+  assert.strictEqual(win.listenerCount(), 0, 'leaving Zen mode removes all window listeners');
+  console.log('PASS: Zen --ov-live-top tracks hover-peek, menu-pin, focus-within/F6/Escape, tabs-top toggle, resize, and Zen exit.');
+}
+
 // ============================================================================================================================
 // Bottom-edge overlay layout registry tests
 // ============================================================================================================================

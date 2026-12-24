@@ -733,25 +733,6 @@ fn trusted_runtime_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
     model_installer::trusted_llama_runtime_dirs(data_dir)
 }
 
-fn resolve_in_trusted_dirs(dirs: &[PathBuf], filename: &str) -> Option<PathBuf> {
-    for dir in dirs {
-        let Ok(canonical_dir) = std::fs::canonicalize(dir) else {
-            continue;
-        };
-        let candidate = canonical_dir.join(filename);
-        if !candidate.is_file() {
-            continue;
-        }
-        let Ok(canonical_file) = std::fs::canonicalize(&candidate) else {
-            continue;
-        };
-        if canonical_file.starts_with(&canonical_dir) && canonical_file.is_file() {
-            return Some(canonical_file);
-        }
-    }
-    None
-}
-
 fn is_in_trusted_dirs(path: &Path, dirs: &[PathBuf]) -> bool {
     let Ok(canonical_path) = std::fs::canonicalize(path) else {
         return false;
@@ -770,26 +751,32 @@ fn is_in_trusted_dirs(path: &Path, dirs: &[PathBuf]) -> bool {
 /// (`<exe_dir>/decision`, `<exe_dir>/models`, `<data_dir>/decision`, `<data_dir>/models`).
 /// Caller-supplied `explicit` paths and environment overrides are ignored.
 pub fn resolve_model_path(data_dir: Option<&Path>, _explicit: Option<&str>) -> Option<PathBuf> {
-    resolve_in_trusted_dirs(&trusted_model_dirs(data_dir), DECISION_MODEL_FILE)
+    model_installer::resolve_in_trusted_dirs(&trusted_model_dirs(data_dir), DECISION_MODEL_FILE)
 }
 
 /// Resolves `DECISION_RUNTIME_FILE` strictly from trusted app-owned directories
 /// (`<data_dir>/runtime`, `<exe_dir>/runtime`, and legacy feature folders).
 /// Caller-supplied `explicit` paths and environment overrides are ignored.
 pub fn resolve_runtime_path(data_dir: Option<&Path>, _explicit: Option<&str>) -> Option<PathBuf> {
-    resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_RUNTIME_FILE)
+    model_installer::resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_RUNTIME_FILE)
 }
 
 /// Resolves `DECISION_AOT_RUNTIME_FILE` strictly from trusted app-owned directories
 /// (`<exe_dir>/decision`, `<exe_dir>/ghost`, `<data_dir>/decision`, `<data_dir>/ghost`).
 pub fn resolve_aot_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
-    resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_AOT_RUNTIME_FILE)
+    model_installer::resolve_in_trusted_dirs(
+        &trusted_runtime_dirs(data_dir),
+        DECISION_AOT_RUNTIME_FILE,
+    )
 }
 
 /// Resolves `DECISION_AOT_WEIGHTS_FILE` strictly from trusted app-owned directories
 /// (`<exe_dir>/decision`, `<exe_dir>/models`, `<data_dir>/decision`, `<data_dir>/models`).
 pub fn resolve_aot_weights_path(data_dir: Option<&Path>) -> Option<PathBuf> {
-    resolve_in_trusted_dirs(&trusted_model_dirs(data_dir), DECISION_AOT_WEIGHTS_FILE)
+    model_installer::resolve_in_trusted_dirs(
+        &trusted_model_dirs(data_dir),
+        DECISION_AOT_WEIGHTS_FILE,
+    )
 }
 
 fn parse_decision_backend_spec(raw: Option<&str>, aot_installed: bool) -> DecisionBackend {

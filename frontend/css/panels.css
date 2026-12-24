@@ -367,6 +367,93 @@
   to { transform: rotate(360deg); }
 }
 
+/* Context Menu */
+#context-menu,
+#tab-context-menu,
+#status-context-menu {
+  position: fixed;
+  background: var(--bg-context);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-menu);
+  border-radius: 4px;
+  padding: 4px 0;
+  z-index: var(--z-popover);
+  min-width: 210px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.menu-item {
+  padding: 6px 12px;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: 4px;
+  margin: 1px 4px;
+  transition: background 0.08s ease, color 0.08s ease;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--bg-context-hover);
+  color: var(--text-active);
+}
+
+.menu-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.menu-item.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.menu-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.85;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-main);
+}
+
+.menu-item:hover .menu-icon,
+.menu-item:focus-visible .menu-icon {
+  opacity: 1;
+  color: var(--text-active);
+}
+
+.menu-label {
+  flex-grow: 1;
+  text-align: left;
+}
+
+.menu-item .shortcut {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-left: auto;
+  padding-left: 14px;
+}
+
+.menu-item:hover .shortcut,
+.menu-item:focus-visible .shortcut {
+  color: var(--text-active);
+}
+
+.menu-divider {
+  height: 1px;
+  background: var(--border-color);
+  margin: 4px 0;
+}
+
 /* Context Submenu */
 .menu-item.has-submenu {
   position: relative;
@@ -488,16 +575,16 @@
   user-select: none;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
   max-width: calc(100% - var(--tab-open-w) - 40px);
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-row,
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .replace-row {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .find-row,
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .replace-row {
   flex-wrap: wrap;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-input-wrap {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .find-input-wrap {
   min-width: 0;
 }
 
@@ -658,7 +745,7 @@ body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-inpu
     right: 8px;
     max-width: calc(100% - 16px);
   }
-  body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar {
+  body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
     left: calc(var(--tab-open-w) + 8px);
     max-width: calc(100% - var(--tab-open-w) - 16px);
   }
@@ -691,7 +778,7 @@ body.tabs-pinned #workspace:not([data-tabs="none"]) .find-replace-bar .find-inpu
   animation: promptFadeIn 0.12s ease-out;
 }
 
-body.tabs-pinned #workspace:not([data-tabs="none"]) .inline-prompt-bar {
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .inline-prompt-bar {
   left: var(--tab-open-w);
   right: 0;
   width: min(var(--panel-width, 560px), calc(100% - var(--tab-open-w) - 32px));
@@ -1836,7 +1923,7 @@ body.is-panel-dragging * {
   position: fixed;
   top: 0;
   left: 50%;
-  z-index: var(--z-toast);
+  z-index: var(--z-floating);
   display: none;
   align-items: center;
   justify-content: center;
@@ -1881,7 +1968,6 @@ body.is-panel-dragging * {
 @media (prefers-reduced-motion: reduce) {
   .immersive-exit {
     transform: translate(-50%, 12px);
-    transition: opacity 0.12s ease;
   }
 }
 
@@ -2272,4 +2358,32 @@ body.is-panel-dragging * {
   z-index: var(--z-floating);
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
+}
+
+/* Zen Mode: shift top-anchored voice and plugin overlays below peeked top chrome via --ov-live-top */
+body.zen-mode .voice-inline-banner {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px));
+}
+
+body.zen-mode .voice-recovery-bar {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + 46px);
+}
+
+body.zen-mode .syki-plugin-panel-host {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + 8px);
+  max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-live-top, 0px) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
+}
+
+body.zen-mode .voice-inline-banner,
+body.zen-mode .voice-recovery-bar,
+body.zen-mode .syki-plugin-panel-host {
+  transition: top 0.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.zen-mode .voice-inline-banner,
+  body.zen-mode .voice-recovery-bar,
+  body.zen-mode .syki-plugin-panel-host {
+    transition: none;
+  }
 }

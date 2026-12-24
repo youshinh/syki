@@ -162,15 +162,22 @@ pub struct KeepVoiceCacheResult {
     pub file_url: String,
 }
 
-/// Encodes mono 16kHz `i16` PCM samples into a 44-byte-header RIFF/WAVE file in pure Rust.
-pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
-    let data_bytes = (samples.len() * 2) as u32;
-    let byte_rate = sample_rate * (channels as u32) * 2;
-    let block_align = channels * 2;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+/// Writes a 44-byte RIFF/WAVE PCM header into `out` using saturating arithmetic.
+fn write_wav_header(
+    out: &mut Vec<u8>,
+    sample_rate: u32,
+    channels: u16,
+    bits_per_sample: u16,
+    block_align: u16,
+    data_bytes: u32,
+) {
+    let byte_rate = sample_rate
+        .saturating_mul(channels as u32)
+        .saturating_mul((bits_per_sample / 8) as u32);
+    let riff_len = 36u32.saturating_add(data_bytes);
 
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(&riff_len.to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
@@ -179,9 +186,18 @@ pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
     out.extend_from_slice(&block_align.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_bytes.to_le_bytes());
+}
+
+/// Encodes mono 16kHz `i16` PCM samples into a 44-byte-header RIFF/WAVE file in pure Rust.
+pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
+    let data_len = samples.len().saturating_mul(2);
+    let data_bytes = u32::try_from(data_len).unwrap_or(u32::MAX);
+    let block_align = channels.saturating_mul(2);
+    let mut out = Vec::with_capacity(44usize.saturating_add(data_len));
+    write_wav_header(&mut out, sample_rate, channels, 16, block_align, data_bytes);
     for &s in samples {
         out.extend_from_slice(&s.to_le_bytes());
     }
@@ -576,7 +592,58 @@ fn filename_matches_wildcard_ci(name: &str, pattern: &str) -> bool {
     }
 }
 
-fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), String> {
+struct RuntimeDirScan {
+    dir_exists: bool,
+    has_any_file: bool,
+    total_size: u64,
+    non_empty_file_names: Vec<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static RUNTIME_DIR_READ_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn scan_runtime_dir(dest_dir: &Path) -> RuntimeDirScan {
+    #[cfg(test)]
+    RUNTIME_DIR_READ_PASSES.with(|c| c.set(c.get() + 1));
+
+    let Ok(rd) = std::fs::read_dir(dest_dir) else {
+        return RuntimeDirScan {
+            dir_exists: false,
+            has_any_file: false,
+            total_size: 0,
+            non_empty_file_names: Vec::new(),
+        };
+    };
+    let mut has_any_file = false;
+    let mut total_size = 0u64;
+    let mut non_empty_file_names = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(m) = entry.metadata() else {
+            continue;
+        };
+        if !m.is_file() {
+            continue;
+        }
+        has_any_file = true;
+        let len = m.len();
+        total_size = total_size.saturating_add(len);
+        if len > 0 {
+            if let Some(name) = entry.file_name().to_str() {
+                non_empty_file_names.push(name.to_string());
+            }
+        }
+    }
+    RuntimeDirScan {
+        dir_exists: true,
+        has_any_file,
+        total_size,
+        non_empty_file_names,
+    }
+}
+
+fn verify_runtime_files_from_scan(scan: &RuntimeDirScan, part: &CatalogPart) -> Result<(), String> {
     let entry_base = Path::new(&part.entry)
         .file_name()
         .and_then(|s| s.to_str())
@@ -586,10 +653,10 @@ fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), Strin
                 part.entry
             )
         })?;
-    let entry_path = dest_dir.join(entry_base);
-    let entry_ok = std::fs::metadata(&entry_path)
-        .map(|m| m.is_file() && m.len() > 0)
-        .unwrap_or(false);
+    let entry_ok = scan
+        .non_empty_file_names
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(entry_base));
     if !entry_ok {
         return Err(format!(
             "展開に失敗しました: 必要なランタイムファイルが見つかりません ({entry_base})"
@@ -599,33 +666,20 @@ fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), Strin
     for pat in part.extract_patterns {
         let base = pat.rsplit('/').next().unwrap_or(pat);
         if base.contains('*') {
-            let mut matched = false;
-            if let Ok(rd) = std::fs::read_dir(dest_dir) {
-                for entry in rd.flatten() {
-                    let fname = entry.file_name();
-                    let Some(fname_str) = fname.to_str() else {
-                        continue;
-                    };
-                    if filename_matches_wildcard_ci(fname_str, base) {
-                        if let Ok(m) = entry.metadata() {
-                            if m.is_file() && m.len() > 0 {
-                                matched = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
+            let matched = scan
+                .non_empty_file_names
+                .iter()
+                .any(|name| filename_matches_wildcard_ci(name, base));
             if !matched {
                 return Err(format!(
                     "展開に失敗しました: 必要なランタイムライブラリが見つかりません ({base})"
                 ));
             }
         } else {
-            let p = dest_dir.join(base);
-            let ok = std::fs::metadata(&p)
-                .map(|m| m.is_file() && m.len() > 0)
-                .unwrap_or(false);
+            let ok = scan
+                .non_empty_file_names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(base));
             if !ok {
                 return Err(format!(
                     "展開に失敗しました: 必要なランタイムファイルが見つかりません ({base})"
@@ -636,33 +690,9 @@ fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), Strin
     Ok(())
 }
 
-fn dir_files_size(dir: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for entry in rd.flatten() {
-        if let Ok(m) = entry.metadata() {
-            if m.is_file() {
-                total = total.saturating_add(m.len());
-            }
-        }
-    }
-    total
-}
-
-fn dir_has_any_runtime_file(dir: &Path) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in rd.flatten() {
-        if let Ok(m) = entry.metadata() {
-            if m.is_file() {
-                return true;
-            }
-        }
-    }
-    false
+fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), String> {
+    let scan = scan_runtime_dir(dest_dir);
+    verify_runtime_files_from_scan(&scan, part)
 }
 
 fn legacy_flat_exe_name(part: &CatalogPart) -> Option<&'static str> {
@@ -750,23 +780,24 @@ fn inspect_runtime_state(dir: &Path, part: &CatalogPart) -> RuntimeInstallState 
     let dest_dir = part_extract_dir(dir, part);
     let isolated_entry = part_entry_path(dir, part);
     let record = read_runtime_version_record(&dest_dir);
+    let scan = scan_runtime_dir(&dest_dir);
 
     if let Some(ref rec) = record {
         if rec.id == part.id
             && rec.sha256 == part.sha256
-            && verify_runtime_files(&dest_dir, part).is_ok()
+            && verify_runtime_files_from_scan(&scan, part).is_ok()
         {
             return RuntimeInstallState::UpToDate {
-                size: dir_files_size(&dest_dir),
+                size: scan.total_size,
                 path: isolated_entry,
                 installed_version: rec.id.clone(),
             };
         }
     }
 
-    if dest_dir.is_dir() && dir_has_any_runtime_file(&dest_dir) {
+    if scan.dir_exists && scan.has_any_file {
         return RuntimeInstallState::OutdatedOrIncomplete {
-            size: dir_files_size(&dest_dir),
+            size: scan.total_size,
             path: isolated_entry,
             installed_version: record.map(|r| r.id),
         };
@@ -1715,29 +1746,12 @@ pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String
 fn unique_saved_audio_path(dir: &Path, file_name: &str) -> (PathBuf, String) {
     let safe_name = crate::assets_store::sanitize_asset_filename(file_name);
     let (stem, ext) = match safe_name.rfind('.') {
-        Some(idx) if idx > 0 => (&safe_name[..idx], Some(&safe_name[idx + 1..])),
-        _ => (safe_name.as_str(), None),
+        Some(idx) if idx > 0 => (&safe_name[..idx], &safe_name[idx + 1..]),
+        _ => (safe_name.as_str(), ""),
     };
-    let name_for = |s: &str| match ext {
-        Some(e) if !e.is_empty() => format!("{s}.{e}"),
-        _ => s.to_string(),
-    };
-    let is_free = |p: &Path| !p.exists() && std::fs::symlink_metadata(p).is_err();
-    let first = name_for(stem);
-    let first_path = dir.join(&first);
-    if is_free(&first_path) {
-        return (first_path, first);
-    }
-    for i in 2..10_000 {
-        let candidate = name_for(&format!("{stem}-{i}"));
-        let p = dir.join(&candidate);
-        if is_free(&p) {
-            return (p, candidate);
-        }
-    }
-    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-    let fallback = name_for(&format!("{stem}-{stamp}"));
-    (dir.join(&fallback), fallback)
+    crate::assets_store::unique_path_in_dir(dir, stem, ext, || {
+        Local::now().format("%Y%m%d-%H%M%S-%3f").to_string()
+    })
 }
 
 pub fn keep_voice_cache_to_note_dir(
@@ -2312,27 +2326,18 @@ fn split_wav_pcm_chunks(bytes: &[u8], max_data_bytes: usize) -> Option<Vec<Vec<u
 
     let align = block_align as usize;
     let step = (max_data_bytes / align).max(1) * align;
-    let byte_rate = sample_rate
-        .saturating_mul(channels as u32)
-        .saturating_mul((bits_per_sample / 8) as u32);
     let mut chunks = Vec::with_capacity(data.len().div_ceil(step));
     for slice in data.chunks(step) {
-        let data_len = slice.len() as u32;
-        let riff_len = 36u32.saturating_add(data_len);
-        let mut out = Vec::with_capacity(44 + slice.len());
-        out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&riff_len.to_le_bytes());
-        out.extend_from_slice(b"WAVE");
-        out.extend_from_slice(b"fmt ");
-        out.extend_from_slice(&16u32.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&channels.to_le_bytes());
-        out.extend_from_slice(&sample_rate.to_le_bytes());
-        out.extend_from_slice(&byte_rate.to_le_bytes());
-        out.extend_from_slice(&block_align.to_le_bytes());
-        out.extend_from_slice(&bits_per_sample.to_le_bytes());
-        out.extend_from_slice(b"data");
-        out.extend_from_slice(&data_len.to_le_bytes());
+        let data_len = u32::try_from(slice.len()).unwrap_or(u32::MAX);
+        let mut out = Vec::with_capacity(44usize.saturating_add(slice.len()));
+        write_wav_header(
+            &mut out,
+            sample_rate,
+            channels,
+            bits_per_sample,
+            block_align,
+            data_len,
+        );
         out.extend_from_slice(slice);
         chunks.push(out);
     }
@@ -3076,9 +3081,38 @@ mod tests {
     }
 
     #[test]
+    fn write_wav_header_matches_encode_and_split_chunks_and_supports_24bit() {
+        let samples: Vec<i16> = (0..300).map(|i| i as i16).collect();
+        let wav = encode_wav_pcm16(&samples, 16_000, 1);
+        let chunks = split_wav_pcm_chunks(&wav, 200).expect("should split");
+        assert_eq!(chunks.len(), 3);
+        let expected_first = encode_wav_pcm16(&samples[..100], 16_000, 1);
+        assert_eq!(chunks[0], expected_first);
+
+        let mut hdr24 = Vec::with_capacity(44);
+        write_wav_header(&mut hdr24, 48_000, 2, 24, 6, 600);
+        assert_eq!(hdr24.len(), 44);
+        assert_eq!(&hdr24[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(hdr24[4..8].try_into().unwrap()), 636);
+        assert_eq!(u16::from_le_bytes(hdr24[22..24].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_le_bytes(hdr24[24..28].try_into().unwrap()),
+            48_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(hdr24[28..32].try_into().unwrap()),
+            48_000 * 2 * 3
+        );
+        assert_eq!(u16::from_le_bytes(hdr24[32..34].try_into().unwrap()), 6);
+        assert_eq!(u16::from_le_bytes(hdr24[34..36].try_into().unwrap()), 24);
+        assert_eq!(u32::from_le_bytes(hdr24[40..44].try_into().unwrap()), 600);
+    }
+
+    #[test]
     fn is_no_speech_error_distinguishes_silence_from_network_errors() {
         assert!(is_no_speech_error("話し声が検出されませんでした"));
         assert!(is_no_speech_error("文字起こし結果が空でした"));
+        assert!(is_no_speech_error("No Speech detected"));
         assert!(!is_no_speech_error("Gemini接続エラー: os error 10060"));
         assert!(!is_no_speech_error("Gemini APIエラー (503): unavailable"));
     }
@@ -5555,6 +5589,69 @@ mod tests {
         std::fs::write(&wav, encode_wav_pcm16(&[0; 160], 16_000, 1)).unwrap();
         let tx_err = transcribe_local_with_config(&data_dir, &wav, &cfg).unwrap_err();
         assert!(tx_err.contains("outdated or incomplete"), "tx_err={tx_err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inspect_runtime_state_uses_single_read_dir_pass_for_verify_and_size() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-speech-single-pass-{nanos}"));
+        let data_dir = root.join("data");
+        let sdir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        let speech_rt = catalog_runtime_speech();
+        let rt_dir = part_extract_dir(&sdir, &speech_rt);
+        std::fs::create_dir_all(&rt_dir).unwrap();
+
+        // Populate complete runtime including wildcard DLL and version record
+        let exe_bytes = b"speech-exe-bytes";
+        let dll_bytes = b"speech-dll-bytes";
+        let ggml_bytes = b"ggml-base-dll-bytes";
+        std::fs::write(rt_dir.join("speech.exe"), exe_bytes).unwrap();
+        std::fs::write(rt_dir.join("speech.dll"), dll_bytes).unwrap();
+        std::fs::write(rt_dir.join("ggml-base.dll"), ggml_bytes).unwrap();
+        write_runtime_version_record(&rt_dir, &speech_rt).unwrap();
+        let version_size = std::fs::metadata(runtime_version_path(&rt_dir))
+            .unwrap()
+            .len();
+        let expected_total_size =
+            (exe_bytes.len() + dll_bytes.len() + ggml_bytes.len()) as u64 + version_size;
+
+        // 1. UpToDate path performs exactly 1 read_dir pass and sums all file sizes
+        RUNTIME_DIR_READ_PASSES.with(|c| c.set(0));
+        let state = inspect_runtime_state(&sdir, &speech_rt);
+        let passes_up_to_date = RUNTIME_DIR_READ_PASSES.with(|c| c.get());
+        assert_eq!(
+            passes_up_to_date, 1,
+            "inspect_runtime_state must perform a single read_dir pass when up to date"
+        );
+        match state {
+            RuntimeInstallState::UpToDate { size, .. } => {
+                assert_eq!(size, expected_total_size);
+            }
+            other => panic!("expected UpToDate, got {other:?}"),
+        }
+
+        // 2. OutdatedOrIncomplete path (missing wildcard DLL) also performs exactly 1 read_dir pass
+        std::fs::remove_file(rt_dir.join("ggml-base.dll")).unwrap();
+        RUNTIME_DIR_READ_PASSES.with(|c| c.set(0));
+        let incomplete_state = inspect_runtime_state(&sdir, &speech_rt);
+        let passes_incomplete = RUNTIME_DIR_READ_PASSES.with(|c| c.get());
+        assert_eq!(
+            passes_incomplete, 1,
+            "inspect_runtime_state must perform a single read_dir pass when incomplete"
+        );
+        match incomplete_state {
+            RuntimeInstallState::OutdatedOrIncomplete { size, .. } => {
+                assert_eq!(size, expected_total_size - ggml_bytes.len() as u64);
+            }
+            other => panic!("expected OutdatedOrIncomplete, got {other:?}"),
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }
