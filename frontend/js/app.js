@@ -1504,6 +1504,7 @@
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
     makeCliBarFade();
+    if (typeof refreshStatusAI === 'function') refreshStatusAI();
     if (typeof bindTaskManagerPanelHydrator === 'function') bindTaskManagerPanelHydrator();
     if (typeof bindStatusOverflowPopover === 'function') bindStatusOverflowPopover();
     if (typeof document !== 'undefined') {
@@ -8405,6 +8406,50 @@
     renderGhostText(asked.prefix, restoredSuggestion);
   };
 
+  // Pure AI configuration and cloud/PII classification helpers kept in boot so startup status
+  // and fail-closed PII checks remain accurate before /__boot_deferred.js loads.
+  const LLM_KEY_HOSTS = ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'];
+
+  function isLlmConfigured(showToast) {
+    const cfg = (config && config.text) || {};
+    const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
+    const model = String(cfg.model || '').trim();
+    let ok = !!baseUrl && !!model;
+    if (ok && !String(cfg.apiKey || '').trim()) {
+      ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
+    }
+    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500, { important: true });
+    return ok;
+  }
+
+  function isCloudEndpoint(cfg) {
+    const c = cfg || (config && config.text) || {};
+    const provider = String(c.provider || '').trim().toLowerCase();
+    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
+      return false;
+    }
+    const base = String(c.baseUrl || '').trim().toLowerCase();
+    if (!base) {
+      return provider !== 'ollama';
+    }
+    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
+      return false;
+    }
+    try {
+      const host = new URL(base).hostname.toLowerCase();
+      return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost') || host.endsWith('.local'));
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function getActivePiiMaskConfig() {
+    if (!window.PiiMasker) return { settings: null, enabledCategories: null };
+    const settings = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
+    const enabledCategories = window.PiiMasker.resolveEnabledCategories(settings);
+    return { settings, enabledCategories };
+  }
+
   // Thin lazy entry stubs for deferred LLM tasks engine, Ask Bar, and Command Bar (js/deferred_llm_bars.js).
   let currentInlinePromptContext = null, barVoice = null, lastInlineBarVoiceAt = 0, askBarFade = null,
     btnAiChoiceLite = null, btnAiChoiceLiteCancel = null, inlinePromptLiteStatus = null,
@@ -8415,10 +8460,7 @@
     if (m) return Promise.resolve(m[fn](...args));
     return ensureDeferredBootScripts().then(() => { const mm = _llmMod(); return mm && mm[fn](...args); });
   }
-  function isLlmConfigured(showToast) { const m = _llmMod(); return m ? m.isLlmConfigured(showToast) : false; }
   function finishLlmTask(...a) { const m = _llmMod(); if (m) return m.finishLlmTask(...a); }
-  function isCloudEndpoint(cfg) { const m = _llmMod(); return m ? m.isCloudEndpoint(cfg) : false; }
-  function getActivePiiMaskConfig() { const m = _llmMod(); return m ? m.getActivePiiMaskConfig() : { enabled: false, mode: 'mask', confirmMode: 'ask', categories: {}, customEntries: [] }; }
   async function extractLayer2PiiSpansAsync(...a) { return _callLlmAsync('extractLayer2PiiSpansAsync', a); }
   function formatStructuredBackendError(err) { const m = _llmMod(); return m ? m.formatStructuredBackendError(err) : String((err && err.message) || err || ''); }
   function showPiiFailClosedNotice(...a) { const m = _llmMod(); if (m) return m.showPiiFailClosedNotice(...a); }
@@ -8451,7 +8493,7 @@
   function syncCloudQuickPickChips() { const m = _llmMod(); if (m) m.syncCloudQuickPickChips(); }
   function setAiSetupIntentUi(v) { const m = _llmMod(); if (m) m.setAiSetupIntentUi(v); }
   function openAiModelsSettings(o) { return _callLlmAsync('openAiModelsSettings', [o]); }
-  function describeLlmFailure(e, c) { const m = _llmMod(); return m ? m.describeLlmFailure(e, c) : { headline: String(e || ''), detail: '' }; }
+  function describeLlmFailure(e, c) { const m = _llmMod(); if (m) return m.describeLlmFailure(e, c); const msg = String(e || ''); return { headline: msg, detail: '', summary: msg }; }
   function closeInlinePromptBar() { const m = _llmMod(); if (m) m.closeInlinePromptBar(); }
   async function triggerAICorrection(...a) { return _callLlmAsync('triggerAICorrection', a); }
   function setInlineLiteInstallUi(o) { const m = _llmMod(); if (m) m.setInlineLiteInstallUi(o); }
@@ -20870,105 +20912,106 @@ OUTPUT FORMAT:
   }
 
   // Narrow internal host-context bridge for deferred non-boot modules in /__boot_deferred.js.
-  const deferredHostState = {
-    get tabs() { return tabs; }, set tabs(v) { tabs = v; },
-    get activeTabId() { return activeTabId; }, set activeTabId(v) { activeTabId = v; },
-    get isPreviewMode() { return isPreviewMode; }, set isPreviewMode(v) { isPreviewMode = v; },
-    get ghostSuggestion() { return ghostSuggestion; }, set ghostSuggestion(v) { ghostSuggestion = v; },
-    get cachedLineCount() { return cachedLineCount; }, set cachedLineCount(v) { cachedLineCount = v; },
-    get config() { return config; }, set config(v) { config = v; },
-    get isSplitMode() { return isSplitMode; }, set isSplitMode(v) { isSplitMode = v; },
-    get activePane() { return activePane; }, set activePane(v) { activePane = v; },
-    get secondaryTabId() { return secondaryTabId; }, set secondaryTabId(v) { secondaryTabId = v; },
-    get secondaryViewMode() { return secondaryViewMode; }, set secondaryViewMode(v) { secondaryViewMode = v; },
-    get secondaryLineNumbers() { return secondaryLineNumbers; }, set secondaryLineNumbers(v) { secondaryLineNumbers = v; },
-    get editorSecondary() { return editorSecondary; }, set editorSecondary(v) { editorSecondary = v; },
-    get agentBridge() { return agentBridge; }, set agentBridge(v) { agentBridge = v; },
-    get mermaidAppliedTone() { return mermaidAppliedTone; }, set mermaidAppliedTone(v) { mermaidAppliedTone = v; },
-    get suppressAutoHistoryDepth() { return suppressAutoHistoryDepth; }, set suppressAutoHistoryDepth(v) { suppressAutoHistoryDepth = v; },
-    get printPanelOpen() { return printPanelOpen; }, set printPanelOpen(v) { printPanelOpen = v; },
-    get rpcPrintBusy() { return rpcPrintBusy; }, set rpcPrintBusy(v) { rpcPrintBusy = v; },
-    get currentFontSize() { return currentFontSize; }, set currentFontSize(v) { currentFontSize = v; },
-    get platformCapabilities() { return platformCapabilities; }, set platformCapabilities(v) { platformCapabilities = v; },
-    get hasPersistedImeGuardianSetting() { return hasPersistedImeGuardianSetting; }, set hasPersistedImeGuardianSetting(v) { hasPersistedImeGuardianSetting = v; },
-    get appearancePreviewing() { return appearancePreviewing; }, set appearancePreviewing(v) { appearancePreviewing = v; },
-    get shortcutsTableDirty() { return shortcutsTableDirty; }, set shortcutsTableDirty(v) { shortcutsTableDirty = v; },
-    get helpMenu() { return helpMenu; }, set helpMenu(v) { helpMenu = v; },
-    get helpMenuUpdate() { return helpMenuUpdate; }, set helpMenuUpdate(v) { helpMenuUpdate = v; },
-    get helpMenuUpdateText() { return helpMenuUpdateText; }, set helpMenuUpdateText(v) { helpMenuUpdateText = v; },
-    get btnHelpMenuNotes() { return btnHelpMenuNotes; }, set btnHelpMenuNotes(v) { btnHelpMenuNotes = v; },
-    get btnHelpMenuWelcome() { return btnHelpMenuWelcome; }, set btnHelpMenuWelcome(v) { btnHelpMenuWelcome = v; },
-    get btnHelpMenuShortcuts() { return btnHelpMenuShortcuts; }, set btnHelpMenuShortcuts(v) { btnHelpMenuShortcuts = v; },
-    get btnHelpMenuAbout() { return btnHelpMenuAbout; }, set btnHelpMenuAbout(v) { btnHelpMenuAbout = v; },
-    get diagramModelInstalled() { return diagramModelInstalled; }, set diagramModelInstalled(v) { diagramModelInstalled = v; },
-    get barVoice() { return barVoice; }, set barVoice(v) { barVoice = v; },
-    get aiChoiceDismissedForSession() { return aiChoiceDismissedForSession; }, set aiChoiceDismissedForSession(v) { aiChoiceDismissedForSession = v; },
-    get settingsModalController() { return settingsModalController; }, set settingsModalController(v) { settingsModalController = v; },
-    get activeRecordingAction() { return activeRecordingAction; }, set activeRecordingAction(v) { activeRecordingAction = v; },
-    get openedConfigSnapshot() { return openedConfigSnapshot; }, set openedConfigSnapshot(v) { openedConfigSnapshot = v; },
-    get pendingLLMRequests(){return pendingLLMRequests},set pendingLLMRequests(v){pendingLLMRequests=v},
-    get llmRequestTimers(){return llmRequestTimers},set llmRequestTimers(v){llmRequestTimers=v},
-    get findReplaceBar(){return findReplaceBar},set findReplaceBar(v){findReplaceBar=v},
-    get inlinePromptBar(){return inlinePromptBar},set inlinePromptBar(v){inlinePromptBar=v},
-    get inlinePromptBadge(){return inlinePromptBadge},set inlinePromptBadge(v){inlinePromptBadge=v},
-    get btnInlineDiagramMode(){return btnInlineDiagramMode},set btnInlineDiagramMode(v){btnInlineDiagramMode=v},
-    get inlinePromptDiagramScope(){return inlinePromptDiagramScope},set inlinePromptDiagramScope(v){inlinePromptDiagramScope=v},
-    get inlinePromptDiagramSetup(){return inlinePromptDiagramSetup},set inlinePromptDiagramSetup(v){inlinePromptDiagramSetup=v},
-    get inlinePromptDiagramActions(){return inlinePromptDiagramActions},set inlinePromptDiagramActions(v){inlinePromptDiagramActions=v},
-    get btnInlineDiagramInstall(){return btnInlineDiagramInstall},set btnInlineDiagramInstall(v){btnInlineDiagramInstall=v},
-    get btnInlineDiagramDismiss(){return btnInlineDiagramDismiss},set btnInlineDiagramDismiss(v){btnInlineDiagramDismiss=v},
-    get inlinePromptDiagramProgress(){return inlinePromptDiagramProgress},set inlinePromptDiagramProgress(v){inlinePromptDiagramProgress=v},
-    get inlinePromptDiagramStatus(){return inlinePromptDiagramStatus},set inlinePromptDiagramStatus(v){inlinePromptDiagramStatus=v},
-    get inlinePromptDiagramBar(){return inlinePromptDiagramBar},set inlinePromptDiagramBar(v){inlinePromptDiagramBar=v},
-    get btnInlineDiagramCancel(){return btnInlineDiagramCancel},set btnInlineDiagramCancel(v){btnInlineDiagramCancel=v},
-    get inlinePromptInput(){return inlinePromptInput},set inlinePromptInput(v){inlinePromptInput=v},
-    get inlinePromptTarget(){return inlinePromptTarget},set inlinePromptTarget(v){inlinePromptTarget=v},
-    get inlinePromptHint(){return inlinePromptHint},set inlinePromptHint(v){inlinePromptHint=v},
-    get btnInlinePromptSend(){return btnInlinePromptSend},set btnInlinePromptSend(v){btnInlinePromptSend=v},
-    get inlinePromptSetup(){return inlinePromptSetup},set inlinePromptSetup(v){inlinePromptSetup=v},
-    get btnInlinePromptSetup(){return btnInlinePromptSetup},set btnInlinePromptSetup(v){btnInlinePromptSetup=v},
-    get inlinePromptChoice(){return inlinePromptChoice},set inlinePromptChoice(v){inlinePromptChoice=v},
-    get inlinePromptError(){return inlinePromptError},set inlinePromptError(v){inlinePromptError=v},
-    get inlinePromptErrorText(){return inlinePromptErrorText},set inlinePromptErrorText(v){inlinePromptErrorText=v},
-    get inlinePromptErrorDetail(){return inlinePromptErrorDetail},set inlinePromptErrorDetail(v){inlinePromptErrorDetail=v},
-    get inlinePromptErrorDetails(){return inlinePromptErrorDetails},set inlinePromptErrorDetails(v){inlinePromptErrorDetails=v},
-    get btnInlinePromptRetry(){return btnInlinePromptRetry},set btnInlinePromptRetry(v){btnInlinePromptRetry=v},
-    get btnInlinePromptErrorSettings(){return btnInlinePromptErrorSettings},set btnInlinePromptErrorSettings(v){btnInlinePromptErrorSettings=v},
-    get btnInlinePromptClose(){return btnInlinePromptClose},set btnInlinePromptClose(v){btnInlinePromptClose=v},
-    get inlinePromptDest(){return inlinePromptDest},set inlinePromptDest(v){inlinePromptDest=v},
-    get inlinePromptDestText(){return inlinePromptDestText},set inlinePromptDestText(v){inlinePromptDestText=v},
-    get inlinePromptConsent(){return inlinePromptConsent},set inlinePromptConsent(v){inlinePromptConsent=v},
-    get inlinePromptConsentText(){return inlinePromptConsentText},set inlinePromptConsentText(v){inlinePromptConsentText=v},
-    get btnInlinePromptConsentAllow(){return btnInlinePromptConsentAllow},set btnInlinePromptConsentAllow(v){btnInlinePromptConsentAllow=v},
-    get btnInlinePromptConsentCancel(){return btnInlinePromptConsentCancel},set btnInlinePromptConsentCancel(v){btnInlinePromptConsentCancel=v},
-    get cliFilterBar(){return cliFilterBar},set cliFilterBar(v){cliFilterBar=v},
-    get cliFilterBadge(){return cliFilterBadge},set cliFilterBadge(v){cliFilterBadge=v},
-    get cliFilterInput(){return cliFilterInput},set cliFilterInput(v){cliFilterInput=v},
-    get btnCliFilterSend(){return btnCliFilterSend},set btnCliFilterSend(v){btnCliFilterSend=v},
-    get btnCliFilterClose(){return btnCliFilterClose},set btnCliFilterClose(v){btnCliFilterClose=v},
-    get btnCliFilterExpand(){return btnCliFilterExpand},set btnCliFilterExpand(v){btnCliFilterExpand=v},
-    get cliFilterPreview(){return cliFilterPreview},set cliFilterPreview(v){cliFilterPreview=v},
-    get liteDownloading(){return liteDownloading},set liteDownloading(v){liteDownloading=v},
-    get liteDownloadPct(){return liteDownloadPct},set liteDownloadPct(v){liteDownloadPct=v},
-    get liteInstallReqId(){return liteInstallReqId},set liteInstallReqId(v){liteInstallReqId=v},
-    get liteInstallFromAskBar(){return liteInstallFromAskBar},set liteInstallFromAskBar(v){liteInstallFromAskBar=v},
-    get diagramDownloading(){return diagramDownloading},set diagramDownloading(v){diagramDownloading=v},
-    get currentInlinePromptContext(){return currentInlinePromptContext},set currentInlinePromptContext(v){currentInlinePromptContext=v},
-    get lastInlineBarVoiceAt(){return lastInlineBarVoiceAt},set lastInlineBarVoiceAt(v){lastInlineBarVoiceAt=v},
-    get askBarFade(){return askBarFade},set askBarFade(v){askBarFade=v},
-    get suspendedAskBarForFind(){return suspendedAskBarForFind},set suspendedAskBarForFind(v){suspendedAskBarForFind=v},
-    get btnAiChoiceLite(){return btnAiChoiceLite},set btnAiChoiceLite(v){btnAiChoiceLite=v},
-    get btnAiChoiceLiteCancel(){return btnAiChoiceLiteCancel},set btnAiChoiceLiteCancel(v){btnAiChoiceLiteCancel=v},
-    get inlinePromptLiteStatus(){return inlinePromptLiteStatus},set inlinePromptLiteStatus(v){inlinePromptLiteStatus=v},
-    get isAiCliMode(){return isAiCliMode},set isAiCliMode(v){isAiCliMode=v},
-    get cliBadgeVerdict(){return cliBadgeVerdict},set cliBadgeVerdict(v){cliBadgeVerdict=v},
-    get cliBarFade(){return cliBarFade},set cliBarFade(v){cliBarFade=v},
-    get settingsRefreshRequested(){return settingsRefreshRequested},set settingsRefreshRequested(v){settingsRefreshRequested=v},
-    get liteModelInstalled(){return liteModelInstalled},set liteModelInstalled(v){liteModelInstalled=v},
-    get diagramDownloadPct(){return diagramDownloadPct},set diagramDownloadPct(v){diagramDownloadPct=v},
-    get diagramInstallReqId(){return diagramInstallReqId},set diagramInstallReqId(v){diagramInstallReqId=v},
-    get diagramInstallFromAskBar(){return diagramInstallFromAskBar},set diagramInstallFromAskBar(v){diagramInstallFromAskBar=v},
-  };
+  const _gs = (get, set) => ({ get, set, enumerable: true, configurable: true });
+  const deferredHostState = Object.defineProperties({}, {
+    tabs: _gs(() => tabs, (v) => { tabs = v; }),
+    activeTabId: _gs(() => activeTabId, (v) => { activeTabId = v; }),
+    isPreviewMode: _gs(() => isPreviewMode, (v) => { isPreviewMode = v; }),
+    ghostSuggestion: _gs(() => ghostSuggestion, (v) => { ghostSuggestion = v; }),
+    cachedLineCount: _gs(() => cachedLineCount, (v) => { cachedLineCount = v; }),
+    config: _gs(() => config, (v) => { config = v; }),
+    isSplitMode: _gs(() => isSplitMode, (v) => { isSplitMode = v; }),
+    activePane: _gs(() => activePane, (v) => { activePane = v; }),
+    secondaryTabId: _gs(() => secondaryTabId, (v) => { secondaryTabId = v; }),
+    secondaryViewMode: _gs(() => secondaryViewMode, (v) => { secondaryViewMode = v; }),
+    secondaryLineNumbers: _gs(() => secondaryLineNumbers, (v) => { secondaryLineNumbers = v; }),
+    editorSecondary: _gs(() => editorSecondary, (v) => { editorSecondary = v; }),
+    agentBridge: _gs(() => agentBridge, (v) => { agentBridge = v; }),
+    mermaidAppliedTone: _gs(() => mermaidAppliedTone, (v) => { mermaidAppliedTone = v; }),
+    suppressAutoHistoryDepth: _gs(() => suppressAutoHistoryDepth, (v) => { suppressAutoHistoryDepth = v; }),
+    printPanelOpen: _gs(() => printPanelOpen, (v) => { printPanelOpen = v; }),
+    rpcPrintBusy: _gs(() => rpcPrintBusy, (v) => { rpcPrintBusy = v; }),
+    currentFontSize: _gs(() => currentFontSize, (v) => { currentFontSize = v; }),
+    platformCapabilities: _gs(() => platformCapabilities, (v) => { platformCapabilities = v; }),
+    hasPersistedImeGuardianSetting: _gs(() => hasPersistedImeGuardianSetting, (v) => { hasPersistedImeGuardianSetting = v; }),
+    appearancePreviewing: _gs(() => appearancePreviewing, (v) => { appearancePreviewing = v; }),
+    shortcutsTableDirty: _gs(() => shortcutsTableDirty, (v) => { shortcutsTableDirty = v; }),
+    helpMenu: _gs(() => helpMenu, (v) => { helpMenu = v; }),
+    helpMenuUpdate: _gs(() => helpMenuUpdate, (v) => { helpMenuUpdate = v; }),
+    helpMenuUpdateText: _gs(() => helpMenuUpdateText, (v) => { helpMenuUpdateText = v; }),
+    btnHelpMenuNotes: _gs(() => btnHelpMenuNotes, (v) => { btnHelpMenuNotes = v; }),
+    btnHelpMenuWelcome: _gs(() => btnHelpMenuWelcome, (v) => { btnHelpMenuWelcome = v; }),
+    btnHelpMenuShortcuts: _gs(() => btnHelpMenuShortcuts, (v) => { btnHelpMenuShortcuts = v; }),
+    btnHelpMenuAbout: _gs(() => btnHelpMenuAbout, (v) => { btnHelpMenuAbout = v; }),
+    diagramModelInstalled: _gs(() => diagramModelInstalled, (v) => { diagramModelInstalled = v; }),
+    barVoice: _gs(() => barVoice, (v) => { barVoice = v; }),
+    aiChoiceDismissedForSession: _gs(() => aiChoiceDismissedForSession, (v) => { aiChoiceDismissedForSession = v; }),
+    settingsModalController: _gs(() => settingsModalController, (v) => { settingsModalController = v; }),
+    activeRecordingAction: _gs(() => activeRecordingAction, (v) => { activeRecordingAction = v; }),
+    openedConfigSnapshot: _gs(() => openedConfigSnapshot, (v) => { openedConfigSnapshot = v; }),
+    pendingLLMRequests: _gs(() => pendingLLMRequests, (v) => { pendingLLMRequests = v; }),
+    llmRequestTimers: _gs(() => llmRequestTimers, (v) => { llmRequestTimers = v; }),
+    findReplaceBar: _gs(() => findReplaceBar, (v) => { findReplaceBar = v; }),
+    inlinePromptBar: _gs(() => inlinePromptBar, (v) => { inlinePromptBar = v; }),
+    inlinePromptBadge: _gs(() => inlinePromptBadge, (v) => { inlinePromptBadge = v; }),
+    btnInlineDiagramMode: _gs(() => btnInlineDiagramMode, (v) => { btnInlineDiagramMode = v; }),
+    inlinePromptDiagramScope: _gs(() => inlinePromptDiagramScope, (v) => { inlinePromptDiagramScope = v; }),
+    inlinePromptDiagramSetup: _gs(() => inlinePromptDiagramSetup, (v) => { inlinePromptDiagramSetup = v; }),
+    inlinePromptDiagramActions: _gs(() => inlinePromptDiagramActions, (v) => { inlinePromptDiagramActions = v; }),
+    btnInlineDiagramInstall: _gs(() => btnInlineDiagramInstall, (v) => { btnInlineDiagramInstall = v; }),
+    btnInlineDiagramDismiss: _gs(() => btnInlineDiagramDismiss, (v) => { btnInlineDiagramDismiss = v; }),
+    inlinePromptDiagramProgress: _gs(() => inlinePromptDiagramProgress, (v) => { inlinePromptDiagramProgress = v; }),
+    inlinePromptDiagramStatus: _gs(() => inlinePromptDiagramStatus, (v) => { inlinePromptDiagramStatus = v; }),
+    inlinePromptDiagramBar: _gs(() => inlinePromptDiagramBar, (v) => { inlinePromptDiagramBar = v; }),
+    btnInlineDiagramCancel: _gs(() => btnInlineDiagramCancel, (v) => { btnInlineDiagramCancel = v; }),
+    inlinePromptInput: _gs(() => inlinePromptInput, (v) => { inlinePromptInput = v; }),
+    inlinePromptTarget: _gs(() => inlinePromptTarget, (v) => { inlinePromptTarget = v; }),
+    inlinePromptHint: _gs(() => inlinePromptHint, (v) => { inlinePromptHint = v; }),
+    btnInlinePromptSend: _gs(() => btnInlinePromptSend, (v) => { btnInlinePromptSend = v; }),
+    inlinePromptSetup: _gs(() => inlinePromptSetup, (v) => { inlinePromptSetup = v; }),
+    btnInlinePromptSetup: _gs(() => btnInlinePromptSetup, (v) => { btnInlinePromptSetup = v; }),
+    inlinePromptChoice: _gs(() => inlinePromptChoice, (v) => { inlinePromptChoice = v; }),
+    inlinePromptError: _gs(() => inlinePromptError, (v) => { inlinePromptError = v; }),
+    inlinePromptErrorText: _gs(() => inlinePromptErrorText, (v) => { inlinePromptErrorText = v; }),
+    inlinePromptErrorDetail: _gs(() => inlinePromptErrorDetail, (v) => { inlinePromptErrorDetail = v; }),
+    inlinePromptErrorDetails: _gs(() => inlinePromptErrorDetails, (v) => { inlinePromptErrorDetails = v; }),
+    btnInlinePromptRetry: _gs(() => btnInlinePromptRetry, (v) => { btnInlinePromptRetry = v; }),
+    btnInlinePromptErrorSettings: _gs(() => btnInlinePromptErrorSettings, (v) => { btnInlinePromptErrorSettings = v; }),
+    btnInlinePromptClose: _gs(() => btnInlinePromptClose, (v) => { btnInlinePromptClose = v; }),
+    inlinePromptDest: _gs(() => inlinePromptDest, (v) => { inlinePromptDest = v; }),
+    inlinePromptDestText: _gs(() => inlinePromptDestText, (v) => { inlinePromptDestText = v; }),
+    inlinePromptConsent: _gs(() => inlinePromptConsent, (v) => { inlinePromptConsent = v; }),
+    inlinePromptConsentText: _gs(() => inlinePromptConsentText, (v) => { inlinePromptConsentText = v; }),
+    btnInlinePromptConsentAllow: _gs(() => btnInlinePromptConsentAllow, (v) => { btnInlinePromptConsentAllow = v; }),
+    btnInlinePromptConsentCancel: _gs(() => btnInlinePromptConsentCancel, (v) => { btnInlinePromptConsentCancel = v; }),
+    cliFilterBar: _gs(() => cliFilterBar, (v) => { cliFilterBar = v; }),
+    cliFilterBadge: _gs(() => cliFilterBadge, (v) => { cliFilterBadge = v; }),
+    cliFilterInput: _gs(() => cliFilterInput, (v) => { cliFilterInput = v; }),
+    btnCliFilterSend: _gs(() => btnCliFilterSend, (v) => { btnCliFilterSend = v; }),
+    btnCliFilterClose: _gs(() => btnCliFilterClose, (v) => { btnCliFilterClose = v; }),
+    btnCliFilterExpand: _gs(() => btnCliFilterExpand, (v) => { btnCliFilterExpand = v; }),
+    cliFilterPreview: _gs(() => cliFilterPreview, (v) => { cliFilterPreview = v; }),
+    liteDownloading: _gs(() => liteDownloading, (v) => { liteDownloading = v; }),
+    liteDownloadPct: _gs(() => liteDownloadPct, (v) => { liteDownloadPct = v; }),
+    liteInstallReqId: _gs(() => liteInstallReqId, (v) => { liteInstallReqId = v; }),
+    liteInstallFromAskBar: _gs(() => liteInstallFromAskBar, (v) => { liteInstallFromAskBar = v; }),
+    diagramDownloading: _gs(() => diagramDownloading, (v) => { diagramDownloading = v; }),
+    currentInlinePromptContext: _gs(() => currentInlinePromptContext, (v) => { currentInlinePromptContext = v; }),
+    lastInlineBarVoiceAt: _gs(() => lastInlineBarVoiceAt, (v) => { lastInlineBarVoiceAt = v; }),
+    askBarFade: _gs(() => askBarFade, (v) => { askBarFade = v; }),
+    suspendedAskBarForFind: _gs(() => suspendedAskBarForFind, (v) => { suspendedAskBarForFind = v; }),
+    btnAiChoiceLite: _gs(() => btnAiChoiceLite, (v) => { btnAiChoiceLite = v; }),
+    btnAiChoiceLiteCancel: _gs(() => btnAiChoiceLiteCancel, (v) => { btnAiChoiceLiteCancel = v; }),
+    inlinePromptLiteStatus: _gs(() => inlinePromptLiteStatus, (v) => { inlinePromptLiteStatus = v; }),
+    isAiCliMode: _gs(() => isAiCliMode, (v) => { isAiCliMode = v; }),
+    cliBadgeVerdict: _gs(() => cliBadgeVerdict, (v) => { cliBadgeVerdict = v; }),
+    cliBarFade: _gs(() => cliBarFade, (v) => { cliBarFade = v; }),
+    settingsRefreshRequested: _gs(() => settingsRefreshRequested, (v) => { settingsRefreshRequested = v; }),
+    liteModelInstalled: _gs(() => liteModelInstalled, (v) => { liteModelInstalled = v; }),
+    diagramDownloadPct: _gs(() => diagramDownloadPct, (v) => { diagramDownloadPct = v; }),
+    diagramInstallReqId: _gs(() => diagramInstallReqId, (v) => { diagramInstallReqId = v; }),
+    diagramInstallFromAskBar: _gs(() => diagramInstallFromAskBar, (v) => { diagramInstallFromAskBar = v; }),
+  });
   var deferredHost = {
     state: deferredHostState,
     m: Object.create(null),
@@ -21008,7 +21051,7 @@ OUTPUT FORMAT:
     convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
     mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
     syncPiiMaskSettingsUi, queryDecisionModel,
-    isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
+    isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;

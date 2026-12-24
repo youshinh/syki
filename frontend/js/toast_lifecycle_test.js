@@ -638,7 +638,7 @@ test('Zen mode floats important toasts and protects them from quiet autosave ove
 });
 
 test('deferred_llm_bars.js six failure/warning call sites pass { important: true }, float in Zen mode, and resist quiet autosave', async () => {
-  const fnIsLlmConfigured = extractFunctionSource(deferredLlmSrc, 'function isLlmConfigured(');
+  const fnIsLlmConfigured = extractFunctionSource(appSrc, 'function isLlmConfigured(');
   const fnPreparePii = extractFunctionSource(deferredLlmSrc, 'async function preparePromptWithPiiMaskAsync(');
   const fnOnLlmResult = extractFunctionSource(deferredLlmSrc, 'window.__onLLMResult = function (');
   const fnExecuteInline = extractFunctionSource(deferredLlmSrc, 'async function executeInlinePromptQuery(');
@@ -665,7 +665,7 @@ test('deferred_llm_bars.js six failure/warning call sites pass { important: true
     const h = createToastHarness({ innerWidth: 1280, zenMode: true });
     const calls = [];
     const ctx = {
-      S: { config: { text: { baseUrl: '', model: '', apiKey: '' } } },
+      config: { text: { baseUrl: '', model: '', apiKey: '' } },
       LLM_KEY_HOSTS: ['googleapis.com', 'openai.com'],
       t: (k) => k,
       showMessage: (msg, ms, opts) => {
