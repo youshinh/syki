@@ -40,13 +40,18 @@ pub fn param_value(params: &Value, idx: usize, key: &str) -> Option<Value> {
     }
 }
 
-/// Extracts a string parameter by positional array index or named object key.
-pub fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {
+/// Borrows a string parameter by positional array index or named object key.
+pub fn param_str_ref<'a>(params: &'a Value, idx: usize, key: &str) -> Option<&'a str> {
     match params {
-        Value::Array(arr) => arr.get(idx).and_then(|v| v.as_str()).map(str::to_string),
-        Value::Object(map) => map.get(key).and_then(|v| v.as_str()).map(str::to_string),
+        Value::Array(arr) => arr.get(idx).and_then(|v| v.as_str()),
+        Value::Object(map) => map.get(key).and_then(|v| v.as_str()),
         _ => None,
     }
+}
+
+/// Extracts a string parameter by positional array index or named object key.
+pub fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {
+    param_str_ref(params, idx, key).map(str::to_string)
 }
 
 /// Extracts a `u64` parameter by positional array index or named object key.
@@ -384,22 +389,29 @@ pub fn dispatch_core_rpc<H: PlatformRpcHost>(host: &H, req: &RpcRequest) -> Opti
                     "saveSessionDelta: missing delta payload".to_string(),
                 ));
             };
-            let raw = match delta {
-                Value::String(s) => s,
-                other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
-            };
             let durability = if req.method == "saveSessionDeltaSync" {
                 SessionSaveDurability::FullSync
             } else {
                 SessionSaveDurability::Autosave
             };
-            match host
-                .session_store()
-                .save_delta_raw_with_durability_and_preview(
-                    &raw,
-                    durability,
-                    host.session_preview_max_bytes(),
-                ) {
+            let preview_max_bytes = host.session_preview_max_bytes();
+            let result = match delta {
+                Value::String(raw) => host
+                    .session_store()
+                    .save_delta_raw_with_durability_and_preview(
+                        &raw,
+                        durability,
+                        preview_max_bytes,
+                    ),
+                other => host
+                    .session_store()
+                    .save_delta_value_with_durability_and_preview(
+                        &other,
+                        durability,
+                        preview_max_bytes,
+                    ),
+            };
+            match result {
                 Ok(SessionDeltaSaveOutcome::Committed { preview }) => {
                     host.on_session_saved(preview);
                     RpcResponse::ok(id, json!(true))
@@ -869,5 +881,133 @@ mod tests {
         assert!(stale_resp.ok);
         // Stale delta must NOT invoke on_session_saved.
         assert_eq!(host.saved_previews.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn save_session_delta_accepts_structured_object_and_legacy_string_payloads() {
+        let dir = tempdir().unwrap();
+        let host = MockHost::new(dir.path());
+        let structured_delta = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "t-obj",
+                "tabs": [
+                    {
+                        "id": "t-obj",
+                        "title": "big.md",
+                        "path": "",
+                        "isDirty": true,
+                        "cursorPos": 15,
+                        "hasBuffer": true,
+                        "contentRev": 2
+                    }
+                ]
+            },
+            "buffers": { "t-obj": "structured object content" },
+            "bufferRevs": { "t-obj": 2 },
+            "removeBuffers": []
+        });
+        let resp_obj =
+            dispatch_core_rpc(&host, &req("saveSessionDelta", json!([structured_delta]))).unwrap();
+        assert!(
+            resp_obj.ok,
+            "structured saveSessionDelta failed: {:?}",
+            resp_obj.error
+        );
+
+        let loaded1: Value =
+            serde_json::from_str(&host.session.load_raw().unwrap()).expect("valid json");
+        assert_eq!(loaded1["tabs"][0]["content"], "structured object content");
+        assert_eq!(loaded1["tabs"][0]["contentRev"], 2);
+        assert_eq!(loaded1["tabs"][0]["cursorPos"], 15);
+
+        // Structured object via saveSessionDeltaSync
+        let structured_sync = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "t-obj",
+                "tabs": [
+                    {
+                        "id": "t-obj",
+                        "title": "big.md",
+                        "path": "",
+                        "isDirty": true,
+                        "cursorPos": 21,
+                        "hasBuffer": true,
+                        "contentRev": 3
+                    }
+                ]
+            },
+            "buffers": { "t-obj": "structured sync content" },
+            "bufferRevs": { "t-obj": 3 },
+            "removeBuffers": []
+        });
+        let resp_sync = dispatch_core_rpc(
+            &host,
+            &req("saveSessionDeltaSync", json!([structured_sync])),
+        )
+        .unwrap();
+        assert!(
+            resp_sync.ok,
+            "structured saveSessionDeltaSync failed: {:?}",
+            resp_sync.error
+        );
+
+        // Legacy stringified payload remains supported
+        let legacy_str = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "t-obj",
+                "tabs": [
+                    {
+                        "id": "t-obj",
+                        "title": "big.md",
+                        "path": "",
+                        "isDirty": true,
+                        "cursorPos": 9,
+                        "hasBuffer": true,
+                        "contentRev": 4
+                    }
+                ]
+            },
+            "buffers": { "t-obj": "legacy string content" },
+            "bufferRevs": { "t-obj": 4 },
+            "removeBuffers": []
+        })
+        .to_string();
+        let resp_str =
+            dispatch_core_rpc(&host, &req("saveSessionDelta", json!([legacy_str]))).unwrap();
+        assert!(
+            resp_str.ok,
+            "legacy string saveSessionDelta failed: {:?}",
+            resp_str.error
+        );
+
+        let loaded2: Value =
+            serde_json::from_str(&host.session.load_raw().unwrap()).expect("valid json");
+        assert_eq!(loaded2["tabs"][0]["content"], "legacy string content");
+        assert_eq!(loaded2["tabs"][0]["contentRev"], 4);
+
+        // Invalid non-object value fails with SESSION_SAVE_FAILED
+        let resp_bad = dispatch_core_rpc(&host, &req("saveSessionDelta", json!([12345]))).unwrap();
+        assert!(!resp_bad.ok);
+        drop(dir);
+    }
+
+    #[test]
+    fn param_str_ref_borrows_from_array_and_object_params() {
+        let arr = json!(["dir", "png", "YWJj", 42]);
+        assert_eq!(param_str_ref(&arr, 2, "dataBase64"), Some("YWJj"));
+        assert_eq!(param_str_ref(&arr, 3, "num"), None);
+        assert_eq!(param_str_ref(&arr, 9, "missing"), None);
+        assert_eq!(param_str(&arr, 2, "dataBase64").as_deref(), Some("YWJj"));
+
+        let obj = json!({ "dataBase64": "YWJj", "count": 1 });
+        assert_eq!(param_str_ref(&obj, 2, "dataBase64"), Some("YWJj"));
+        assert_eq!(param_str_ref(&obj, 0, "count"), None);
+        assert_eq!(param_str_ref(&obj, 0, "missing"), None);
+        assert_eq!(param_str(&obj, 2, "dataBase64").as_deref(), Some("YWJj"));
+
+        assert_eq!(param_str_ref(&Value::Null, 0, "dataBase64"), None);
     }
 }

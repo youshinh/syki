@@ -72,24 +72,30 @@ pub fn trusted_llama_runtime_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-/// Resolves `bin_name` from [`trusted_llama_runtime_dirs`], rejecting symlinks that escape their trusted directory.
-pub fn resolve_llama_runtime_path_for(data_dir: Option<&Path>, bin_name: &str) -> Option<PathBuf> {
-    for dir in trusted_llama_runtime_dirs(data_dir) {
-        let candidate = dir.join(bin_name);
+/// Resolves `filename` from `dirs`, failing closed if canonicalization fails or a
+/// symlink escapes its trusted directory, and returning the canonicalized file path.
+pub(crate) fn resolve_in_trusted_dirs(dirs: &[PathBuf], filename: &str) -> Option<PathBuf> {
+    for dir in dirs {
+        let Ok(canonical_dir) = std::fs::canonicalize(dir) else {
+            continue;
+        };
+        let candidate = canonical_dir.join(filename);
         if !candidate.is_file() {
             continue;
         }
-        if let (Ok(canonical_dir), Ok(canonical_file)) = (
-            std::fs::canonicalize(&dir),
-            std::fs::canonicalize(&candidate),
-        ) {
-            if !canonical_file.starts_with(&canonical_dir) {
-                continue;
-            }
+        let Ok(canonical_file) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if canonical_file.starts_with(&canonical_dir) && canonical_file.is_file() {
+            return Some(canonical_file);
         }
-        return Some(candidate);
     }
     None
+}
+
+/// Resolves `bin_name` from [`trusted_llama_runtime_dirs`], rejecting symlinks that escape their trusted directory.
+pub fn resolve_llama_runtime_path_for(data_dir: Option<&Path>, bin_name: &str) -> Option<PathBuf> {
+    resolve_in_trusted_dirs(&trusted_llama_runtime_dirs(data_dir), bin_name)
 }
 
 /// Resolves `llama-server.exe` from [`trusted_llama_runtime_dirs`].
@@ -101,18 +107,10 @@ pub fn resolve_llama_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
 /// `syki-decision`, or `syki-ghost`) is still installed under `data_dir`.
 pub fn has_any_managed_local_model(data_dir: &Path) -> bool {
     let models_dir = data_dir.join("models");
-    let lite_and_diagram_files = [
-        crate::lite_sidecar::LITE_V7_MODEL_FILE,
-        crate::lite_sidecar::LITE_V7_MINI_MODEL_FILE,
-        crate::lite_sidecar::LITE_V6_MODEL_FILE,
-        crate::lite_sidecar::LITE_V5_MODEL_FILE,
-        "syki-lite-v5-Q4_K_M.gguf",
-        crate::lite_sidecar::LITE_V4_MODEL_FILE,
-        crate::lite_sidecar::LITE_V3_MODEL_FILE,
-        crate::lite_sidecar::DIAGRAM_MODEL_FILE,
-    ];
-    if lite_and_diagram_files
+    if crate::lite_sidecar::MANAGED_LITE_MODEL_FILES
         .iter()
+        .copied()
+        .chain(std::iter::once(crate::lite_sidecar::DIAGRAM_MODEL_FILE))
         .any(|f| models_dir.join(f).is_file() || data_dir.join(f).is_file())
     {
         return true;
@@ -1277,14 +1275,14 @@ mod tests {
         std::fs::write(&legacy_bin, b"legacy").unwrap();
         assert_eq!(
             resolve_llama_runtime_path(Some(&data_dir)),
-            Some(legacy_bin)
+            Some(std::fs::canonicalize(&legacy_bin).unwrap())
         );
 
         let shared_bin = rt_dir.join(LLAMA_RUNTIME_FILE);
         std::fs::write(&shared_bin, b"shared").unwrap();
         assert_eq!(
             resolve_llama_runtime_path(Some(&data_dir)),
-            Some(shared_bin)
+            Some(std::fs::canonicalize(&shared_bin).unwrap())
         );
 
         let _ = std::fs::remove_dir_all(&root);
@@ -1429,6 +1427,85 @@ mod tests {
             "runtime directory must be deleted when no managed model remains"
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_in_trusted_dirs_returns_canonical_path_and_fails_closed() {
+        let root = temp_test_dir("trusted-resolve");
+        let missing_dir = root.join("missing");
+        let trusted_dir = root.join("trusted");
+        let outside_dir = root.join("outside");
+        std::fs::create_dir_all(&trusted_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        // Missing directories and directory-instead-of-file entries are skipped.
+        let dir_as_bin = trusted_dir.join("bin.exe");
+        std::fs::create_dir_all(&dir_as_bin).unwrap();
+        assert_eq!(
+            resolve_in_trusted_dirs(&[missing_dir.clone(), trusted_dir.clone()], "bin.exe"),
+            None
+        );
+        std::fs::remove_dir(&dir_as_bin).unwrap();
+
+        // Traversal filename escaping the trusted directory is rejected (fail closed).
+        let outside_bin = outside_dir.join("escape.exe");
+        std::fs::write(&outside_bin, b"outside").unwrap();
+        assert_eq!(
+            resolve_in_trusted_dirs(std::slice::from_ref(&trusted_dir), "../outside/escape.exe"),
+            None
+        );
+
+        // Regular file inside trusted directory resolves to its canonicalized path.
+        let valid_bin = trusted_dir.join("valid.exe");
+        std::fs::write(&valid_bin, b"valid").unwrap();
+        assert_eq!(
+            resolve_in_trusted_dirs(&[missing_dir, trusted_dir], "valid.exe"),
+            Some(std::fs::canonicalize(&valid_bin).unwrap())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn has_any_managed_local_model_recognizes_all_managed_lite_and_diagram_files() {
+        let root = temp_test_dir("managed-local-model");
+        for (idx, filename) in crate::lite_sidecar::MANAGED_LITE_MODEL_FILES
+            .iter()
+            .copied()
+            .chain(std::iter::once(crate::lite_sidecar::DIAGRAM_MODEL_FILE))
+            .enumerate()
+        {
+            for in_models_dir in [true, false] {
+                let case_dir = root.join(format!(
+                    "case-{idx}-{}",
+                    if in_models_dir { "models" } else { "root" }
+                ));
+                let target_dir = if in_models_dir {
+                    case_dir.join("models")
+                } else {
+                    case_dir.clone()
+                };
+                std::fs::create_dir_all(&target_dir).unwrap();
+                assert!(
+                    !has_any_managed_local_model(&case_dir),
+                    "empty data_dir must not report a managed model"
+                );
+
+                let model_path = target_dir.join(filename);
+                std::fs::write(&model_path, b"stub-gguf").unwrap();
+                assert!(
+                    has_any_managed_local_model(&case_dir),
+                    "expected has_any_managed_local_model to detect {filename} (in_models_dir={in_models_dir})"
+                );
+
+                std::fs::remove_file(&model_path).unwrap();
+                assert!(
+                    !has_any_managed_local_model(&case_dir),
+                    "expected has_any_managed_local_model to return false after removing {filename}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }
