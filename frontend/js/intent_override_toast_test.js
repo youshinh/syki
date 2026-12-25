@@ -671,3 +671,93 @@ test('send_agent without active session preserves rawInstruction for staging/cop
   assert.equal(st.startLlmCalls.length, 1, 'Override must run Ask AI');
   assert.equal(st.history[0].correctedTo, 'ask_ai');
 });
+
+test('executeInlinePromptQuery ignores double-submit during async routing and restores buttons', async () => {
+  let releaseRoute;
+  const btnSend = { disabled: false, focus() {} };
+  const btnRetry = { disabled: false, focus() {} };
+  const sandbox = {
+    S: null,
+    console,
+    Date,
+    Math,
+    Promise,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Boolean,
+    Number,
+    JSON,
+    RegExp,
+    Error,
+    window: { backend: null, IntentRouter: null },
+    document: {},
+    setTimeout,
+    clearTimeout,
+    INLINE_REWRITE_PRESETS: [],
+    t: (k) => k,
+    ensureFeature: async () => { await new Promise((resolve) => { releaseRoute = resolve; }); },
+    getTab: () => ({ id: 1, title: 'notes.md', path: '/tmp/notes.md', content: 'hello', isDirty: false }),
+    isLlmConfigured: () => true,
+    refreshAskContext: () => true,
+    needsCloudConsent: () => false,
+    markAiChoiceMade: () => {},
+    closeInlinePromptBar: () => { sandbox.S.currentInlinePromptContext = null; },
+    showMessage: () => {},
+    setInlinePromptSetupState: () => {},
+    setInlinePromptChoiceState: () => {},
+    setInlinePromptError: () => {},
+    setInlinePromptConsent: () => {},
+    syncInlinePromptDiagramState: () => {},
+    checkDiagramModelInstalled: async () => false,
+    isJapanesePromptContext: () => false,
+    resolveInlineRewritePresetInstruction: () => '',
+    editorForTab: () => ({ value: 'hello', selectionStart: 0, selectionEnd: 0, setSelectionRange() {} }),
+    trimmedSpan: (_v, s, e) => ({ start: s, end: e }),
+    holdsWaitingAnchor: () => false,
+    insertTransientLlmAnchor: () => {},
+    uniqueAnchorLabel: (_id, label) => label,
+    genReqId: (p) => p + '1',
+    resolveRoutedTextModelAsync: async (o) => ({ cfg: {}, prompt: o.promptPayload, by: 'default' }),
+    resolveSlotForCfg: () => 'default',
+    applyNerveRoutingToPrompt: async (o) => ({ promptPayload: o.promptPayload, injectedNerves: [], nerveVersion: null, slot: 'default' }),
+    preparePromptWithPiiMaskAsync: async (p) => ({ cancelled: false, prompt: p, mappings: [] }),
+    insertTextWithUndo: () => {},
+    renderTabs: () => {},
+    updateLineNumbers: () => {},
+    updateSecondaryLineNumbers: () => {},
+    updateStatusBar: () => {},
+    tabUndoHistory: null,
+    startLlmTaskCalls: 0,
+    startLlmTask: async () => { sandbox.startLlmTaskCalls++; return 'llm_1'; }
+  };
+  sandbox.S = {
+    currentInlinePromptContext: {
+      tabId: 1,
+      target: { kind: 'note', text: 'hello', start: 0, end: 5 },
+      insertPos: 5,
+      mode: 'ask',
+      diagramMode: false
+    },
+    inlinePromptInput: { value: 'Summarize this note', focus() {} },
+    btnInlinePromptSend: btnSend,
+    btnInlinePromptRetry: btnRetry,
+    config: { general: { language: 'en', aiChoiceMade: true }, text: {}, action: { enabled: false } }
+  };
+  vm.runInNewContext(`${execFnSrc}\nthis.executeInlinePromptQuery = executeInlinePromptQuery;`, sandbox);
+
+  const p1 = sandbox.executeInlinePromptQuery();
+  assert.equal(sandbox.S.isInlinePromptSubmitting, true, 'lock must engage synchronously before first await');
+  assert.equal(btnSend.disabled, true, 'send button must be disabled while submitting');
+  assert.equal(btnRetry.disabled, true, 'retry button must be disabled while submitting');
+  const p2 = sandbox.executeInlinePromptQuery();
+
+  releaseRoute();
+  await Promise.all([p1, p2]);
+  assert.equal(sandbox.startLlmTaskCalls, 1, 'double-submit must dispatch startLlmTask only once');
+  assert.equal(sandbox.S.isInlinePromptSubmitting, false, 'lock must reset after completion');
+  assert.equal(btnSend.disabled, false, 'send button must be re-enabled after completion');
+  assert.equal(btnRetry.disabled, false, 'retry button must be re-enabled after completion');
+});
