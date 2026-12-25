@@ -1874,6 +1874,13 @@
       apiKey: (document.getElementById('cfg-thinking-key')?.value || '').trim(),
       maxOutputChars: readPositiveOrZero('cfg-thinking-max-output')
     };
+    const saveCascadeEl = document.getElementById('cfg-cascade-enabled');
+    if (saveCascadeEl) {
+      S.config.cascade = {
+        ...(S.config.cascade || {}),
+        enabled: !!saveCascadeEl.checked
+      };
+    }
 
     S.config.autocomplete.enabled = document.getElementById('cfg-auto-enabled').checked;
     S.config.autocomplete.baseUrl = document.getElementById('cfg-auto-base-url').value.trim() || 'http://localhost:11434';

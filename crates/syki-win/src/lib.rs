@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod assets_store;
+pub mod cascade_router;
 pub mod clipboard;
 #[cfg(test)]
 mod css_minify;

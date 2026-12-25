@@ -4,6 +4,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use syki_core::rpc::{RpcRequest, RpcResponse};
 use syki_core::rpc_router::{param_json_str, param_str, param_u64};
+use syki_core::storage::ConfigStore;
 
 use crate::host_lifecycle::TaskGuardToken;
 use crate::llm;
@@ -83,10 +84,36 @@ fn handle_fetch_models(_state: &CoreState, req: &RpcRequest) -> RpcResponse {
     }
 }
 
+fn inject_cascade_config_if_enabled(state: &CoreState, config_json: String) -> String {
+    let Ok(raw) = state.config_store().load_raw() else {
+        return config_json;
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+        return config_json;
+    };
+    let Some(cascade_val) = root.get("cascade") else {
+        return config_json;
+    };
+    if cascade_val.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return config_json;
+    }
+    let mut cfg_val = serde_json::from_str::<Value>(&config_json)
+        .ok()
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    if let Some(obj) = cfg_val.as_object_mut() {
+        obj.entry("cascade").or_insert_with(|| cascade_val.clone());
+    }
+    serde_json::to_string(&cfg_val).unwrap_or(config_json)
+}
+
 fn handle_query_llm_async(state: &CoreState, req: &RpcRequest) -> RpcResponse {
     let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
     let prompt = param_str(&req.params, 1, "prompt").unwrap_or_default();
-    let config_json = param_str(&req.params, 2, "config").unwrap_or_default();
+    let config_json = inject_cascade_config_if_enabled(
+        state,
+        param_str(&req.params, 2, "config").unwrap_or_default(),
+    );
     let sender = state.clone_event_sender();
     llm::query_llm_async_cancellable_with_data_dir(
         req_id,

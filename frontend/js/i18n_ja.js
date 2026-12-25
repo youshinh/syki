@@ -1704,6 +1704,7 @@
     tierHintFast: "短い入力（300字以下）やコマンド生成を高速に処理します。",
     tierHintThinking: "長文（1500字以上）や複雑な推論が必要なときに自動で切り替わります。",
     tierLimitsSummary: "詳細設定（文字数上限）",
+    cascadeEnabledLabel: "2B/4B カスケードを有効化（12GB VRAM 推奨・既定 OFF）",
     tierAdvancedOverrideSummary: "詳細設定（文字数上限・別接続先）",
     fastProviderLabel: "軽量プロバイダ:",
     thinkingProviderLabel: "思考プロバイダ:",

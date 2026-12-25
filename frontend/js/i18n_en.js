@@ -1704,6 +1704,7 @@
     tierHintFast: "Processes short inputs (under 300 chars) and commands quickly.",
     tierHintThinking: "Automatically selected for long inputs (1500+ chars) or complex reasoning.",
     tierLimitsSummary: "Advanced (Character limit)",
+    cascadeEnabledLabel: "Enable 2B/4B cascade (12GB VRAM recommended, default OFF)",
     tierAdvancedOverrideSummary: "Advanced (Character limits & custom endpoint)",
     fastProviderLabel: "Fast Provider:",
     thinkingProviderLabel: "Thinking Provider:",
