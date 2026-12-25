@@ -503,6 +503,39 @@ async function run() {
     console.log('PASS: executeCliFilter verdict=ask cancel path does not approve and reopens bar in warn state');
   }
 
+  // 9. generateAiCliCommand guards against double-submit during async ensureFeature/cloud consent
+  {
+    const h = createCliSandbox({
+      config: {
+        general: { language: 'en', cloudConsent: {} },
+        text: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' },
+        cli: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test-secret-key-9999' },
+      },
+      confirmResult: false,
+    });
+    let releaseEnsure;
+    let ensureCalls = 0;
+    h.sandbox.window.LlmError = undefined;
+    h.sandbox.ensureFeature = async (name) => {
+      ensureCalls++;
+      await new Promise((resolve) => { releaseEnsure = resolve; });
+      if (name === 'ai') h.sandbox.window.LlmError = LlmError;
+    };
+
+    const p1 = h.sandbox.generateAiCliCommand();
+    assert.strictEqual(h.sandbox.isAiCliGenerating, true, 'isAiCliGenerating must be set before awaiting ensureFeature');
+    const p2 = h.sandbox.generateAiCliCommand();
+    assert.strictEqual(ensureCalls, 1, 'double-submit during ensureFeature must not invoke ensureFeature twice');
+
+    releaseEnsure();
+    await Promise.all([p1, p2]);
+    assert.strictEqual(h.confirmCalls.length, 1, 'double-submit must open cloud consent modal only once');
+    assert.strictEqual(h.confirmCalls[0].inputDisabledAtPrompt, false, 'input remains enabled at consent prompt');
+    assert.strictEqual(h.sandbox.isAiCliGenerating, false, 'isAiCliGenerating must reset after cancel');
+    assert.strictEqual(h.backendGenerateCalls.length, 0, 'canceling must not dispatch backend call');
+    console.log('PASS: generateAiCliCommand blocks double-submit during ensureFeature/consent and resets cleanly');
+  }
+
   console.log('\nALL cli_bar_safeguards_test assertions PASSED.');
 }
 

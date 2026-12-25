@@ -2447,6 +2447,14 @@
 
   async function executeInlinePromptQuery(overrideOpts) {
     if (!S.currentInlinePromptContext) return;
+    if (S.isInlinePromptSubmitting) return;
+    S.isInlinePromptSubmitting = true;
+    const _prevSendDisabled = S.btnInlinePromptSend ? !!S.btnInlinePromptSend.disabled : false;
+    const _prevRetryDisabled = S.btnInlinePromptRetry ? !!S.btnInlinePromptRetry.disabled : false;
+    let _keepSendDisabled = false;
+    if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = true;
+    if (S.btnInlinePromptRetry) S.btnInlinePromptRetry.disabled = true;
+    try {
     await ensureFeature('ai');
     const ctx = S.currentInlinePromptContext;
     const bypassIntentRouter = !!(overrideOpts && typeof overrideOpts === 'object' && overrideOpts.bypassIntentRouter === true) || !!ctx.bypassIntentRouter;
@@ -2678,6 +2686,7 @@
       if (bypassIntentRouter && typeof S.inlinePromptBar !== 'undefined' && S.inlinePromptBar) S.inlinePromptBar.classList.remove('hidden');
       setInlinePromptChoiceState(false);
       setInlinePromptSetupState(true);
+      _keepSendDisabled = true;
       if (S.btnInlinePromptSetup) S.btnInlinePromptSetup.focus();
       return;
     }
@@ -2972,6 +2981,11 @@
           })
         }
       });
+    }
+    } finally {
+      S.isInlinePromptSubmitting = false;
+      if (S.btnInlinePromptSend && !_keepSendDisabled && S.btnInlinePromptSend.disabled === true) S.btnInlinePromptSend.disabled = _prevSendDisabled;
+      if (S.btnInlinePromptRetry && S.btnInlinePromptRetry.disabled === true) S.btnInlinePromptRetry.disabled = _prevRetryDisabled;
     }
   }
 
@@ -3559,6 +3573,9 @@
       return;
     }
 
+    isAiCliGenerating = true;
+    updateCliFilterBarModeUI();
+
     const textCfg = S.config.text || {};
     const cliBaseUrl = (S.config.cli && S.config.cli.baseUrl) || textCfg.baseUrl || 'http://localhost:11434';
     const effectiveCliConfig = {
@@ -3568,6 +3585,7 @@
       systemPrompt: (S.config.cli && S.config.cli.systemPrompt) || ''
     };
 
+    try {
     if (!window.LlmError && typeof ensureFeature === 'function') {
       await ensureFeature('ai');
     }
@@ -3587,8 +3605,6 @@
       }
     }
 
-    isAiCliGenerating = true;
-    updateCliFilterBarModeUI();
     if (S.cliFilterInput) S.cliFilterInput.disabled = true;
     const reqID = genReqId('aicli_');
     activeAiCliGenReqId = reqID;
@@ -3716,6 +3732,12 @@
         showMessage(t('cliError', { err: friendlyErr }), 5000, { important: true });
       }
       if (!cliSuspendedOnErr && S.cliFilterInput) S.cliFilterInput.focus();
+    }
+    } finally {
+      if (isAiCliGenerating) {
+        isAiCliGenerating = false;
+        updateCliFilterBarModeUI();
+      }
     }
   }
 
