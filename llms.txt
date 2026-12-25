@@ -1,0 +1,67 @@
+# syki
+
+> Fast Windows/macOS-native (Rust + WebView2/WKWebView) Markdown scratchpad, daily scrap inbox, and local-first AI workflow platform. External AI agents control syki via `syki-cli`, Named Pipe JSON-RPC, and isolated Web Worker plugins (`apiVersion: 1`).
+
+## Quick Start for AI Agents
+
+- Check running instance & effective paths: `syki-cli info`
+- Pipe stdin to daily scrap: `<command> | syki-cli`
+- Read/write active editor buffer: `syki-cli buffer get|set|append`
+- Control window & UI state: `syki-cli ui activate|hide|state|set '{"preview":"side"}'|panel <name>`
+- Invoke an `exposeRpc: true` plugin command headlessly (auto-reattaches from tray without stealing focus):
+  `syki-cli plugin run <command_id> --args '{"key":"value"}'` (add `--show` to focus window)
+- Validate a plugin before handoff (both must exit `0`):
+  `syki-cli plugin check <path/to/plugin.js>`
+  `node --input-type=module --check < <path/to/plugin.js>`
+
+## Paths & Precedence
+
+1. **Portable (wins)**: `<exe_dir>/user.css`, `<exe_dir>/plugins/<id>/plugin.js`
+2. **User data**: `%APPDATA%\syki-sok\` (override with `SYKI_DATA_DIR`, isolate pipe with `SYKI_INSTANCE_ID`, default instance `syki-sok-main`)
+3. **Direct Named Pipe JSON-RPC**: `<data_dir>/ipc-session.json` provides `{ "pid", "pipe_name", "token" }`. Use snake_case params: `plugin.run` expects `command_id` & `args`; `plugin.status` / `plugin.reload` expect `plugin_id`.
+4. **Trust & Allowlist**: `<data_dir>/trust-registry.json` (SHA-256 plugin approval, granted permissions, `exec.shell` allowed programs, PTY approval).
+
+## Plugin Authoring Rules (Isolated Web Worker, `apiVersion: 1`)
+
+- Export `default { id, name, apiVersion: 1, permissions: [...], init(syki) {} }` (ESM only; no CommonJS `module.exports`).
+- Plugins run inside an **isolated Web Worker**: `window`, `document`, `fetch`, `localStorage`, and `chrome.webview` are blocked.
+- **All host RPC calls return a `Promise` — always `await`** (`syki.editor.getSelection()`, `syki.editor.getText()`, `syki.ui.getTheme()`, `syki.sys.stripSecrets()`, `syki.sys.storage.get()`).
+- **Panels (`ui.mountPanel`)**: use declarative descriptors (`nodes` / `node` / `template` / `styleCss`) and `panelHandle.update({ nodes })` inside Shadow DOM. Do **not** pass a `render(root)` DOM callback.
+- **Allowed `permissions`**: `llm`, `decision`, `voice`, `meeting`, `vision`, `image` (also covers `exec.render.*` alongside `vision`), `semantic`, `pty`, `shell:<prog>`.
+- **Zero raw colors / external network**: use `tokens.css` semantic CSS vars only; external `http://`, `https://`, `ws://`, `wss://` loads are blocked by CSP.
+
+## `syki-cli` Subcommands
+
+- `info` — version, `dataDir`, `instanceId`, `pipeName`, `ipcActive`
+- `buffer get|set|append` — active or specified tab text (`-` reads stdin)
+- `tab list|new|open|switch|close|pdf` — tab management & CDP PDF export
+- `ui activate|hide|new-tab|open|state|set|panel` — window & layout control (`preview: "off"|"full"|"side"`, `split`, `zen`)
+- `scrap dir|append|search` — daily scrap management & full-text search
+- `ocr run <image>` (alias: `ocr <image>`) — synchronous Vision LLM OCR
+- `speech status` — local STT runtime/model status
+- `pty list|presets` — built-in ConPTY sessions & presets
+- `config get|set` — schema-validated `config.json` access (`text.*`, `textFast.*`, `textThinking.*`, `action.*`, `autocomplete.*`, `vision.*`, `image.*`, `voice.*`, `whisper.*`, `cli.*`, `semantic.*`, `general.*`, `appearance.*`, `scraps.*`, `shortcuts.*`)
+- `plugin check|list|status|reload|run` — plugin validation, health, hot reload, and headless RPC execution
+
+## Recovery & Reset (Preserve `scraps/`!)
+
+- Skip all extensions temporarily: `syki.exe --safe-mode`
+- Reset custom CSS: remove active `user.css` and `<data_dir>/qc-theme-cache.json`
+- Reset plugin trust/allowlist: remove `<data_dir>/trust-registry.json`
+- Reset app config / tabs / semantic index: remove `config.json`, `session.json`, or `semindex/` as needed (never delete `scraps/`).
+
+## Documentation & Bundled Resources
+
+- [Skill Entrypoint](skills/syki/SKILL.md): Token-lean agent skill for operating, configuring, troubleshooting, and extending syki.
+- [CLI & JSON-RPC Reference](skills/syki/references/cli-jsonrpc-pipeline.md): Full `syki-cli` and Named Pipe JSON-RPC specification.
+- [Config & CSS Reference](skills/syki/references/config-and-css.md): `config.json` schema, `user.css` hooks, `@media print`, and `QcTheme`.
+- [Usage & Shortcuts Reference](skills/syki/references/usage-and-shortcuts.md): Features, shortcuts, and non-destructive reset steps.
+- [Plugin Recipes](skills/syki/references/real-world-recipes.md): 12 verified recipes and 4 official sample plugins.
+- [TypeScript API Contract](skills/syki/syki-api.d.ts): Exact `SykiAPI`, `SykiEventMap`, `ActionHandle`, and `PolicyDecision` types.
+
+## Official Sample Plugins (`examples/plugins/`)
+
+- `examples/plugins/translate-bar/plugin.js` — settings-linked translation bar with `ghost_diff` confirmation (`llm`).
+- `examples/plugins/voice-to-diagram/plugin.js` — voice → `flow.decide` → Mermaid → PNG asset insertion (`llm`, `decision`, `voice`, `image`).
+- `examples/plugins/local-rag-panel/plugin.js` — declarative Shadow DOM side panel with semantic RAG search (`llm`, `semantic`).
+- `examples/plugins/gemini-media/plugin.js` — PDF/Video/YouTube analysis, diarized transcription, and TTS via `gemini-api` CLI (`shell:gemini-api`).
