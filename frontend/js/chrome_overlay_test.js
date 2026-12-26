@@ -978,7 +978,8 @@ function makeLayoutEl(id, rect, hidden) {
       paddingTop: '',
       display: '',
       setProperty(k, v) { props.set(k, v); },
-      getPropertyValue(k) { return props.get(k) || ''; }
+      getPropertyValue(k) { return props.get(k) || ''; },
+      removeProperty(k) { props.delete(k); }
     },
     classList: createMockClassList(classes),
     setAttribute(k, v) { attrs.set(k, String(v)); },
@@ -2123,6 +2124,112 @@ function makeLayoutEl(id, rect, hidden) {
     assert.strictEqual(resizeListeners.length, 0, 'window resize listener removed when all voice bars close');
 
     console.log('PASS: ChromeOverlay.createTopLayout measures visible voice bars, stacks dynamically, and detaches watchers when closed.');
+  }
+
+  // 9. Palette dialogs (.quick-pick-modal inside #quick-pick-modal / #scraps-search-modal): top-toast clearance, resize wrap recalculation, and cleanup on toast dismiss
+  {
+    const statusBar = makeLayoutEl('status-bar', { left: 0, right: 1280, top: 696, bottom: 720, width: 1280, height: 24 }, false);
+    const header = makeLayoutEl('header', { left: 0, right: 1280, top: 0, bottom: 38, width: 1280, height: 38 }, false);
+    const toast = makeLayoutEl('floating-toast', { left: 480, right: 800, top: 12, bottom: 46, width: 320, height: 34 }, false);
+
+    // #quick-pick-modal in Zen mode (natural top = 15px)
+    const quickPickDialog = makeLayoutEl('quick-pick-dialog', { left: 360, right: 920, top: 15, bottom: 315, width: 560, height: 300 }, false);
+    const quickPickModal = makeLayoutEl('quick-pick-modal', { left: 0, right: 1280, top: 0, bottom: 720, width: 1280, height: 720 }, true);
+    quickPickModal.classList.add('modal-backdrop');
+    quickPickModal.querySelector = (sel) => (sel === '.quick-pick-modal' ? quickPickDialog : null);
+
+    // #scraps-search-modal in normal mode (natural top = 54px)
+    const scrapsDialog = makeLayoutEl('scraps-search-dialog', { left: 40, right: 600, top: 54, bottom: 414, width: 560, height: 360 }, false);
+    const scrapsModal = makeLayoutEl('scraps-search-modal', { left: 0, right: 640, top: 0, bottom: 480, width: 640, height: 480 }, true);
+    scrapsModal.classList.add('modal-backdrop');
+    scrapsModal.querySelector = (sel) => (sel === '.quick-pick-modal' ? scrapsDialog : null);
+
+    const allDialogs = [quickPickModal, scrapsModal];
+    const resizeListeners = [];
+    const win = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener(type, fn) { if (type === 'resize') resizeListeners.push(fn); },
+      removeEventListener(type, fn) {
+        if (type === 'resize') {
+          const idx = resizeListeners.indexOf(fn);
+          if (idx >= 0) resizeListeners.splice(idx, 1);
+        }
+      }
+    };
+    const doc = {
+      body: { id: 'body' },
+      documentElement: { style: { setProperty() {} } },
+      getElementById(id) {
+        return ({ 'status-bar': statusBar, header, 'floating-toast': toast })[id] || null;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes(':not(.hidden)')) return allDialogs.filter((d) => !d.classList.contains('hidden'));
+        if (sel.includes('.modal-backdrop')) return allDialogs;
+        return [];
+      }
+    };
+
+    const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null, MutationObserver: null });
+    bl.start();
+
+    // Open #quick-pick-modal in Zen mode: neededTop = 12 + 34 + 8 = 54px > 15px
+    quickPickModal.classList.remove('hidden');
+    bl.recalculate();
+    assert.strictEqual(toast.getAttribute('data-modal-anchor'), 'top', 'quick-pick-modal top-anchors toast');
+    assert.strictEqual(quickPickModal.getAttribute('data-toast-clearance'), 'top', 'quick-pick-modal receives top toast clearance');
+    assert.strictEqual(quickPickModal.style.getPropertyValue('--toast-top-clearance'), '54px', 'quick-pick-modal sets --toast-top-clearance to neededTop');
+    assert.strictEqual(quickPickModal.style.paddingTop, '', 'quick-pick-modal does not mutate flex paddingTop');
+
+    // Repeated recalculate after CSS shifts palette down to top=54 stays stable (no oscillation)
+    quickPickDialog.setRect({ left: 360, right: 920, top: 54, bottom: 354, width: 560, height: 300 });
+    bl.recalculate();
+    assert.strictEqual(quickPickModal.getAttribute('data-toast-clearance'), 'top', 'palette clearance stays stable after shifting down');
+    assert.strictEqual(quickPickModal.style.getPropertyValue('--toast-top-clearance'), '54px', '--toast-top-clearance stays stable without oscillation');
+
+    // Resize to narrow 640x480 with a two-line wrapped toast (height=50 -> neededTop=70)
+    win.innerWidth = 640;
+    win.innerHeight = 480;
+    toast.setRect({ left: 160, right: 480, top: 12, bottom: 62, width: 320, height: 50 });
+    quickPickDialog.setRect({ left: 40, right: 600, top: 54, bottom: 354, width: 560, height: 300 });
+    assert.strictEqual(resizeListeners.length, 1, 'start() registers window resize listener');
+    resizeListeners[0]();
+    assert.strictEqual(quickPickModal.getAttribute('data-toast-clearance'), 'top', 'resize keeps clearance active for wrapped toast');
+    assert.strictEqual(quickPickModal.style.getPropertyValue('--toast-top-clearance'), '70px', 'resize updates --toast-top-clearance for wrapped two-line toast');
+
+    // Toast hides -> clearance and custom property are cleaned up immediately
+    toast.classList.add('hidden');
+    bl.recalculate();
+    assert.strictEqual(quickPickModal.getAttribute('data-toast-clearance'), null, 'hiding toast removes data-toast-clearance');
+    assert.strictEqual(quickPickModal.style.getPropertyValue('--toast-top-clearance'), '', 'hiding toast removes --toast-top-clearance');
+
+    // Switch to #scraps-search-modal at 640x480 normal mode (natural top = 54px)
+    quickPickModal.classList.add('hidden');
+    scrapsModal.classList.remove('hidden');
+    toast.classList.remove('hidden');
+    // Two-line wrapped toast (height=50 -> neededTop=70 > 54) triggers clearance
+    bl.recalculate();
+    assert.strictEqual(scrapsModal.getAttribute('data-toast-clearance'), 'top', 'scraps-search-modal receives clearance for wrapped toast at 640x480');
+    assert.strictEqual(scrapsModal.style.getPropertyValue('--toast-top-clearance'), '70px', 'scraps-search-modal sets --toast-top-clearance to 70px');
+
+    // Toast shrinks back to single line (height=34 -> neededTop=54 <= natural top 54) -> clearance removed
+    toast.setRect({ left: 160, right: 480, top: 12, bottom: 46, width: 320, height: 34 });
+    scrapsDialog.setRect({ left: 40, right: 600, top: 54, bottom: 414, width: 560, height: 360 });
+    bl.recalculate();
+    assert.strictEqual(scrapsModal.getAttribute('data-toast-clearance'), null, 'non-overlapping toast clears data-toast-clearance');
+    assert.strictEqual(scrapsModal.style.getPropertyValue('--toast-top-clearance'), '', 'non-overlapping toast clears --toast-top-clearance');
+
+    // Closing #scraps-search-modal while cleared also cleans up
+    toast.setRect({ left: 160, right: 480, top: 12, bottom: 62, width: 320, height: 50 });
+    bl.recalculate();
+    assert.strictEqual(scrapsModal.getAttribute('data-toast-clearance'), 'top');
+    scrapsModal.classList.add('hidden');
+    bl.recalculate();
+    assert.strictEqual(scrapsModal.getAttribute('data-toast-clearance'), null, 'closing scraps-search-modal clears data-toast-clearance');
+    assert.strictEqual(scrapsModal.style.getPropertyValue('--toast-top-clearance'), '', 'closing scraps-search-modal clears --toast-top-clearance');
+
+    bl.stop();
+    console.log('PASS: bottomLayout offsets .quick-pick-modal dialogs below active top-anchored toasts, recalculates on resize, and cleans up on dismiss.');
   }
 
   console.log('\nAll chrome_overlay tests PASSED!');
