@@ -10,7 +10,7 @@
   // 'timeout', 'rate' (429 / quota), 'server' (5xx), 'other'. status is the HTTP status when the line carries one.
   function classify(errorText) {
     const s = String(errorText == null ? '' : errorText);
-    const m = s.match(/\((\d{3})\)/) || s.match(/\bstatus(?: code)?[:= ]+(\d{3})\b/i);
+    const m = s.match(/\((\d{3})\)/) || s.match(/\bstatus(?: code)?[:= ]+(\d{3})\b/i) || s.match(/\bHTTP\s+(\d{3})\b/i);
     const status = m ? parseInt(m[1], 10) : null;
 
     if (status === 401 || status === 403 || /api key|apikey|unauthori[sz]ed|invalid[_ ]?key|permission denied|forbidden/i.test(s)) {
@@ -28,7 +28,7 @@
     if (/timeout|timed out|deadline exceeded|タイムアウト|秒以内|終わりませんでした/i.test(s)) {
       return { kind: 'timeout', status: status };
     }
-    if (/接続エラー|connectex|connection refused|actively refused|dial tcp|no such host|network is unreachable|connection reset|unexpected eof|\bEOF\b|refused/i.test(s)) {
+    if (/接続エラー|connectex|connection refused|actively refused|dial tcp|no such host|network is unreachable|network error|failed to fetch|connection reset|unexpected eof|\bEOF\b|refused/i.test(s)) {
       return { kind: 'conn', status: status };
     }
     return { kind: 'other', status: status };
