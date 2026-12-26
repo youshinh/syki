@@ -8506,6 +8506,26 @@
 
   function isCloudEndpoint(cfg) {
     const c = cfg || (config && config.text) || {};
+    const cascade = (c && c.cascade && typeof c.cascade === 'object')
+      ? c.cascade
+      : (typeof config !== 'undefined' && config && config.cascade);
+    if (cascade && cascade.enabled === true) {
+      const endpoints = [cascade.fastEndpoint, cascade.strongEndpoint];
+      for (let i = 0; i < endpoints.length; i++) {
+        const ep = String(endpoints[i] == null ? '' : endpoints[i]).trim();
+        if (!ep) continue;
+        try {
+          const parsed = new URL(ep);
+          const proto = parsed.protocol.toLowerCase();
+          const host = parsed.hostname.toLowerCase();
+          if ((proto !== 'http:' && proto !== 'https:') || !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]')) {
+            return true;
+          }
+        } catch (_) {
+          return true;
+        }
+      }
+    }
     const provider = String(c.provider || '').trim().toLowerCase();
     if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
       return false;
