@@ -201,7 +201,7 @@
     }
 
     function attach(id, spec) {
-      const bar = Object.assign({ id: id, statusTimer: null, lastPayload: null }, spec);
+      const bar = Object.assign({ id: id, statusTimer: null, lastPayload: null, lastPartialSpan: null }, spec);
       bars[id] = bar;
       const btn = doc.createElement('button');
       btn.type = 'button';
@@ -300,6 +300,7 @@
       }
       if (active !== a || a.discard) return;
       bar.lastPayload = null;
+      bar.lastPartialSpan = null;
       const preferLocalMime = cfg.engine === 'whisper-local' && (!preflight || preflight.localReady !== false);
 
       let stream;
@@ -465,10 +466,12 @@
       if (!a || (id && a.id !== id)) {
         if (id && bars[id]) {
           bars[id].lastPayload = null;
+          bars[id].lastPartialSpan = null;
           setStatus(bars[id], '');
         } else if (!id) {
           Object.keys(bars).forEach((barId) => {
             bars[barId].lastPayload = null;
+            bars[barId].lastPartialSpan = null;
             setStatus(bars[barId], '');
           });
         }
@@ -481,6 +484,7 @@
       const bar = bars[a.id];
       if (bar) {
         bar.lastPayload = null;
+        bar.lastPartialSpan = null;
         setStatus(bar, '');
         paint(a.id);
       }
@@ -511,7 +515,7 @@
       const bar = bars[a.id];
       if (err || errorCode) {
         if (said && bar) {
-          if (bar.input) insertText(bar.input, said);
+          if (bar.input) bar.lastPartialSpan = insertText(bar.input, said, bar.lastPartialSpan);
           if (typeof bar.onText === 'function') bar.onText();
         }
         const failureInput = errorCode ? { code: errorCode, message: err || '' } : err;
@@ -520,8 +524,12 @@
       }
       if (!said) { finish(a.id, t('barVoiceNoSpeech'), 'error', { recovery: true }); return true; }
       if (a.timer) { clearT(a.timer); a.timer = null; }
-      if (bar) bar.lastPayload = null;
-      if (bar && bar.input) insertText(bar.input, said);
+      const prevPartialSpan = bar ? bar.lastPartialSpan : null;
+      if (bar) {
+        bar.lastPayload = null;
+        bar.lastPartialSpan = null;
+      }
+      if (bar && bar.input) insertText(bar.input, said, prevPartialSpan);
       finish(a.id, '', '');
       if (bar) {
         setStatus(bar, t('barVoiceDone'));
@@ -532,14 +540,30 @@
     }
 
     // At the caret, or after what is there with a space between; the caret ends after it. An input event, so that the bar sees typing.
-    function insertText(input, said) {
+    function insertText(input, said, replaceSpan) {
       const v = String(input.value || '');
-      let start = typeof input.selectionStart === 'number' ? input.selectionStart : v.length;
-      let end = typeof input.selectionEnd === 'number' ? input.selectionEnd : v.length;
-      const hasFocus = doc.activeElement === input;
-      if (!hasFocus || (start === 0 && end === 0 && v.length > 0)) { start = v.length; end = v.length; } // not being typed in: after the text
-      const before = v.slice(0, start);
-      const after = v.slice(end);
+      let before;
+      let after;
+      if (
+        replaceSpan &&
+        typeof replaceSpan.start === 'number' &&
+        typeof replaceSpan.end === 'number' &&
+        typeof replaceSpan.text === 'string' &&
+        replaceSpan.start >= 0 &&
+        replaceSpan.end >= replaceSpan.start &&
+        replaceSpan.end <= v.length &&
+        v.slice(replaceSpan.start, replaceSpan.end) === replaceSpan.text
+      ) {
+        before = v.slice(0, replaceSpan.start);
+        after = v.slice(replaceSpan.end);
+      } else {
+        let start = typeof input.selectionStart === 'number' ? input.selectionStart : v.length;
+        let end = typeof input.selectionEnd === 'number' ? input.selectionEnd : v.length;
+        const hasFocus = doc.activeElement === input;
+        if (!hasFocus || (start === 0 && end === 0 && v.length > 0)) { start = v.length; end = v.length; } // not being typed in: after the text
+        before = v.slice(0, start);
+        after = v.slice(end);
+      }
       const CJK_OR_FULLWIDTH_RE = /[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
       function needsSpaceBetween(left, right) {
         if (!left || !right) return false;
@@ -551,11 +575,13 @@
       }
       const lead = needsSpaceBetween(before, said) ? ' ' : '';
       const tail = needsSpaceBetween(said, after) ? ' ' : '';
-      input.value = before + lead + said + tail + after;
+      const inserted = lead + said + tail;
+      input.value = before + inserted + after;
       const caret = (before + lead + said).length;
       try { input.setSelectionRange(caret, caret); } catch (e) { /* ignore */ }
       try { input.dispatchEvent(new win.Event('input', { bubbles: true })); } catch (e) { /* ignore */ }
       try { input.focus(); } catch (e) { /* ignore */ }
+      return { start: before.length, end: before.length + inserted.length, text: inserted };
     }
 
     function refresh() { Object.keys(bars).forEach(paint); }
