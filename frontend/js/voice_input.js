@@ -2079,7 +2079,8 @@
 
   function handleKeydown(event) {
     if (!recording) return false;
-    if (event && event.key === 'Escape') {
+    if (!event || event.isComposing || event.keyCode === 229) return false;
+    if (event.key === 'Escape') {
       abort();
       return true;
     }
