@@ -268,11 +268,37 @@ const ymd = (y, m, d) => `${String(y).padStart(4, '0')}-${String(m).padStart(2, 
 (function testEmptyMessageKey() {
   assert.strictEqual(SF.emptyMessageKey(null, false), 'scrapsSearchEmpty', 'no text typed: the usual invitation, filter or not');
   assert.strictEqual(SF.emptyMessageKey({ tags: ['a'] }, false), 'scrapsSearchEmpty');
+  assert.strictEqual(SF.emptyMessageKey(null, false, 'scraps'), 'scrapsSearchEmpty');
+  assert.strictEqual(SF.emptyMessageKey(null, false, 'folder'), 'scrapsSearchEmptyFolder');
+  assert.strictEqual(SF.emptyMessageKey({ tags: ['a'] }, false, 'folder'), 'scrapsSearchEmptyFolder');
+  assert.strictEqual(SF.emptyMessageKey(null, false, 'all'), 'scrapsSearchEmptyAll');
+  assert.strictEqual(SF.emptyMessageKey({ tags: ['a'] }, false, 'all'), 'scrapsSearchEmptyAll');
+  assert.strictEqual(SF.emptyMessageKey(null, false, 'unknown'), 'scrapsSearchEmpty', 'unknown scope falls back to scraps');
   assert.strictEqual(SF.emptyMessageKey(null, true), 'scrapsSearchNoResults', 'text typed, no filter: the usual sentence');
   assert.strictEqual(SF.emptyMessageKey(undefined, true), 'scrapsSearchNoResults');
+  assert.strictEqual(SF.emptyMessageKey(null, true, 'scraps'), 'scrapsSearchNoResults');
+  assert.strictEqual(SF.emptyMessageKey(null, true, 'folder'), 'scrapsSearchNoResultsFolder');
+  assert.strictEqual(SF.emptyMessageKey(null, true, 'all'), 'scrapsSearchNoResultsAll');
+  assert.strictEqual(SF.emptyMessageKey(null, true, 'unknown'), 'scrapsSearchNoResults', 'unknown scope falls back to scraps');
   assert.strictEqual(SF.emptyMessageKey({ tags: ['a'] }, true), 'scrapsFilterNoResults', 'text typed, a filter: the notes are missing because of it');
+  assert.strictEqual(SF.emptyMessageKey({ tags: ['a'] }, true, 'folder'), 'scrapsFilterNoResults');
   assert.strictEqual(SF.emptyMessageKey({ from: '2026-10-03', to: '2026-10-03' }, true), 'scrapsFilterNoResults');
-  [['scrapsFilterNoResults', 'No notes match the filter', '条件に合うノートがありません'], ['scrapsSearchNoResults', null, null]].forEach(([key, en, ja]) => {
+  assert.strictEqual(SF.emptyMessageKey({ from: '2026-10-03', to: '2026-10-03' }, true, 'all'), 'scrapsFilterNoResults');
+  [
+    ['scrapsFilterNoResults', 'No notes match the filter', '条件に合うノートがありません'],
+    ['scrapsSearchPlaceholder', null, null],
+    ['scrapsSearchPlaceholderFolder', null, null],
+    ['scrapsSearchPlaceholderAll', null, null],
+    ['scrapsSearchEmpty', null, null],
+    ['scrapsSearchEmptyFolder', null, null],
+    ['scrapsSearchEmptyAll', null, null],
+    ['scrapsSearchSearching', null, null],
+    ['scrapsSearchSearchingFolder', null, null],
+    ['scrapsSearchSearchingAll', null, null],
+    ['scrapsSearchNoResults', null, null],
+    ['scrapsSearchNoResultsFolder', null, null],
+    ['scrapsSearchNoResultsAll', null, null]
+  ].forEach(([key, en, ja]) => {
     assert.ok(I18N.en[key] && I18N.ja[key], key);
     if (en) { assert.strictEqual(I18N.en[key], en); assert.strictEqual(I18N.ja[key], ja); }
   });

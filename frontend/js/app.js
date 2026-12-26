@@ -18164,7 +18164,10 @@
     }
     const scrapsSearchInputEl = g('scraps-search-input');
     if (scrapsSearchInputEl && scrapsSearchInputEl.placeholder !== t('scrapsSearchPlaceholderMeaning')) {
-      scrapsSearchInputEl.placeholder = formatScrapsSearchPlaceholder();
+      const scope = (typeof searchWorkbench !== 'undefined' && searchWorkbench && typeof searchWorkbench.getScope === 'function')
+        ? searchWorkbench.getScope()
+        : undefined;
+      scrapsSearchInputEl.placeholder = formatScrapsSearchPlaceholder(scope);
     }
     const toggleReplaceBtnEl = g('btn-toggle-replace');
     if (toggleReplaceBtnEl) toggleReplaceBtnEl.title = titleWithKey(t('tipToggleReplace'), 'replace');
@@ -18198,7 +18201,9 @@
     return formatTitleWithShortcut(isPreviewMode ? t('edit') : t('togglePreviewTitle'), 'togglePreview');
   }
 
-  function formatScrapsSearchPlaceholder() {
+  function formatScrapsSearchPlaceholder(scope) {
+    if (scope === 'folder') return t('scrapsSearchPlaceholderFolder');
+    if (scope === 'all') return t('scrapsSearchPlaceholderAll');
     return t('scrapsSearchPlaceholder');
   }
 
