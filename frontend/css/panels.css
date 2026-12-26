@@ -628,6 +628,11 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace
   border-color: var(--focus-ring);
 }
 
+.find-input-wrap input[aria-invalid="true"],
+.find-input-wrap input[aria-invalid="true"]:focus {
+  border-color: var(--status-error);
+}
+
 .replace-input-wrap input {
   padding-right: 8px;
 }
@@ -646,6 +651,13 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
+}
+
+.find-count.is-error {
+  pointer-events: auto;
+  color: var(--status-error);
+  font-weight: 600;
+  cursor: help;
 }
 
 .find-scope-badge {
