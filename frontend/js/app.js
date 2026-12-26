@@ -13562,21 +13562,36 @@
   }
 
   function clearFindCountError() {
-    if (!findCount) return;
-    findCount.removeAttribute('title');
-    findCount.removeAttribute('aria-label');
+    if (findCount) {
+      findCount.classList?.remove('is-error');
+      findCount.removeAttribute('title');
+      findCount.removeAttribute('aria-label');
+    }
+    if (findInput) {
+      findInput.removeAttribute?.('aria-invalid');
+      findInput.removeAttribute?.('aria-describedby');
+      findInput.removeAttribute?.('title');
+    }
   }
 
   function setFindCountRegexError(err) {
-    if (!findCount) return;
     const prefix = t('findInvalidRegex');
     const detail = err && err.message ? String(err.message) : '';
     const msg = detail
       ? (detail.toLowerCase().startsWith(prefix.toLowerCase()) ? detail : `${prefix}: ${detail}`)
       : prefix;
-    findCount.textContent = '!';
-    findCount.setAttribute('title', msg);
-    findCount.setAttribute('aria-label', msg);
+    if (findCount) {
+      findCount.textContent = '!';
+      findCount.classList?.add('is-error');
+      findCount.setAttribute('title', msg);
+      findCount.setAttribute('aria-label', msg);
+    }
+    if (findInput) {
+      findInput.setAttribute?.('aria-invalid', 'true');
+      findInput.setAttribute?.('aria-describedby', 'find-count');
+      findInput.setAttribute?.('title', msg);
+    }
+    return msg;
   }
 
   function closeFindBar() {
@@ -13977,7 +13992,13 @@
       await togglePreview();
     }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
-    if (findMatches.length === 0 || currentMatchIndex === -1) return;
+    if (findMatches.length === 0 || currentMatchIndex === -1) {
+      if (findCount && findCount.classList?.contains('is-error') && typeof showMessage === 'function') {
+        const errMsg = findCount.getAttribute('title') || t('findInvalidRegex');
+        if (errMsg) showMessage(errMsg);
+      }
+      return;
+    }
 
     const target = getActivePaneTarget();
     const editor = target.editor;
@@ -13999,6 +14020,8 @@
         }
       } catch (e) {
         console.warn('Replace regex error:', e);
+        const errMsg = setFindCountRegexError(e);
+        if (errMsg && typeof showMessage === 'function') showMessage(errMsg);
         return;
       }
     }
@@ -14041,7 +14064,13 @@
       await togglePreview();
     }
     ensureFreshMatches();
-    if (findMatches.length === 0) return;
+    if (findMatches.length === 0) {
+      if (findCount && findCount.classList?.contains('is-error') && typeof showMessage === 'function') {
+        const errMsg = findCount.getAttribute('title') || t('findInvalidRegex');
+        if (errMsg) showMessage(errMsg);
+      }
+      return;
+    }
 
     const target = getActivePaneTarget();
     const editor = target.editor;
@@ -14090,6 +14119,8 @@
       }
     } catch (e) {
       console.warn('Replace all regex error:', e);
+      const errMsg = setFindCountRegexError(e);
+      if (errMsg && typeof showMessage === 'function') showMessage(errMsg);
     }
   }
 
