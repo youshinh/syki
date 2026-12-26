@@ -41,9 +41,12 @@ use syki_core::speech::validation::{
     validate_model_file_metadata, validate_safe_filename,
     validate_sha256_hex as shared_validate_sha256_hex,
 };
-pub use syki_core::speech::voice_cache::{discard_all_voice_caches, speech_dir, VoiceCacheEntry};
+pub use syki_core::speech::voice_cache::{
+    discard_all_voice_caches, speech_dir, KeepVoiceCacheResult, VoiceCacheEntry,
+};
 use syki_core::speech::voice_cache::{
     discard_voice_cache as shared_discard_voice_cache, keep_voice_cache as shared_keep_voice_cache,
+    keep_voice_cache_to_note_dir as shared_keep_voice_cache_to_note_dir,
     list_voice_caches as shared_list_voice_caches,
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
     save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
@@ -595,8 +598,18 @@ pub fn resolve_confined_voice_cache_path(
     shared_resolve_confined_voice_cache_path(data_dir, cache_path, None)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
     shared_keep_voice_cache(data_dir, cache_path, None)
+}
+
+pub fn keep_voice_cache_to_note_dir(
+    data_dir: &Path,
+    cache_path: &Path,
+    note_dir: Option<&Path>,
+    allowed_roots: &[PathBuf],
+) -> Result<KeepVoiceCacheResult, String> {
+    shared_keep_voice_cache_to_note_dir(data_dir, cache_path, note_dir, allowed_roots, None)
 }
 
 pub fn discard_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
