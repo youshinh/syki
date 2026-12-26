@@ -3843,11 +3843,6 @@
             return;
           }
         }
-        if (res && res.allowed === false) {
-          showMessage(t('cliBlockedError', { reason: reasonOf(res) }), 6000, { important: true });
-          reopenCliFilterAfterError(verdictOf(res) === 'ask' ? 'warn' : 'blocked', cmdStr);
-          return;
-        }
       }
 
       if (res && res.allowed === false) {

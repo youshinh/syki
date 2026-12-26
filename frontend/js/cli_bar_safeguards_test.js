@@ -66,6 +66,7 @@ function createCliSandbox(opts = {}) {
   const backendGenerateCalls = [];
   const approveProgramCalls = [];
   const reopenCalls = [];
+  const openCliTabCalls = [];
   let saveConfigCalls = 0;
   let renderConsentRowCalls = 0;
   let focusCalls = 0;
@@ -91,7 +92,7 @@ function createCliSandbox(opts = {}) {
   const config = opts.config || {
     general: { language: lang, cloudConsent: {} },
     text: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' },
-    cli: { baseUrl: '', model: '', apiKey: '', openErrorInNewTab: false },
+    cli: { baseUrl: '', model: '', apiKey: '', openErrorInNewTab: Boolean(opts.openErrorInNewTab) },
   };
 
   const aiCliGenCallbacks = new Map();
@@ -138,7 +139,11 @@ function createCliSandbox(opts = {}) {
     insertCliOutputBelow: () => true,
     replaceWithCliOutput: () => {},
     getFormattedDateTime: () => '2026-12-23 00:00:00',
-    createTab: () => ({ id: 'tab-err' }),
+    createTab: (title, content) => {
+      const tab = { id: `tab-cli-${openCliTabCalls.length + 1}`, title, content };
+      openCliTabCalls.push({ title, content });
+      return tab;
+    },
     selectTab: () => {},
     showMessage: (msg, duration, mOpts) => {
       shownMessages.push({ msg, duration, opts: mOpts });
@@ -216,6 +221,7 @@ function createCliSandbox(opts = {}) {
     backendGenerateCalls,
     approveProgramCalls,
     reopenCalls,
+    openCliTabCalls,
     getSaveConfigCalls: () => saveConfigCalls,
     getRenderConsentRowCalls: () => renderConsentRowCalls,
     getFocusCalls: () => focusCalls,
@@ -501,6 +507,125 @@ async function run() {
     const blockToasts = h.shownMessages.filter((m) => m.msg === h.t('cliBlockedError', { reason: 'LOC(requires_trust)' }));
     assert.strictEqual(blockToasts.length, 1, 'canceling shows formatted cliBlockedError');
     console.log('PASS: executeCliFilter verdict=ask cancel path does not approve and reopens bar in warn state');
+  }
+
+  // 8b. executeCliFilter verdict === 'deny': shows cliBlockedError, reopens bar in blocked state, and never opens an error tab
+  {
+    const h = createCliSandbox({
+      lang: 'en',
+      inputValue: 'rm -rf /tmp/demo',
+      openErrorInNewTab: true,
+      onRunCommandFilter: async () => ({
+        allowed: false,
+        decision: {
+          verdict: 'deny',
+          subject: 'rm',
+          reason: 'command_denied',
+        },
+      }),
+    });
+
+    await h.sandbox.executeCliFilter();
+
+    assert.strictEqual(h.confirmCalls.length, 0, 'deny must not prompt customConfirm');
+    assert.strictEqual(h.approveProgramCalls.length, 0, 'deny must not call approveProgram');
+    assert.strictEqual(h.openCliTabCalls.length, 0, 'deny must not open an exception or error tab');
+    assert.deepStrictEqual(h.reopenCalls, [{ verdict: 'blocked', cmd: 'rm -rf /tmp/demo' }], 'deny reopens bar in blocked state');
+    const blockToasts = h.shownMessages.filter((m) => m.msg === h.t('cliBlockedError', { reason: 'LOC(command_denied)' }));
+    assert.strictEqual(blockToasts.length, 1, 'deny shows formatted cliBlockedError');
+    assert.ok(!h.shownMessages.some((m) => m.msg === h.t('cliErrorTabOpened')), 'deny must not show cliErrorTabOpened');
+    console.log('PASS: executeCliFilter verdict=deny shows cliBlockedError, reopens bar in blocked state, and avoids error tab');
+  }
+
+  // 8c. executeCliFilter verdict === 'ask' approved but retry is still blocked (deny -> blocked, ask -> warn)
+  {
+    const retryCases = [
+      {
+        name: 'retry denied',
+        retryDecision: { verdict: 'deny', subject: 'mytool', reason: 'policy_denied_after_approval' },
+        expectedReopenVerdict: 'blocked',
+        expectedReason: 'LOC(policy_denied_after_approval)',
+      },
+      {
+        name: 'retry still requires ask',
+        retryDecision: { verdict: 'ask', subject: 'othertool', reason: 'second_program_untrusted' },
+        expectedReopenVerdict: 'warn',
+        expectedReason: 'LOC(second_program_untrusted)',
+      },
+    ];
+
+    for (const tc of retryCases) {
+      let filterAttempt = 0;
+      const h = createCliSandbox({
+        lang: 'en',
+        inputValue: 'mytool | othertool',
+        confirmResult: true,
+        openErrorInNewTab: true,
+        onRunCommandFilter: async () => {
+          filterAttempt++;
+          if (filterAttempt === 1) {
+            return {
+              allowed: false,
+              decision: {
+                verdict: 'ask',
+                subject: 'mytool',
+                reason: 'untrusted_binary',
+              },
+            };
+          }
+          return {
+            allowed: false,
+            decision: tc.retryDecision,
+          };
+        },
+      });
+
+      await h.sandbox.executeCliFilter();
+
+      assert.strictEqual(h.confirmCalls.length, 1, `${tc.name}: customConfirm invoked once`);
+      assert.deepStrictEqual(h.approveProgramCalls, ['mytool'], `${tc.name}: approveProgram called for initial subject`);
+      assert.strictEqual(filterAttempt, 2, `${tc.name}: command retried once after approval`);
+      assert.strictEqual(h.openCliTabCalls.length, 0, `${tc.name}: blocked retry must not open an error tab`);
+      assert.deepStrictEqual(h.reopenCalls, [{ verdict: tc.expectedReopenVerdict, cmd: 'mytool | othertool' }], `${tc.name}: reopens bar with updated post-retry verdict`);
+      const blockToasts = h.shownMessages.filter((m) => m.msg === h.t('cliBlockedError', { reason: tc.expectedReason }));
+      assert.strictEqual(blockToasts.length, 1, `${tc.name}: shows cliBlockedError with updated post-retry reason`);
+      assert.ok(!h.shownMessages.some((m) => m.msg === h.t('cliErrorTabOpened')), `${tc.name}: must not show cliErrorTabOpened`);
+    }
+    console.log('PASS: executeCliFilter blocked retry after ask approval uses updated decision and avoids error tab');
+  }
+
+  // 8d. executeCliFilter missing decision payload falls back to deny ('blocked') and res.error / default reason
+  {
+    const missingDecisionCases = [
+      {
+        name: 'missing decision with res.error',
+        response: { allowed: false, error: 'policy_rejected' },
+        expectedReason: 'LOC(policy_rejected)',
+      },
+      {
+        name: 'missing decision without res.error',
+        response: { allowed: false },
+        expectedReason: 'LOC(Blocked by security policy)',
+      },
+    ];
+
+    for (const tc of missingDecisionCases) {
+      const h = createCliSandbox({
+        lang: 'en',
+        inputValue: 'unknowncmd --arg',
+        openErrorInNewTab: true,
+        onRunCommandFilter: async () => tc.response,
+      });
+
+      await h.sandbox.executeCliFilter();
+
+      assert.strictEqual(h.openCliTabCalls.length, 0, `${tc.name}: must not open an error tab`);
+      assert.deepStrictEqual(h.reopenCalls, [{ verdict: 'blocked', cmd: 'unknowncmd --arg' }], `${tc.name}: falls back to blocked state`);
+      const blockToasts = h.shownMessages.filter((m) => m.msg === h.t('cliBlockedError', { reason: tc.expectedReason }));
+      assert.strictEqual(blockToasts.length, 1, `${tc.name}: shows cliBlockedError with fallback reason`);
+      assert.ok(!h.shownMessages.some((m) => m.msg === h.t('cliErrorTabOpened')), `${tc.name}: must not show cliErrorTabOpened`);
+    }
+    console.log('PASS: executeCliFilter missing decision payload falls back to blocked state and default reason without error tab');
   }
 
   // 9. generateAiCliCommand guards against double-submit during async ensureFeature/cloud consent

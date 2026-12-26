@@ -3211,7 +3211,7 @@
       return;
     }
     if (!block.closed) {
-      showMessage(t('resultUnclosed'), 5000);
+      showMessage(t('resultUnclosed'), 5000, { important: true });
       return;
     }
 
@@ -3275,7 +3275,7 @@
       else if (r.reason === 'marker') msg = t('commentToggleMarker');
       else if (r.reason === 'overlap') msg = t('commentToggleOverlap');
       else if (r.reason === 'tags') msg = t('commentToggleTags');
-      showMessage(msg, 4500);
+      showMessage(msg, 4500, { important: true });
       return;
     }
     if (r.status === 'commented' || r.status === 'uncommented') {
@@ -7853,7 +7853,7 @@
       editorEl.setSelectionRange(plan.start, plan.end);
       insertTextWithUndo(p.hiragana);
       const why = imeRetypeReasonText(reason);
-      showMessage(t('imeRetypeFellBack') + (why ? ' (' + why + ')' : ''), 5000);
+      showMessage(t('imeRetypeFellBack') + (why ? ' (' + why + ')' : ''), 5000, { important: true });
     }
     if (window.backend?.setIMEMode) {
       try { window.backend.setIMEMode(true); } catch (_) {}
@@ -8029,16 +8029,7 @@
     }
 
     // 2. Outside Code:
-    // 2a. Inline backtick: ｀ right before caret becomes `
-    const prevChar = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
-    if (pos >= 1 && prevChar === '｀') {
-      replaceRangeWithUndo(ed, pos - 1, pos, '`');
-      ed.setSelectionRange(pos, pos);
-      onEditorInput(ed);
-      return true;
-    }
-
-    // 2b. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
+    // 2a. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
     if (typeof normalizeZenkakuMarkdownPrefix === 'function') {
       const normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
       if (normPrefix !== linePrefix) {
@@ -8047,6 +8038,15 @@
         onEditorInput(ed);
         return true;
       }
+    }
+
+    // 2b. Inline backtick: ｀ right before caret becomes `
+    const prevChar = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
+    if (pos >= 1 && prevChar === '｀') {
+      replaceRangeWithUndo(ed, pos - 1, pos, '`');
+      ed.setSelectionRange(pos, pos);
+      onEditorInput(ed);
+      return true;
     }
     return false;
   }
@@ -8535,7 +8535,8 @@
   // Thin lazy entry stubs for deferred LLM tasks engine, Ask Bar, and Command Bar (js/deferred_llm_bars.js).
   let currentInlinePromptContext = null, barVoice = null, lastInlineBarVoiceAt = 0, askBarFade = null,
     btnAiChoiceLite = null, btnAiChoiceLiteCancel = null, inlinePromptLiteStatus = null,
-    aiChoiceDismissedForSession = false, isAiCliMode = false, cliBadgeVerdict = null, cliBarFade = null;
+    aiChoiceDismissedForSession = false, isAiCliMode = false, cliBadgeVerdict = null, cliBarFade = null,
+    isInlinePromptSubmitting = false;
   function _llmMod() { return deferredHost?.m.llm; }
   function _callLlmAsync(fn, args) {
     const m = _llmMod();
@@ -11844,7 +11845,7 @@
       { baseUrl: (config.text && config.text.baseUrl) || 'http://localhost:11434', apiKey: config.text && config.text.apiKey }
     ]);
     if (!apiKey && (!window.backend || !window.backend.generateImageAsync)) {
-      showMessage(t('geminiKeyRequired'), 4000);
+      showMessage(t('geminiKeyRequired'), 4000, { important: true });
       return null;
     }
 
@@ -14803,7 +14804,7 @@
           showMessage(t('scrapAppended', { command: data.command || 'CLI Pipe' }), 2500);
           return;
         }
-        showMessage(t('scrapKeptUnsavedEdits'), 4000);
+        showMessage(t('scrapKeptUnsavedEdits'), 4000, { important: true });
         return;
       }
       selectTab(targetTab.id);
@@ -20792,6 +20793,8 @@
     pendingLLMRequests: _gs(() => pendingLLMRequests),
     llmRequestTimers: _gs(() => llmRequestTimers),
     findReplaceBar: _gs(() => findReplaceBar),
+    findInput: _gs(() => findInput),
+    floatingBarCoordinator: _gs(() => floatingBarCoordinator, (v) => { floatingBarCoordinator = v; }),
     inlinePromptBar: _gs(() => inlinePromptBar, (v) => { inlinePromptBar = v; }),
     inlinePromptBadge: _gs(() => inlinePromptBadge, (v) => { inlinePromptBadge = v; }),
     btnInlineDiagramMode: _gs(() => btnInlineDiagramMode, (v) => { btnInlineDiagramMode = v; }),
@@ -20837,6 +20840,7 @@
     liteInstallFromAskBar: _gs(() => liteInstallFromAskBar, (v) => { liteInstallFromAskBar = v; }),
     diagramDownloading: _gs(() => diagramDownloading, (v) => { diagramDownloading = v; }),
     currentInlinePromptContext: _gs(() => currentInlinePromptContext, (v) => { currentInlinePromptContext = v; }),
+    isInlinePromptSubmitting: _gs(() => isInlinePromptSubmitting, (v) => { isInlinePromptSubmitting = v; }),
     lastInlineBarVoiceAt: _gs(() => lastInlineBarVoiceAt, (v) => { lastInlineBarVoiceAt = v; }),
     askBarFade: _gs(() => askBarFade, (v) => { askBarFade = v; }),
     suspendedAskBarForFind: _gs(() => suspendedAskBarForFind, (v) => { suspendedAskBarForFind = v; }),

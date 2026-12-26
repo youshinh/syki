@@ -677,6 +677,59 @@ function assertParityEverywhere(guardian, text, label) {
   assert.ok(sUndo2, 'secondary second Ctrl+Z must exist');
   assert.strictEqual(sUndo2.text, '', 'secondary second Ctrl+Z restores pre-composition text');
 
+  // 2b. Fullwidth triple-backtick fences (bare, indented, with language) & inline backtick fallback on compositionend
+  tabUndoHistory.syncBaseline('tab-1', '');
+  ctx.pendingCompositionSnap.set(editorEl, { text: '', sel: { start: 0, end: 0 }, scrollTop: 0 });
+  editorEl.value = '｀｀｀';
+  editorEl.setSelectionRange(3, 3);
+  onEditorInputCalls = 0;
+  editorEl.dispatch('compositionend', { data: '｀｀｀' });
+  assert.strictEqual(editorEl.value, '```', 'bare ｀｀｀ must normalize to ASCII code fence');
+  assert.strictEqual(editorEl.selectionStart, 3);
+  assert.strictEqual(editorEl.selectionEnd, 3);
+  assert.strictEqual(onEditorInputCalls, 1, 'onEditorInput called once for bare ｀｀｀ fence');
+  assert.strictEqual(guardian.isInsideCodeBlock(editorEl.value, editorEl.selectionStart), true, 'bare ｀｀｀ opens a code block');
+  const fenceUndo1 = tabUndoHistory.undo('tab-1', editorEl.value);
+  assert.ok(fenceUndo1, 'first Ctrl+Z must exist for bare ｀｀｀');
+  assert.strictEqual(fenceUndo1.text, '｀｀｀', 'first Ctrl+Z restores committed ｀｀｀');
+  const fenceUndo2 = tabUndoHistory.undo('tab-1', fenceUndo1.text);
+  assert.ok(fenceUndo2, 'second Ctrl+Z must exist for bare ｀｀｀');
+  assert.strictEqual(fenceUndo2.text, '', 'second Ctrl+Z restores pre-composition text');
+
+  tabUndoHistory.syncBaseline('tab-1', '  ');
+  ctx.pendingCompositionSnap.set(editorEl, { text: '  ', sel: { start: 2, end: 2 }, scrollTop: 0 });
+  editorEl.value = '  ｀｀｀';
+  editorEl.setSelectionRange(5, 5);
+  onEditorInputCalls = 0;
+  editorEl.dispatch('compositionend', { data: '｀｀｀' });
+  assert.strictEqual(editorEl.value, '  ```', 'indented ｀｀｀ must normalize to indented ASCII code fence');
+  assert.strictEqual(editorEl.selectionStart, 5);
+  assert.strictEqual(onEditorInputCalls, 1);
+  assert.strictEqual(guardian.isInsideCodeBlock(editorEl.value, editorEl.selectionStart), true, 'indented ｀｀｀ opens a code block');
+
+  tabUndoHistory.syncBaseline('tab-1', '');
+  ctx.pendingCompositionSnap.set(editorEl, { text: '', sel: { start: 0, end: 0 }, scrollTop: 0 });
+  editorEl.value = '｀｀｀js';
+  editorEl.setSelectionRange(5, 5);
+  onEditorInputCalls = 0;
+  editorEl.dispatch('compositionend', { data: '｀｀｀js' });
+  assert.strictEqual(editorEl.value, '```js', '｀｀｀js must normalize to ```js code fence');
+  assert.strictEqual(editorEl.selectionStart, 5);
+  assert.strictEqual(onEditorInputCalls, 1);
+  assert.strictEqual(guardian.isInsideCodeBlock(editorEl.value, editorEl.selectionStart), true, '｀｀｀js opens a code block');
+
+  tabUndoHistory.syncBaseline('tab-1', 'foo');
+  ctx.pendingCompositionSnap.set(editorEl, { text: 'foo', sel: { start: 3, end: 3 }, scrollTop: 0 });
+  editorEl.value = 'foo｀';
+  editorEl.setSelectionRange(4, 4);
+  onEditorInputCalls = 0;
+  editorEl.dispatch('compositionend', { data: '｀' });
+  assert.strictEqual(editorEl.value, 'foo`', 'inline foo｀ must still convert trailing ｀ to ASCII backtick');
+  assert.strictEqual(editorEl.selectionStart, 4);
+  assert.strictEqual(onEditorInputCalls, 1);
+  assert.strictEqual(guardian.isInsideCodeBlock(editorEl.value, editorEl.selectionStart), false, 'inline foo｀ must not open a code block');
+  assert.strictEqual(guardian.isInsideCode(editorEl.value, editorEl.selectionStart), true, 'inline foo｀ enters inline code');
+
   // 3. Closing-fence check inside code block does NOT rewrite … or ・・・
   editorEl.value = '```js\n……';
   editorEl.setSelectionRange(editorEl.value.length, editorEl.value.length);
@@ -902,6 +955,26 @@ function assertParityEverywhere(guardian, text, label) {
   assert.strictEqual(uSec1.text, '＃　', 'first Ctrl+Z restores committed Zenkaku text');
   const uSec2 = veUndo.undo('vtab-2', uSec1.text);
   assert.strictEqual(uSec2.text, '', 'second Ctrl+Z restores pre-composition text');
+
+  // 7b2. Bare ｀｀｀ fence rewrite in secondary VirtualEditor: zero getValue() calls + two-step undo + isInsideCodeBlock
+  veSecondary.__sykiVirtualEditor.applyEdit(0, veSecondary.peekText().length, '');
+  veUndo.syncBaseline('vtab-2', '');
+  veSecondary.resetValueHits();
+  veSecondary.dispatch('compositionstart', {});
+  veSecondary.__sykiVirtualEditor.applyEdit(0, 0, '｀｀｀');
+  veSecondary.dispatch('compositionend', { data: '｀｀｀' });
+  assert.strictEqual(veSecondary.getValueHits(), 0, 'VirtualEditor ｀｀｀ commit + guard must not call LineBuffer.getValue()');
+  assert.strictEqual(veSecondary.peekText(), '```', 'VirtualEditor bare ｀｀｀ normalizes to ```');
+  assert.strictEqual(
+    veGuardian.isInsideCodeBlock(veSecondary.__sykiVirtualEditor.buffer, veSecondary.selectionStart),
+    true,
+    'VirtualEditor bare ｀｀｀ enters fenced code block'
+  );
+  assert.strictEqual(veSecondary.getValueHits(), 0, 'isInsideCodeBlock after ｀｀｀ must not call LineBuffer.getValue()');
+  const uFence1 = veUndo.undo('vtab-2', veSecondary.peekText());
+  assert.strictEqual(uFence1.text, '｀｀｀', 'VirtualEditor first Ctrl+Z restores committed ｀｀｀');
+  const uFence2 = veUndo.undo('vtab-2', uFence1.text);
+  assert.strictEqual(uFence2.text, '', 'VirtualEditor second Ctrl+Z restores pre-composition text');
 
   // 7c. Empty/cancelled composition does not call getValue()
   vePrimary.resetValueHits();

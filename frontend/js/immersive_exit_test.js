@@ -42,6 +42,7 @@ function createHarness(opts = {}) {
 
   const body = createMockNode('body', doc);
   const app = createMockNode('div', doc, { id: 'app' });
+  const workspace = createMockNode('div', doc, { id: 'workspace' });
   const header = createMockNode('header', doc, { id: 'header' });
   const headerBtn = createMockNode('button', doc, { id: 'btn-open-folder' });
   header.appendChild(headerBtn);
@@ -50,11 +51,13 @@ function createHarness(opts = {}) {
   topTabs.appendChild(tabBtn);
   app.appendChild(header);
   app.appendChild(topTabs);
+  app.appendChild(workspace);
   body.appendChild(app);
   doc.body = body;
 
   const byId = {
     app,
+    workspace,
     header,
     'tab-index-left': topTabs,
     'btn-open-folder': headerBtn,
@@ -146,6 +149,7 @@ function createHarness(opts = {}) {
     win,
     body,
     app,
+    workspace,
     header,
     headerBtn,
     topTabs,
@@ -338,6 +342,134 @@ function createHarness(opts = {}) {
   h.ctrl.sync();
   assert.equal(h.ctrl.isShown(), false, 'sync() retracts immediately when custom isSuppressed turns true');
   assert.equal(h.btn.classList.contains('is-available'), true, 'is-available stays true in Zen mode');
+}
+
+// 8. Top floating bars lazily hydrated into #workspace retract immediately on open and suppress hover.
+for (const barId of ['voice-inline-banner', 'voice-recovery-bar', 'inline-prompt-bar', 'cli-filter-bar']) {
+  const h = createHarness();
+  h.body.classList.add('zen-mode');
+  h.notifyObservers(h.body, 'attributes', 'class');
+
+  // Lower button first
+  h.win.fire('pointermove', { clientX: 640, clientY: 12 });
+  assert.equal(h.ctrl.isShown(), true, `${barId}: button lowers before bar hydrates`);
+
+  // Lazily hydrate bar (initially hidden) into #workspace
+  const bar = createMockNode('div', h.doc, { id: barId, className: 'hidden' });
+  h.workspace.appendChild(bar);
+  h.byId[barId] = bar;
+  h.notifyObservers(h.workspace, 'childList');
+  assert.equal(h.ctrl.isShown(), true, `${barId}: hidden bar does not suppress`);
+
+  // Opening bar retracts .immersive-exit immediately via class mutation observer
+  bar.classList.remove('hidden');
+  h.notifyObservers(bar, 'attributes', 'class');
+  assert.equal(h.ctrl.isShown(), false, `${barId}: opening bar retracts .immersive-exit immediately`);
+  assert.equal(h.btn.classList.contains('is-down'), false);
+
+  // Pointer hover stays suppressed while bar is visible
+  h.win.fire('pointermove', { clientX: 640, clientY: 8 });
+  assert.equal(h.ctrl.isShown(), false, `${barId}: hover remains suppressed while bar is open`);
+
+  // Closing bar restores pointer hover
+  bar.classList.add('hidden');
+  h.notifyObservers(bar, 'attributes', 'class');
+  h.win.fire('pointermove', { clientX: 640, clientY: 8 });
+  assert.equal(h.ctrl.isShown(), true, `${barId}: hover works again after bar closes`);
+}
+
+// 9. Lazily hydrating an already-visible bar into #workspace retracts immediately on childList.
+{
+  const h = createHarness();
+  h.body.classList.add('zen-mode');
+  h.notifyObservers(h.body, 'attributes', 'class');
+
+  h.win.fire('pointermove', { clientX: 640, clientY: 12 });
+  assert.equal(h.ctrl.isShown(), true);
+
+  const banner = createMockNode('div', h.doc, { id: 'voice-inline-banner', className: 'voice-inline-banner' });
+  h.workspace.appendChild(banner);
+  h.byId['voice-inline-banner'] = banner;
+  h.notifyObservers(h.workspace, 'childList');
+  assert.equal(h.ctrl.isShown(), false, 'visible bar hydrated into #workspace retracts immediately');
+}
+
+// 10. Bottom-docked #inline-prompt-bar and #cli-filter-bar do NOT suppress; undocking to top retracts immediately.
+for (const barId of ['inline-prompt-bar', 'cli-filter-bar']) {
+  const h = createHarness();
+  h.body.classList.add('zen-mode');
+  h.notifyObservers(h.body, 'attributes', 'class');
+
+  const bar = createMockNode('div', h.doc, { id: barId, className: 'inline-prompt-bar panel-dock-bottom' });
+  h.workspace.appendChild(bar);
+  h.byId[barId] = bar;
+  h.notifyObservers(h.workspace, 'childList');
+
+  // Bottom-docked bar does not suppress hover
+  h.win.fire('pointermove', { clientX: 640, clientY: 10 });
+  assert.equal(h.ctrl.isShown(), true, `${barId}: bottom-docked bar does not suppress`);
+
+  // Switching to top dock retracts immediately via class mutation observer
+  bar.classList.remove('panel-dock-bottom');
+  h.notifyObservers(bar, 'attributes', 'class');
+  assert.equal(h.ctrl.isShown(), false, `${barId}: removing .panel-dock-bottom retracts immediately`);
+
+  // Switching back to bottom dock restores hover
+  bar.classList.add('panel-dock-bottom');
+  h.notifyObservers(bar, 'attributes', 'class');
+  h.win.fire('pointermove', { clientX: 640, clientY: 10 });
+  assert.equal(h.ctrl.isShown(), true, `${barId}: restoring .panel-dock-bottom allows hover again`);
+}
+
+// 11. Hidden bars (display: none or visibility: hidden) do NOT suppress.
+for (const barId of ['voice-inline-banner', 'voice-recovery-bar', 'inline-prompt-bar', 'cli-filter-bar']) {
+  const h = createHarness();
+  h.body.classList.add('zen-mode');
+  h.notifyObservers(h.body, 'attributes', 'class');
+
+  const bar = createMockNode('div', h.doc, { id: barId });
+  bar._computedStyle = { display: 'none', visibility: 'visible' };
+  h.workspace.appendChild(bar);
+  h.byId[barId] = bar;
+  h.notifyObservers(h.workspace, 'childList');
+
+  h.win.fire('pointermove', { clientX: 640, clientY: 10 });
+  assert.equal(h.ctrl.isShown(), true, `${barId}: display:none bar does not suppress`);
+
+  bar._computedStyle = { display: 'block', visibility: 'hidden' };
+  h.ctrl.sync();
+  h.win.fire('pointermove', { clientX: 640, clientY: 10 });
+  assert.equal(h.ctrl.isShown(), true, `${barId}: visibility:hidden bar does not suppress`);
+}
+
+// 12. Missing #workspace or #workspace === body/app does not throw or double-observe.
+{
+  const observedTargets = [];
+  class RecordingObserver {
+    observe(target, config) { observedTargets.push({ target, config }); }
+    disconnect() {}
+  }
+  const body = createMockNode('body', null);
+  const app = createMockNode('div', null, { id: 'app' });
+  body.appendChild(app);
+  const minimalDoc = {
+    body,
+    activeElement: null,
+    createElement: (tag) => createMockNode(tag, null),
+    addEventListener() {},
+    getElementById: (id) => (id === 'app' || id === 'workspace' ? app : null),
+  };
+  const minimalWin = { innerWidth: 1280, innerHeight: 720, addEventListener() {} };
+  ImmersiveExit.create({
+    document: minimalDoc,
+    window: minimalWin,
+    label: 'Leave',
+    isImmersive: () => true,
+    onExit: () => {},
+    MutationObserver: RecordingObserver,
+  });
+  const appObservations = observedTargets.filter((o) => o.target === app);
+  assert.equal(appObservations.length, 1, 'identical #workspace and #app should not be observed twice');
 }
 
 console.log('immersive_exit_test.js: all assertions passed');

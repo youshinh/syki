@@ -165,6 +165,24 @@ let preventedMac = false;
 // macOS: Option+T composes '†' into e.key; e.code stays the physical 'KeyT'.
 keydownHandler({ key: '†', code: 'KeyT', altKey: true, preventDefault() { preventedMac = true; } });
 assert(preventedMac, 'macOS Option+T (composed key "†", code KeyT) must also toggle the panel');
+
+const panelEl = documentMock.getElementById('running-tasks-panel');
+const guardedCombos = [
+  { label: 'Ctrl+Alt+T', event: { key: 't', code: 'KeyT', altKey: true, ctrlKey: true } },
+  { label: 'Cmd+Alt+T', event: { key: 't', code: 'KeyT', altKey: true, metaKey: true } },
+  { label: 'Alt+Shift+T', event: { key: 'T', code: 'KeyT', altKey: true, shiftKey: true } }
+];
+for (const { label, event } of guardedCombos) {
+  const hiddenBefore = panelEl.classList.contains('hidden');
+  let prevented = false;
+  keydownHandler({ ...event, preventDefault() { prevented = true; } });
+  assert.strictEqual(prevented, false, `${label} must not call preventDefault`);
+  assert.strictEqual(
+    panelEl.classList.contains('hidden'),
+    hiddenBefore,
+    `${label} must leave #running-tasks-panel visibility unchanged`
+  );
+}
 console.log("PASS: Test 4");
 
 // Test 5: taskRunningTooltip substitutes {alt} using SykiPlatform.altLabel when

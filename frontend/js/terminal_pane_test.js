@@ -942,7 +942,7 @@ function makeMockEnv() {
     });
     await startBtn.onclick();
     assert.ok(noteText.includes('## [ ] fix bug'), 'expected in-place ## [ ] heading promotion');
-    assert.ok(noteText.includes('- 進捗: 1/3 Maker実行中 (agy)'), 'expected live progress tracking line');
+    assert.ok(noteText.includes('- 進捗: 1/3 実行中 (agy)'), 'expected live progress tracking line');
     assert.strictEqual((noteText.match(/fix bug/g) || []).length, 1, 'must not duplicate task block');
     assert.ok(noteText.indexOf('## [ ] fix bug') < noteText.indexOf('bottom line'), 'must replace in-place, not append to bottom');
 
@@ -1032,7 +1032,7 @@ function makeMockEnv() {
     assert.ok(irrNote.includes('- 進捗: 未着手'), 'must defer note mutation while IME composing');
     isComposing = false;
     bridgeIrr.flushPendingLoopNoteSyncs();
-    assert.ok(irrNote.includes('- 進捗: 1/3 Maker実行中 (agy)'), 'must flush deferred sync after IME commit');
+    assert.ok(irrNote.includes('- 進捗: 1/3 実行中 (agy)'), 'must flush deferred sync after IME commit');
 
     // Working indicator in tail must NOT trigger idle nudge
     const writesBeforeWork = writesIrr.length;
@@ -1048,8 +1048,8 @@ function makeMockEnv() {
     envIrr.win.__onPtyExit(midSnap.checkerSessionId, 1, 'crash');
     const endSnap = ctrlIrr.getLoopsMeta()[0];
     assert.strictEqual(endSnap.phase, 'failed');
-    assert.ok(endSnap.statusText.includes('exit 1'));
-    assert.ok(irrNote.includes('Checker判定前に終了 (exit 1)'));
+    assert.ok(endSnap.statusText.includes('1'));
+    assert.ok(irrNote.includes('検証が判定前に終了しました (終了コード 1)'));
 
     passed++;
     console.log('PASS: irregular scenarios (duplicate title, prompt cap, working guard, IME defer, checker crash)');
@@ -2549,7 +2549,7 @@ function makeMockEnv() {
 
     const loopEn = await ctrlEn.startLoop(enBlock, { workDir: '/repo', container: envEn.root, maxRounds: 3 });
     assert.strictEqual(loopEn.isEnglish, true);
-    assert.strictEqual(loopEn.statusText, '1/3 Maker running (cc)');
+    assert.strictEqual(loopEn.statusText, '1/3 Worker running (cc)');
     assert.strictEqual(jpCharRe.test(writesEn[0].text), false, 'EN Maker prompt write must have zero Japanese chars');
 
     // Maker 1st idle -> EN nudge, 2nd idle -> Checker
@@ -2565,7 +2565,7 @@ function makeMockEnv() {
     await new Promise((r) => setTimeout(r, 50));
     let snap = ctrlEn.getLoopsMeta()[0];
     assert.strictEqual(snap.phase, 'checker');
-    assert.strictEqual(snap.statusText, '1/3 Checker verifying (codex)');
+    assert.strictEqual(snap.statusText, '1/3 Reviewer verifying (codex)');
 
     // Checker 1st idle -> EN nudge, 2nd idle -> EN timeout failure reason -> Round 2 Maker
     const wBeforeCheckerNudge = writesEn.length;
@@ -2580,7 +2580,7 @@ function makeMockEnv() {
     snap = ctrlEn.getLoopsMeta()[0];
     assert.strictEqual(snap.phase, 'maker');
     assert.strictEqual(snap.round, 2);
-    assert.deepStrictEqual(snap.failedMemory, ['[Round 1 FAIL] Checker returned to idle without outputting a VERDICT']);
+    assert.deepStrictEqual(snap.failedMemory, ['[Round 1 FAIL] Reviewer returned to idle without a pass/fail decision']);
 
     // Round 2: Maker completes -> Checker outputs VERDICT: FAIL without REASON -> EN fallback reason
     envEn.win.__onPtyData(snap.makerSessionId, TP.encodeUtf8Base64('\nSTAGE_DONE: READY\n'));
@@ -2599,7 +2599,7 @@ function makeMockEnv() {
     await new Promise((r) => setTimeout(r, 20));
     snap = ctrlEn.getLoopsMeta()[0];
     assert.strictEqual(snap.phase, 'done');
-    assert.strictEqual(snap.statusText, 'PASS (approved on round 3/3)');
+    assert.strictEqual(snap.statusText, 'Approved (round 3/3)');
 
     // Resume-round detection for both EN and JA stopped statusText
     const resumedEn = await ctrlEn.startLoop({
@@ -2903,7 +2903,7 @@ function makeMockEnv() {
         { workDir: '/repo', skipWorktree: true, container: env.root }
       );
       assert.strictEqual(loop.phase, 'failed');
-      assert.strictEqual(loop.statusText, 'Maker起動失敗: maker spawn boom');
+      assert.strictEqual(loop.statusText, '実行の起動に失敗しました: maker spawn boom');
       const lastEvent = loopEvents[loopEvents.length - 1];
       assert.ok(lastEvent && lastEvent.phase === 'failed');
     }
@@ -2946,7 +2946,7 @@ function makeMockEnv() {
 
       const snap = ctrl.getLoopsMeta().find((m) => m.id === loop.id);
       assert.strictEqual(snap.phase, 'failed');
-      assert.strictEqual(snap.statusText, 'Checker起動失敗: checker spawn boom');
+      assert.strictEqual(snap.statusText, '検証の起動に失敗しました: checker spawn boom');
       const lastEvent = loopEvents[loopEvents.length - 1];
       assert.ok(lastEvent && lastEvent.phase === 'failed');
     }
@@ -3038,7 +3038,7 @@ function makeMockEnv() {
 
     // 1. Maker round 1 announces once and syncs default stop label (aligned English fallback)
     bridge.updateHeaderUI(true);
-    assert.strictEqual(badge.textContent, 'Loop 1/3 · Maker');
+    assert.strictEqual(badge.textContent, 'Loop 1/3 · Worker');
     assert.strictEqual(badge.classList.contains('hidden'), false);
     assert.strictEqual(stopBtn.classList.contains('hidden'), false);
     assert.strictEqual(stopBtn.classList.contains('stop-pending'), false);
@@ -3046,7 +3046,7 @@ function makeMockEnv() {
     assert.strictEqual(stopBtn.getAttribute('aria-label'), 'Stop autonomous task loop (Click again to interrupt immediately)');
     assert.strictEqual(stopBtn.getAttribute('data-i18n-title'), 'agentLoopStopTitle');
     assert.strictEqual(stopBtn.getAttribute('data-i18n-aria-label'), 'agentLoopStopTitle');
-    assert.deepStrictEqual(announcements, [{ msg: 'Loop 1/3 · Maker', politeness: 'polite' }]);
+    assert.deepStrictEqual(announcements, [{ msg: 'Loop 1/3 · Worker', politeness: 'polite' }]);
 
     // 2. Duplicate updateHeaderUI for unchanged state does not re-announce
     bridge.updateHeaderUI(true);
@@ -3056,8 +3056,8 @@ function makeMockEnv() {
     loopsBySession['sess-1'] = { id: 'loop-1', phase: 'checker', round: 1, maxRounds: 3, stopRequested: false, statusText: '1/3 checking' };
     bridge.updateHeaderUI(true);
     bridge.updateHeaderUI(true);
-    assert.strictEqual(badge.textContent, 'Loop 1/3 · Checker');
-    assert.deepStrictEqual(announcements[1], { msg: 'Loop 1/3 · Checker', politeness: 'polite' });
+    assert.strictEqual(badge.textContent, 'Loop 1/3 · Reviewer');
+    assert.deepStrictEqual(announcements[1], { msg: 'Loop 1/3 · Reviewer', politeness: 'polite' });
     assert.strictEqual(announcements.length, 2);
 
     // 4. Stop escalation updates stop button aria-label/data-i18n keys and announces Stopping once
@@ -3123,7 +3123,7 @@ function makeMockEnv() {
     });
     loopsBySession['sess-1'] = { id: 'loop-4', phase: 'maker', round: 1, maxRounds: 2, stopRequested: false, statusText: '' };
     noA11yBridge.updateHeaderUI(true);
-    assert.strictEqual(badge.textContent, 'Loop 1/2 · Maker');
+    assert.strictEqual(badge.textContent, 'Loop 1/2 · Worker');
 
     passed++;
     console.log('PASS: updateHeaderUI deduplicates A11y.announce across loop transitions and syncs #btn-pty-loop-stop ARIA labels');
@@ -4491,6 +4491,287 @@ function makeMockEnv() {
 
     passed++;
     console.log('PASS: workspace bridge error toasts pass { important: true }, hints stay non-important, and showToast fallback forwards opts');
+  }
+
+  // Test: localized PTY exit notice (EN/JA with and without error) and Enter-to-restart in place
+  {
+    function makeInteractiveEnv() {
+      const env = makeMockEnv();
+      const terms = [];
+      function InteractiveTerm() {
+        this.cols = 80;
+        this.rows = 24;
+        this.writes = [];
+        this.focused = 0;
+        this.dataCb = null;
+        this.keyCb = null;
+        this.selection = '';
+        this.loadAddon = () => {};
+        this.open = () => {};
+        this.onData = (cb) => { this.dataCb = cb; };
+        this.attachCustomKeyEventHandler = (cb) => { this.keyCb = cb; };
+        this.hasSelection = () => Boolean(this.selection);
+        this.getSelection = () => this.selection;
+        this.focus = () => { this.focused++; };
+        this.write = (data) => { this.writes.push(String(data)); };
+        this.dispose = () => { env.disposed.push(this); };
+        terms.push(this);
+      }
+      env.win.Terminal = InteractiveTerm;
+      env.terms = terms;
+      return env;
+    }
+
+    // 1. EN exit notice + Enter restart in place + in-flight guard + non-Enter / modifier / copy ignore
+    {
+      const env = makeInteractiveEnv();
+      const starts = [];
+      const ptyWrites = [];
+      const copied = [];
+      let releaseSecondStart = null;
+      const backend = {
+        ptyStartWithOptions: (explicitId, preset, dir, label, cliSessionId, resume) => {
+          starts.push({ explicitId, preset, dir, label, cliSessionId, resume });
+          if (starts.length === 2) {
+            return new Promise((resolve) => {
+              releaseSecondStart = () => resolve(JSON.stringify({
+                id: explicitId || 'cc-1',
+                preset,
+                dir,
+                label,
+                cliSessionId
+              }));
+            });
+          }
+          return Promise.resolve(JSON.stringify({
+            id: explicitId || 'cc-1',
+            preset,
+            dir,
+            label,
+            cliSessionId: cliSessionId || 'cli-orig'
+          }));
+        },
+        ptyWrite: (id, b64) => { ptyWrites.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+        ptyResize: async () => {}
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        getLanguage: () => 'en',
+        t: makeI18nT('en'),
+        copyTextToClipboard: async (txt) => { copied.push(txt); return true; }
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+      await ctrl.startSession('cc', '/repo-en', { explicitId: 'cc-1', label: 'Fix Auth', cliSessionId: 'cli-42' });
+      const firstTerm = env.terms[0];
+
+      env.win.__onPtyExit('cc-1', 1, 'killed');
+      assert.strictEqual(ctrl.hasRunningSession(), false);
+      const exitOut = firstTerm.writes.join('');
+      assert.ok(exitOut.includes('Process exited with code 1 (killed). Press Enter to restart.'), 'EN exit notice must include code, error, and Enter hint');
+      assert.strictEqual(exitOut.includes('[process exited with code'), false, 'hardcoded English exit string must be removed');
+
+      // Non-Enter keys and Ctrl+C copy must NOT restart or write to PTY
+      firstTerm.selection = 'error log line';
+      assert.strictEqual(firstTerm.keyCb({ type: 'keydown', key: 'c', ctrlKey: true }), false);
+      assert.deepStrictEqual(copied, ['error log line']);
+      firstTerm.dataCb('a');
+      firstTerm.dataCb('\x03');
+      // Modified Enter must be blocked by custom key handler
+      assert.strictEqual(firstTerm.keyCb({ type: 'keydown', key: 'Enter', ctrlKey: true }), false);
+      assert.strictEqual(firstTerm.keyCb({ type: 'keydown', key: 'Enter', shiftKey: true }), false);
+      assert.strictEqual(starts.length, 1, 'non-Enter, copy, and modified Enter must not trigger restart');
+      assert.strictEqual(ptyWrites.length, 0, 'closed PTY must not receive bytes');
+
+      // Plain Enter triggers restart; repeated Enter while in flight is ignored
+      assert.strictEqual(firstTerm.keyCb({ type: 'keydown', key: 'Enter' }), true);
+      firstTerm.dataCb('\r');
+      firstTerm.dataCb('\r');
+      firstTerm.dataCb('\n');
+      await new Promise((r) => setTimeout(r, 0));
+      assert.strictEqual(starts.length, 2, 'repeated Enter while restarting must not duplicate launches');
+      assert.deepStrictEqual(starts[1], {
+        explicitId: 'cc-1',
+        preset: 'cc',
+        dir: '/repo-en',
+        label: 'Fix Auth',
+        cliSessionId: 'cli-42',
+        resume: false
+      });
+
+      releaseSecondStart();
+      await new Promise((r) => setTimeout(r, 10));
+      const meta = ctrl.getSessionsMeta();
+      assert.strictEqual(meta.length, 1, 'restart must replace exited tab in place without duplicates');
+      assert.strictEqual(meta[0].id, 'cc-1');
+      assert.strictEqual(meta[0].running, true);
+      assert.strictEqual(meta[0].label, 'Fix Auth');
+      assert.strictEqual(env.disposed.length, 1, 'old exited terminal must be disposed after replacement');
+      assert.ok(env.terms[1].focused >= 1, 'restarted terminal must receive focus');
+    }
+
+    // 2. JA exit notice (no error detail) + restart failure keeps exited terminal visible and allows retry
+    {
+      const env = makeInteractiveEnv();
+      const notifications = [];
+      let attempts = 0;
+      const backend = {
+        ptyStartWithOptions: async (explicitId, preset, dir, label, cliSessionId) => {
+          attempts++;
+          if (attempts === 2) throw new Error('ENOENT: claude not found');
+          return JSON.stringify({
+            id: explicitId || 'cc-ja',
+            preset,
+            dir,
+            label,
+            cliSessionId
+          });
+        },
+        ptyWrite: async () => {},
+        ptyResize: async () => {}
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        getLanguage: () => 'ja',
+        t: makeI18nT('ja'),
+        showMessage: (msg, ms, opts) => { notifications.push({ msg, ms, opts }); }
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+      await ctrl.startSession('cc', '/repo-ja', { explicitId: 'cc-ja', label: 'JAタブ' });
+      const firstTerm = env.terms[0];
+
+      env.win.__onPtyExit('cc-ja', 0, '');
+      const exitOut = firstTerm.writes.join('');
+      assert.ok(exitOut.includes('プロセスが終了しました (終了コード 0)。Enter キーで再起動します。'), 'JA exit notice must be localized');
+
+      // Enter triggers restart -> fails -> shows localized toast and keeps exited terminal intact
+      firstTerm.dataCb('\n');
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(notifications.length, 1, 'failed restart must notify user');
+      assert.strictEqual(notifications[0].opts && notifications[0].opts.important, true);
+      assert.ok(notifications[0].msg.includes('見つかりません'), 'startup error toast must be localized in JA');
+      assert.strictEqual(ctrl.getSessionsMeta().length, 1, 'exited session must stay open after restart failure');
+      assert.strictEqual(ctrl.getSessionsMeta()[0].running, false);
+      assert.strictEqual(env.disposed.includes(firstTerm), false, 'exited terminal view must remain undisposed for reading output');
+
+      // Retrying with Enter succeeds after failure
+      firstTerm.dataCb('\r');
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(ctrl.getSessionsMeta().length, 1);
+      assert.strictEqual(ctrl.getSessionsMeta()[0].running, true);
+      assert.strictEqual(env.disposed.includes(firstTerm), true, 'old exited terminal disposed once retry succeeds');
+    }
+
+    passed++;
+    console.log('PASS: localized PTY exit notice (EN/JA) and Enter-to-restart handle in-place replace, guards, and failure recovery');
+  }
+
+  // Test: autonomous loop tooltips, announcements, TaskManager, and failure toasts contain zero Maker/Checker/VERDICT jargon in EN and JA
+  {
+    const jargonRe = /\b(Maker|Checker|VERDICT)\b/;
+    for (const lang of ['en', 'ja']) {
+      const env = makeMockEnv();
+      const tLang = makeI18nT(lang);
+      const taskUpdates = [];
+      const announcements = [];
+      const toasts = [];
+      env.win.TaskManager = {
+        snapshot: () => ({ running: [] }),
+        addTask: (item) => { taskUpdates.push({ kind: 'add', item }); },
+        updateTask: (id, patch) => { taskUpdates.push({ kind: 'update', id, patch }); }
+      };
+      env.win.A11y = {
+        announce: (msg, politeness) => { announcements.push({ msg, politeness }); }
+      };
+
+      const byId = {
+        'pty-loop-badge': createMockNode('span', null, { id: 'pty-loop-badge', className: 'hidden' }),
+        'btn-pty-loop-stop': createMockNode('button', null, { id: 'btn-pty-loop-stop', className: 'hidden' }),
+        'btn-pty-mermaid-preview': createMockNode('button', null, { id: 'btn-pty-mermaid-preview', className: 'hidden' }),
+        'btn-pty-copy-to-left': createMockNode('button', null, { id: 'btn-pty-copy-to-left', className: 'hidden' }),
+        'btn-pty-summarize-to-left': createMockNode('button', null, { id: 'btn-pty-summarize-to-left', className: 'hidden' })
+      };
+      const fakeDoc = {
+        ...env.doc,
+        getElementById: (id) => byId[id] || null
+      };
+
+      let seq = 0;
+      let bridge = null;
+      const ctrl = TP.createController({
+        doc: fakeDoc,
+        win: env.win,
+        getLanguage: () => lang,
+        t: tLang,
+        startupReadyDelayMs: 0,
+        submitDelayMs: 0,
+        verdictDebounceMs: 0,
+        idleTurnMs: 15,
+        onLoopStateChanged: (meta) => {
+          if (bridge) bridge.handleLoopStateChanged(meta);
+        },
+        backend: {
+          ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+          ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+          ptyDetectGate: async () => 'npm test',
+          ptyStartWithOptions: async (_e, preset, dir, label) => JSON.stringify({ id: `${preset}-${lang}-${++seq}`, preset, dir, label }),
+          ptyWrite: async () => {},
+          ptyResize: async () => {}
+        }
+      });
+      bridge = TP.createWorkspaceBridge({
+        doc: fakeDoc,
+        win: env.win,
+        getLanguage: () => lang,
+        t: tLang,
+        getController: () => ctrl,
+        ensureController: () => ctrl,
+        showMessage: (msg, ms, opts) => { toasts.push({ msg, ms, opts }); }
+      });
+
+      await ctrl.openPane(env.root, { skipLauncher: true });
+      const loop = await ctrl.startLoop(
+        { title: 'Clean Loop Copy', criteria: ['pass'], isEnglish: lang === 'en' },
+        { workDir: '/repo', container: env.root, maxRounds: 2 }
+      );
+      bridge.updateHeaderUI(true);
+      assert.strictEqual(jargonRe.test(byId['pty-loop-badge'].textContent), false, `${lang} maker badge must not contain jargon`);
+      assert.strictEqual(jargonRe.test(byId['pty-loop-badge'].title), false, `${lang} maker tooltip must not contain jargon`);
+
+      // Transition to checker, then crash checker PTY to verify failure status
+      env.win.__onPtyData(loop.makerSessionId, TP.encodeUtf8Base64('\nSTAGE_DONE: READY\n'));
+      await new Promise((r) => setTimeout(r, 20));
+      const checkerSnap = ctrl.getLoopsMeta()[0];
+      ctrl.selectSession(checkerSnap.checkerSessionId);
+      bridge.updateHeaderUI(true);
+      assert.strictEqual(jargonRe.test(byId['pty-loop-badge'].textContent), false, `${lang} checker badge must not contain jargon`);
+      assert.strictEqual(jargonRe.test(byId['pty-loop-badge'].title), false, `${lang} checker tooltip must not contain jargon`);
+      assert.strictEqual(jargonRe.test(ctrl.getSessionById(checkerSnap.checkerSessionId).label), false, `${lang} checker session label must not contain jargon`);
+
+      env.win.__onPtyExit(checkerSnap.checkerSessionId, 2, 'boom');
+      bridge.updateHeaderUI(true);
+      const failedSnap = ctrl.getLoopsMeta()[0];
+      assert.strictEqual(failedSnap.phase, 'failed');
+      assert.strictEqual(jargonRe.test(failedSnap.statusText), false, `${lang} failed statusText must not contain jargon: ${failedSnap.statusText}`);
+
+      for (const a of announcements) {
+        assert.strictEqual(jargonRe.test(a.msg), false, `${lang} announcement must not contain jargon: ${a.msg}`);
+      }
+      for (const u of taskUpdates) {
+        const fields = u.kind === 'add'
+          ? [u.item.badgeText, u.item.agent]
+          : [u.patch.badgeText, u.patch.lastOutput, u.patch.error];
+        for (const f of fields) {
+          if (f) assert.strictEqual(jargonRe.test(f), false, `${lang} TaskManager field must not contain jargon: ${f}`);
+        }
+      }
+    }
+
+    passed++;
+    console.log('PASS: autonomous loop tooltips, announcements, TaskManager, and failure statuses are localized without Maker/Checker/VERDICT jargon in EN and JA');
   }
 
   console.log('\n' + passed + ' passed, 0 failed');

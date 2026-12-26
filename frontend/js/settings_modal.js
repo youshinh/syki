@@ -655,8 +655,8 @@
       if (deps.updateApiKeyPlaceholders) deps.updateApiKeyPlaceholders();
 
       setChecked('cfg-auto-enabled', config.autocomplete && config.autocomplete.enabled);
-      setVal('cfg-auto-base-url', (config.autocomplete && config.autocomplete.baseUrl) || 'http://localhost:11434');
-      setVal('cfg-auto-model', (config.autocomplete && config.autocomplete.model) || 'qwen2.5:latest');
+      setVal('cfg-auto-base-url', (config.autocomplete && config.autocomplete.baseUrl) || '');
+      setVal('cfg-auto-model', (config.autocomplete && config.autocomplete.model) || '');
       setVal('cfg-auto-api-key', (config.autocomplete && config.autocomplete.apiKey) || '');
       setVal('cfg-auto-tokens', (config.autocomplete && config.autocomplete.maxTokens) || 30);
       setChecked('cfg-action-intent-router', !(config.action && config.action.intentRouter === false));

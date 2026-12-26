@@ -1281,6 +1281,101 @@ function testDeferredVoiceRecoveryHostWiring() {
   console.log('PASS: deferredHost exposes syncTopOverlayLayout and deferred_settings_help.js destructures it.');
 }
 
+function testDeferredHostStateBridgeContract() {
+  const gsIdx = appSrc.indexOf('const _gs = ');
+  const hostStateStart = appSrc.indexOf('const deferredHostState = Object.defineProperties({}, {', gsIdx);
+  assert.ok(gsIdx !== -1 && hostStateStart !== -1, 'Expected to locate deferredHostState in app.js');
+  const hostStateEnd = appSrc.indexOf('\n  });', hostStateStart);
+  assert.ok(hostStateEnd !== -1, 'Expected closing }); for deferredHostState in app.js');
+  const hostStateBlock = appSrc.slice(gsIdx, hostStateEnd + '\n  });'.length);
+
+  const descriptors = vm.runInNewContext(
+    hostStateBlock + '\nObject.getOwnPropertyDescriptors(deferredHostState);',
+    {}
+  );
+
+  assert.strictEqual(
+    typeof descriptors.floatingBarCoordinator?.get,
+    'function',
+    'deferredHostState.floatingBarCoordinator must define a getter'
+  );
+  assert.strictEqual(
+    typeof descriptors.floatingBarCoordinator?.set,
+    'function',
+    'deferredHostState.floatingBarCoordinator must define a setter'
+  );
+  assert.strictEqual(
+    typeof descriptors.findInput?.get,
+    'function',
+    'deferredHostState.findInput must define a getter'
+  );
+
+  const deferredModules = [
+    { name: 'deferred_llm_bars.js', src: deferredLlmSrc },
+    { name: 'deferred_settings_help.js', src: fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'deferred_settings_help.js'), 'utf8') },
+    { name: 'deferred_rpc.js', src: deferredRpcSrc },
+  ];
+
+  const missingGetters = [];
+  const missingSetters = [];
+
+  for (const mod of deferredModules) {
+    const reads = new Set();
+    const writes = new Set();
+
+    // Match S.<prop> reads and postfix/assignment writes (excluding property chains like foo.S.bar)
+    const refRe = /(?<![A-Za-z0-9_$.])S\.([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*([+\-*/%&|^]?=)(?!=)|\s*(\+\+|--))?/g;
+    let m;
+    while ((m = refRe.exec(mod.src)) !== null) {
+      const prop = m[1];
+      reads.add(prop);
+      if (m[2] || m[3]) writes.add(prop);
+    }
+
+    // Match prefix ++S.<prop> / --S.<prop>
+    const preRe = /(\+\+|--)\s*S\.([A-Za-z_$][A-Za-z0-9_$]*)/g;
+    while ((m = preRe.exec(mod.src)) !== null) {
+      reads.add(m[2]);
+      writes.add(m[2]);
+    }
+
+    // Match bindBarIds([...]) dynamic S[k] assignments
+    const bindRe = /bindBarIds\(\s*\[([\s\S]*?)\]\s*\)/g;
+    while ((m = bindRe.exec(mod.src)) !== null) {
+      const keyRe = /['"]([A-Za-z_$][A-Za-z0-9_$]*)['"]/g;
+      let km;
+      while ((km = keyRe.exec(m[1])) !== null) {
+        reads.add(km[1]);
+        writes.add(km[1]);
+      }
+    }
+
+    for (const prop of reads) {
+      if (!descriptors[prop] || typeof descriptors[prop].get !== 'function') {
+        missingGetters.push(`${mod.name}: S.${prop}`);
+      }
+    }
+    for (const prop of writes) {
+      if (!descriptors[prop] || typeof descriptors[prop].set !== 'function') {
+        missingSetters.push(`${mod.name}: S.${prop}`);
+      }
+    }
+  }
+
+  assert.deepStrictEqual(
+    missingGetters,
+    [],
+    `Every S.<prop> read in deferred modules must have a getter on deferredHostState; missing: ${missingGetters.join(', ')}`
+  );
+  assert.deepStrictEqual(
+    missingSetters,
+    [],
+    `Every S.<prop> write in deferred modules must have a setter on deferredHostState; missing: ${missingSetters.join(', ')}`
+  );
+
+  console.log(`PASS: deferredHostState bridge contract verified (${Object.keys(descriptors).length} bridged keys across all deferred modules).`);
+}
+
 (async () => {
   await testRpcProxyStubOnDemandLoad();
   await testLazyUiEntryStubsOnDemandLoad();
@@ -1292,6 +1387,7 @@ function testDeferredVoiceRecoveryHostWiring() {
   await testOnDeferredBootRefreshesStatusAI();
   await testPreLoadAiStatusBootstrapAndFallback();
   testDeferredVoiceRecoveryHostWiring();
+  testDeferredHostStateBridgeContract();
   testBuildRsAndIndexHtmlAlignment();
   console.log('deferred_boot_stubs_test: all assertions passed');
 })().catch((err) => {
