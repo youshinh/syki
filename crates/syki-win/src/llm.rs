@@ -951,6 +951,33 @@ fn should_route_via_cascade(cascade: &CascadeLlmConfig, has_local_cascade_models
     cascade.enabled && (has_explicit_cascade_endpoints(cascade) || has_local_cascade_models)
 }
 
+pub(crate) fn validate_cascade_endpoint_loopback(
+    field: &str,
+    endpoint: &str,
+) -> Result<(), String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let scheme_sep = trimmed.find("://").ok_or_else(|| {
+        format!("invalid {field}: cascade endpoint must be an http:// or https:// loopback URL")
+    })?;
+    let scheme = &trimmed[..scheme_sep];
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(format!(
+            "invalid {field}: unsupported scheme '{scheme}' (only http:// and https:// loopback URLs are allowed)"
+        ));
+    }
+    let normalized = normalize_api_host(trimmed)
+        .ok_or_else(|| format!("invalid {field}: malformed cascade endpoint URL"))?;
+    if !is_loopback_api_host(&normalized) {
+        return Err(format!(
+            "invalid {field}: cascade endpoint host '{normalized}' must be a loopback address (localhost, 127.0.0.1, or [::1])"
+        ));
+    }
+    Ok(())
+}
+
 fn query_llm_via_cascade(
     prompt: &str,
     cfg: &LlmConfig,
@@ -958,6 +985,9 @@ fn query_llm_via_cascade(
     timeout: Duration,
     data_dir: Option<&std::path::Path>,
 ) -> Result<String, String> {
+    validate_cascade_endpoint_loopback("cascade.fastEndpoint", &cascade.fast_endpoint)?;
+    validate_cascade_endpoint_loopback("cascade.strongEndpoint", &cascade.strong_endpoint)?;
+
     let (_endpoints_guard, fast_endpoint, strong_endpoint) =
         if has_explicit_cascade_endpoints(cascade) {
             (
@@ -4691,5 +4721,62 @@ mod tests {
             strong_endpoint: "http://127.0.0.1:8082/v1".to_string(),
         };
         assert!(!should_route_via_cascade(&disabled, true));
+    }
+
+    #[test]
+    fn cascade_endpoint_loopback_validation_accepts_loopback_and_rejects_remote() {
+        for valid in [
+            "",
+            "   ",
+            "http://127.0.0.1:8081/v1",
+            "http://localhost:8082/v1",
+            "http://[::1]:8081/v1",
+            "https://localhost:8443/v1",
+        ] {
+            assert!(
+                validate_cascade_endpoint_loopback("cascade.fastEndpoint", valid).is_ok(),
+                "expected loopback endpoint {valid:?} to be accepted"
+            );
+        }
+
+        for invalid in [
+            "https://192.0.2.1/v1",
+            "https://192.0.2.2/v1",
+            "http://localhost.evil.example/v1",
+            "http://127.0.0.1@evil.example/v1",
+            "ftp://127.0.0.1:8081/v1",
+            "localhost:8081",
+            "http://",
+            "http://[::1/v1",
+        ] {
+            assert!(
+                validate_cascade_endpoint_loopback("cascade.fastEndpoint", invalid).is_err(),
+                "expected non-loopback/malformed endpoint {invalid:?} to be rejected"
+            );
+        }
+
+        let remote_cfg = LlmConfig {
+            provider: "syki-lite".to_string(),
+            base_url: "syki-lite://local".to_string(),
+            model: "syki-lite-v8.2".to_string(),
+            cascade: Some(CascadeLlmConfig {
+                enabled: true,
+                fast_endpoint: "https://192.0.2.1/v1".to_string(),
+                strong_endpoint: "https://192.0.2.2/v1".to_string(),
+            }),
+            ..Default::default()
+        };
+        let err = query_llm_sync_with_data_dir(
+            "secret prompt",
+            &remote_cfg,
+            Duration::from_secs(2),
+            None,
+            None,
+        )
+        .expect_err("non-loopback cascade endpoints must be rejected before HTTP dispatch");
+        assert!(
+            err.contains("loopback"),
+            "expected loopback rejection error, got: {err}"
+        );
     }
 }
