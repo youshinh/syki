@@ -156,6 +156,37 @@ def rects_overlap(a, b, tol=0.5):
     )
 
 
+def overlap_area(a, b):
+    dx = max(0.0, min(a["right"], b["right"]) - max(a["left"], b["left"]))
+    dy = max(0.0, min(a["bottom"], b["bottom"]) - max(a["top"], b["top"]))
+    return dx * dy
+
+
+def assert_zero_rail_overlap(page, selector, viewport_w, label, *, check_left=True, check_right=True):
+    bar_rect = get_rect(page, selector)
+    assert bar_rect["left"] >= -0.5, (
+        f"[{label}] {selector} overflows left viewport edge (left={bar_rect['left']:.1f})"
+    )
+    assert bar_rect["right"] <= viewport_w + 0.5, (
+        f"[{label}] {selector} overflows right viewport edge (right={bar_rect['right']:.1f}, vw={viewport_w})"
+    )
+    if check_left:
+        left_rect = get_rect(page, "#tab-index-left")
+        area_l = overlap_area(bar_rect, left_rect)
+        assert area_l == 0.0, (
+            f"[{label}] {selector} overlaps #tab-index-left by {area_l:.1f} px^2 "
+            f"(bar={bar_rect}, left={left_rect})"
+        )
+    if check_right:
+        right_rect = get_rect(page, "#tab-index-right")
+        area_r = overlap_area(bar_rect, right_rect)
+        assert area_r == 0.0, (
+            f"[{label}] {selector} overlaps #tab-index-right by {area_r:.1f} px^2 "
+            f"(bar={bar_rect}, right={right_rect})"
+        )
+    return bar_rect
+
+
 def assert_no_pairwise_overlap(rects_by_id, label):
     items = list(rects_by_id.items())
     for i in range(len(items)):
@@ -691,6 +722,238 @@ def main():
                     f"PASS [restored vertical pinned]: tabs-pinned=True, "
                     f"tab.right={tab_r['right']:.1f}px, editorPadLeft={restored['editorPadLeft']:.1f}px, "
                     f"bar.left={bar_r['left']:.1f}px"
+                )
+
+                # 11. Right-rail pinned inset tokens (--ov-inset-left / --ov-inset-right) across Split Pair & Agent views
+                close_all_bars(page)
+                page.evaluate("() => { localStorage.removeItem('syki-tabs-pinned-w'); document.documentElement.style.removeProperty('--tab-pinned-w'); }")
+                ensure_tabs_pinned(page, True)
+
+                # Ensure Split Pair mode is open so #secondary-pane and #tab-index-right are hydrated and visible
+                is_split = page.evaluate("() => document.getElementById('workspace')?.classList.contains('split-mode')")
+                if not is_split:
+                    page.keyboard.press("Control+\\")
+                    page.wait_for_function(
+                        "() => document.getElementById('workspace')?.classList.contains('split-mode')",
+                        timeout=5000,
+                    )
+                page.evaluate(
+                    """() => {
+                        const rightStrip = document.getElementById('tab-index-right');
+                        if (rightStrip) rightStrip.hidden = false;
+                        const ws = document.getElementById('workspace');
+                        if (ws) ws.setAttribute('data-tabs', 'both');
+                    }"""
+                )
+
+                def mount_voice_rescue_pill(page_obj):
+                    page_obj.evaluate(
+                        """() => {
+                            let pill = document.getElementById('voice-rescue-pill');
+                            if (!pill) {
+                                pill = document.createElement('div');
+                                pill.id = 'voice-rescue-pill';
+                                pill.className = 'voice-rescue-pill';
+                                pill.setAttribute('role', 'region');
+                                pill.innerHTML = '<span class="voice-rescue-pill-label">Voice dictation failed — text preserved locally</span>'
+                                    + '<div class="voice-rescue-pill-actions"><button type="button" class="btn-recovery-primary">Copy</button>'
+                                    + '<button type="button" class="btn-recovery-close">Dismiss</button></div>';
+                                document.body.appendChild(pill);
+                            }
+                            pill.classList.remove('hidden');
+                        }"""
+                    )
+
+                def remove_voice_rescue_pill(page_obj):
+                    page_obj.evaluate("() => document.getElementById('voice-rescue-pill')?.remove()")
+
+                def mount_agent_rename_floating(page_obj):
+                    page_obj.evaluate(
+                        """() => {
+                            const pane = document.getElementById('secondary-agent-pane');
+                            if (!pane) return;
+                            pane.classList.remove('hidden');
+                            let box = pane.querySelector('.agent-rename-floating');
+                            if (!box) {
+                                box = document.createElement('div');
+                                box.className = 'agent-rename-floating';
+                                const input = document.createElement('input');
+                                input.type = 'text';
+                                input.className = 'agent-rename-input';
+                                input.value = 'Agent 1';
+                                box.appendChild(input);
+                                pane.appendChild(box);
+                            }
+                        }"""
+                    )
+
+                def remove_agent_rename_floating(page_obj):
+                    page_obj.evaluate("() => document.querySelectorAll('.agent-rename-floating').forEach(el => el.remove())")
+
+                def enter_view_mode(page_obj, view_name):
+                    page_obj.evaluate(
+                        """(view) => {
+                            document.body.setAttribute('data-view', view);
+                            const rightStrip = document.getElementById('tab-index-right');
+                            const agentPane = document.getElementById('secondary-agent-pane');
+                            const secEditor = document.getElementById('secondary-editor-pane');
+                            if (rightStrip) rightStrip.hidden = !(view === 'pair' || view === 'agent');
+                            if (agentPane) agentPane.classList.toggle('hidden', view !== 'agent');
+                            if (secEditor) secEditor.classList.toggle('hidden', view === 'agent');
+                        }""",
+                        view_name,
+                    )
+
+                for view_name in ("pair", "agent"):
+                    enter_view_mode(page, view_name)
+                    for vw, vh in [(1280, 800), (1024, 768), (900, 640)]:
+                        page.set_viewport_size({"width": vw, "height": vh})
+                        page.wait_for_timeout(50)
+
+                        for bar_id in ("find-replace-bar", "inline-prompt-bar", "cli-filter-bar"):
+                            open_bar(page, bar_id, with_replace=(bar_id == "find-replace-bar"))
+                            assert_zero_rail_overlap(
+                                page,
+                                f"#{bar_id}",
+                                vw,
+                                f"{view_name} {vw}x{vh} #{bar_id}",
+                            )
+                        close_all_bars(page)
+
+                        mount_voice_rescue_pill(page)
+                        assert_zero_rail_overlap(
+                            page,
+                            "#voice-rescue-pill",
+                            vw,
+                            f"{view_name} {vw}x{vh} #voice-rescue-pill",
+                        )
+
+                        if view_name == "agent":
+                            mount_agent_rename_floating(page)
+                            assert_zero_rail_overlap(
+                                page,
+                                ".agent-rename-floating",
+                                vw,
+                                f"{view_name} {vw}x{vh} .agent-rename-floating",
+                            )
+                            if shots_dir and (vw, vh) in ((1280, 800), (900, 640)):
+                                page.screenshot(path=str(shots_dir / f"pinned_agent_overlays_{vw}x{vh}.png"))
+                            remove_agent_rename_floating(page)
+                        elif shots_dir and (vw, vh) in ((1280, 800), (900, 640)):
+                            open_bar(page, "inline-prompt-bar")
+                            page.screenshot(path=str(shots_dir / f"pinned_pair_inline_{vw}x{vh}.png"))
+                            open_bar(page, "find-replace-bar", with_replace=True)
+                            page.screenshot(path=str(shots_dir / f"pinned_pair_find_{vw}x{vh}.png"))
+                            close_all_bars(page)
+
+                        remove_voice_rescue_pill(page)
+                        print(f"PASS [{view_name} {vw}x{vh}]: 0 px^2 overlap on all floating surfaces vs #tab-index-left & #tab-index-right")
+
+                # 11b. Drag #tab-index-resizer to widen --tab-pinned-w in Split Pair & Agent views
+                page.set_viewport_size({"width": 1024, "height": 768})
+                enter_view_mode(page, "agent")
+                page.wait_for_timeout(50)
+                resizer_rect = get_rect(page, "#tab-index-resizer")
+                cx = resizer_rect["left"] + resizer_rect["width"] / 2.0
+                cy = resizer_rect["top"] + resizer_rect["height"] / 2.0
+                page.mouse.move(cx, cy)
+                page.mouse.down()
+                page.mouse.move(cx + 60.0, cy, steps=5)
+                page.mouse.up()
+                page.wait_for_timeout(60)
+                dragged_left_w = get_rect(page, "#tab-index-left")["width"]
+                dragged_right_w = get_rect(page, "#tab-index-right")["width"]
+                assert dragged_left_w >= 250.0 and dragged_right_w >= 250.0, (
+                    f"Expected #tab-index-resizer drag to widen both rails >= 250px, got left={dragged_left_w:.1f}, right={dragged_right_w:.1f}"
+                )
+                mount_voice_rescue_pill(page)
+                mount_agent_rename_floating(page)
+                for sel in ("#find-replace-bar", "#inline-prompt-bar", "#cli-filter-bar", "#voice-rescue-pill", ".agent-rename-floating"):
+                    if sel in ("#find-replace-bar", "#inline-prompt-bar", "#cli-filter-bar"):
+                        open_bar(page, sel[1:], with_replace=(sel == "#find-replace-bar"))
+                    assert_zero_rail_overlap(page, sel, 1024, f"drag-resized {sel}")
+                close_all_bars(page)
+                remove_voice_rescue_pill(page)
+                remove_agent_rename_floating(page)
+                print(
+                    f"PASS [resizer drag 1024x768 agent]: left={dragged_left_w:.1f}px, right={dragged_right_w:.1f}px, "
+                    "0 px^2 overlap on all 5 surfaces"
+                )
+                page.evaluate("() => { localStorage.removeItem('syki-tabs-pinned-w'); document.documentElement.style.removeProperty('--tab-pinned-w'); }")
+
+                # 11c. Non-right-rail views resolve --ov-inset-right to 0px
+                for view_name in ("page", "side", "preview"):
+                    enter_view_mode(page, view_name)
+                    insets = page.evaluate(
+                        """() => {
+                            const cs = getComputedStyle(document.body);
+                            return {
+                                left: cs.getPropertyValue('--ov-inset-left').trim(),
+                                right: cs.getPropertyValue('--ov-inset-right').trim(),
+                            };
+                        }"""
+                    )
+                    assert insets["right"] == "0px", (
+                        f"Expected --ov-inset-right=0px in pinned data-view={view_name!r}, got {insets['right']!r}"
+                    )
+                    if view_name == "preview":
+                        assert insets["left"] == "0px", (
+                            f"Expected --ov-inset-left=0px in pinned data-view='preview', got {insets['left']!r}"
+                        )
+                print("PASS [non-right-rail pinned views]: --ov-inset-right resolves to 0px in page/side/preview")
+
+                # 11d. Top-tab mode: non-Agent resolves --ov-inset-right to 0px; Agent reserves space for #tab-index-right with --ov-inset-left=0px
+                set_tab_bar_top_via_settings(True)
+                for view_name in ("page", "pair", "side", "preview"):
+                    enter_view_mode(page, view_name)
+                    insets = page.evaluate(
+                        """() => {
+                            const cs = getComputedStyle(document.body);
+                            return {
+                                left: cs.getPropertyValue('--ov-inset-left').trim(),
+                                right: cs.getPropertyValue('--ov-inset-right').trim(),
+                            };
+                        }"""
+                    )
+                    assert insets["left"] == "0px" and insets["right"] == "0px", (
+                        f"Expected 0px insets in tabs-top data-view={view_name!r}, got {insets}"
+                    )
+
+                enter_view_mode(page, "agent")
+                page.set_viewport_size({"width": 1024, "height": 768})
+                page.wait_for_timeout(50)
+                top_agent_insets = page.evaluate(
+                    """() => {
+                        const cs = getComputedStyle(document.body);
+                        const probe = document.createElement('div');
+                        probe.style.width = 'var(--ov-inset-right)';
+                        document.body.appendChild(probe);
+                        const rightPx = probe.getBoundingClientRect().width;
+                        probe.remove();
+                        return {
+                            left: cs.getPropertyValue('--ov-inset-left').trim(),
+                            rightPx,
+                        };
+                    }"""
+                )
+                assert top_agent_insets["left"] == "0px", (
+                    f"Expected --ov-inset-left=0px in body.tabs-top[data-view='agent'], got {top_agent_insets['left']!r}"
+                )
+                assert top_agent_insets["rightPx"] > 0.0, (
+                    f"Expected --ov-inset-right > 0px in body.tabs-top[data-view='agent'], got {top_agent_insets['rightPx']}"
+                )
+                mount_voice_rescue_pill(page)
+                mount_agent_rename_floating(page)
+                for sel in ("#find-replace-bar", "#inline-prompt-bar", "#cli-filter-bar", "#voice-rescue-pill", ".agent-rename-floating"):
+                    if sel in ("#find-replace-bar", "#inline-prompt-bar", "#cli-filter-bar"):
+                        open_bar(page, sel[1:], with_replace=(sel == "#find-replace-bar"))
+                    assert_zero_rail_overlap(page, sel, 1024, f"tabs-top agent {sel}", check_left=False, check_right=True)
+                close_all_bars(page)
+                remove_voice_rescue_pill(page)
+                remove_agent_rename_floating(page)
+                print(
+                    f"PASS [body.tabs-top[data-view='agent']]: --ov-inset-left=0px, "
+                    f"--ov-inset-right={top_agent_insets['rightPx']:.1f}px, 0 px^2 overlap on all 5 surfaces"
                 )
 
                 context.close()

@@ -156,8 +156,8 @@ assert.match(
 );
 assert.match(
   cleanPanels,
-  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.find-replace-bar\s*\{[^}]*left:\s*8px[^}]*right:\s*8px[^}]*max-width:\s*calc\(100%\s*-\s*16px\)/s,
-  'panels.css must constrain .find-replace-bar within the viewport below 520px'
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.find-replace-bar\s*\{[^}]*left:\s*calc\(var\(--ov-inset-left,\s*0px\)\s*\+\s*8px\)[^}]*right:\s*calc\(var\(--ov-inset-right,\s*0px\)\s*\+\s*8px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--ov-inset-left,\s*0px\)\s*-\s*var\(--ov-inset-right,\s*0px\)\s*-\s*16px\)/s,
+  'panels.css must constrain .find-replace-bar within the viewport using horizontal inset tokens below 520px'
 );
 assert.match(
   cleanPanels,
@@ -564,11 +564,36 @@ assert.match(
   );
 }
 
-// 21. Pinned-tab horizontal clearance and wrapping for floating bars (.find-replace-bar and .inline-prompt-bar)
+// 21. Pinned-tab horizontal inset tokens (--ov-inset-left / --ov-inset-right) and floating surface clearance
+assert.match(
+  cleanStyle,
+  /(?:^|\n)body\s*\{[^}]*--ov-inset-left:\s*0px\s*;[^}]*--ov-inset-right:\s*0px\s*;/s,
+  'style.css must define default --ov-inset-left: 0px and --ov-inset-right: 0px on body'
+);
+assert.match(
+  cleanStyle,
+  /body\.tabs-pinned:not\(\.tabs-top\):not\(\[data-view="preview"\]\)\s*\{[^}]*--ov-inset-left:\s*var\(--tab-open-w\)\s*;/s,
+  'style.css must set --ov-inset-left to var(--tab-open-w) when vertical left tabs are pinned'
+);
+assert.match(
+  cleanStyle,
+  /body\.tabs-pinned:not\(\.tabs-top\)\[data-view="pair"\],\s*body\.tabs-pinned:not\(\.tabs-top\)\[data-view="agent"\]\s*\{[^}]*--ov-inset-right:\s*calc\(var\(--tab-open-w\)\s*\+\s*max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\)\s*;/s,
+  'style.css must set --ov-inset-right when pinned right tabs are shown in pair and agent views'
+);
+assert.match(
+  cleanStyle,
+  /body\.tabs-top\[data-view="agent"\]\s*\{[^}]*--ov-inset-right:\s*calc\(var\(--tab-hit-w\)\s*\+\s*max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\)\s*;/s,
+  'style.css must reserve --ov-inset-right for visible #tab-index-right in body.tabs-top[data-view="agent"]'
+);
 assert.match(
   cleanPanels,
-  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*40px\)/s,
-  'panels.css must constrain .find-replace-bar max-width by var(--tab-open-w) when tabs are pinned (guarded by :not(.tabs-top))'
+  /\.find-replace-bar\s*\{[^}]*right:\s*calc\(var\(--ov-inset-right,\s*0px\)\s*\+\s*24px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--ov-inset-left,\s*0px\)\s*-\s*var\(--ov-inset-right,\s*0px\)\s*-\s*32px\)/s,
+  'panels.css must offset .find-replace-bar right by --ov-inset-right and clamp max-width by both horizontal insets'
+);
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*var\(--ov-inset-left,\s*0px\)\s*-\s*var\(--ov-inset-right,\s*0px\)\s*-\s*40px\)/s,
+  'panels.css must constrain .find-replace-bar max-width by both horizontal insets when tabs are pinned (guarded by :not(.tabs-top))'
 );
 assert.match(
   cleanPanels,
@@ -582,13 +607,18 @@ assert.match(
 );
 assert.match(
   cleanPanels,
-  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*left:\s*calc\(var\(--tab-open-w\)\s*\+\s*8px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*16px\)/s,
-  'panels.css must offset .find-replace-bar by var(--tab-open-w) below 520px when tabs are pinned (guarded by :not(.tabs-top))'
+  /\.inline-prompt-bar\s*\{[^}]*left:\s*var\(--ov-inset-left,\s*0px\)[^}]*right:\s*var\(--ov-inset-right,\s*0px\)[^}]*width:\s*min\(var\(--panel-width,\s*560px\),\s*calc\(100%\s*-\s*var\(--ov-inset-left,\s*0px\)\s*-\s*var\(--ov-inset-right,\s*0px\)\s*-\s*32px\)\)/s,
+  'panels.css must offset and constrain .inline-prompt-bar by both --ov-inset-left and --ov-inset-right'
 );
 assert.match(
   cleanPanels,
-  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.inline-prompt-bar\s*\{[^}]*left:\s*var\(--tab-open-w\)[^}]*right:\s*0[^}]*width:\s*min\(var\(--panel-width,\s*560px\),\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*32px\)\)/s,
-  'panels.css must offset and constrain .inline-prompt-bar by var(--tab-open-w) when tabs are pinned (guarded by :not(.tabs-top))'
+  /\.voice-rescue-pill\s*\{[^}]*right:\s*calc\(var\(--ov-inset-right,\s*0px\)\s*\+\s*16px\)[^}]*max-width:\s*min\(640px,\s*calc\(100%\s*-\s*var\(--ov-inset-left,\s*0px\)\s*-\s*var\(--ov-inset-right,\s*0px\)\s*-\s*32px\)\)/s,
+  'panels.css must offset .voice-rescue-pill right by --ov-inset-right and clamp max-width by both horizontal insets'
+);
+assert.match(
+  cleanAgent,
+  /\.agent-rename-floating\s*\{[^}]*right:\s*calc\(var\(--ov-inset-right,\s*0px\)\s*\+\s*16px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--ov-inset-right,\s*0px\)\s*-\s*32px\)/s,
+  'agent.css must offset .agent-rename-floating right by --ov-inset-right and clamp max-width'
 );
 
 // 22. Top tab mode (body.tabs-top) must never inherit side-rail body.tabs-pinned CSS or DOM state

@@ -758,7 +758,8 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .agent-mermaid-bar {
 .agent-rename-floating {
   position: absolute;
   top: calc(var(--agent-top-inset, 66px) + 4px);
-  right: 16px;
+  right: calc(var(--ov-inset-right, 0px) + 16px);
+  max-width: calc(100% - var(--ov-inset-right, 0px) - 32px);
   z-index: 35;
   display: flex;
   align-items: center;

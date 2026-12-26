@@ -560,8 +560,8 @@
 /* Floating Find & Replace Bar */
 .find-replace-bar {
   position: absolute;
-  right: 24px;
-  max-width: calc(100% - 32px);
+  right: calc(var(--ov-inset-right, 0px) + 24px);
+  max-width: calc(100% - var(--ov-inset-left, 0px) - var(--ov-inset-right, 0px) - 32px);
   box-sizing: border-box;
   z-index: var(--z-floating);
   background: var(--bg-modal);
@@ -576,7 +576,7 @@
 }
 
 body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
-  max-width: calc(100% - var(--tab-open-w) - 40px);
+  max-width: calc(100% - var(--ov-inset-left, 0px) - var(--ov-inset-right, 0px) - 40px);
 }
 
 body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar .find-row,
@@ -741,13 +741,9 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace
 
 @media (max-width: 520px) {
   .find-replace-bar {
-    left: 8px;
-    right: 8px;
-    max-width: calc(100% - 16px);
-  }
-  body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
-    left: calc(var(--tab-open-w) + 8px);
-    max-width: calc(100% - var(--tab-open-w) - 16px);
+    left: calc(var(--ov-inset-left, 0px) + 8px);
+    right: calc(var(--ov-inset-right, 0px) + 8px);
+    max-width: calc(100% - var(--ov-inset-left, 0px) - var(--ov-inset-right, 0px) - 16px);
   }
   .find-row,
   .replace-row {
@@ -765,10 +761,10 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace
    underneath it. */
 .inline-prompt-bar {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: var(--ov-inset-left, 0px);
+  right: var(--ov-inset-right, 0px);
   margin: 0 auto;
-  width: min(var(--panel-width, 560px), calc(100% - 32px));
+  width: min(var(--panel-width, 560px), calc(100% - var(--ov-inset-left, 0px) - var(--ov-inset-right, 0px) - 32px));
   z-index: var(--z-floating);
   padding: 0;
   display: flex;
@@ -776,12 +772,6 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace
   user-select: none;
   overflow: hidden;
   animation: promptFadeIn 0.12s ease-out;
-}
-
-body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .inline-prompt-bar {
-  left: var(--tab-open-w);
-  right: 0;
-  width: min(var(--panel-width, 560px), calc(100% - var(--tab-open-w) - 32px));
 }
 
 /* A floating input panel (ask, rewrite, command, suggest) that lost focus: panel_fade.js adds this after a 0.4 s grace and closes it
@@ -2253,14 +2243,14 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .voice-recove
 /* Floating Dictation / Meeting Transcription Rescue Pill */
 .voice-rescue-pill {
   position: fixed;
-  right: 16px;
+  right: calc(var(--ov-inset-right, 0px) + 16px);
   bottom: calc(var(--ov-live-bottom, var(--ov-bottom, 28px)) + 60px);
   z-index: var(--z-floating);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  max-width: min(640px, calc(100% - 32px));
+  max-width: min(640px, calc(100% - var(--ov-inset-left, 0px) - var(--ov-inset-right, 0px) - 32px));
   padding: 7px 12px;
   background: var(--bg-modal);
   color: var(--text-main);
