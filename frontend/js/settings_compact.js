@@ -1034,7 +1034,7 @@
         scheduleSearchFilter(root, doc, searchEl);
       });
       searchEl.addEventListener('keydown', function (e) {
-        if (!e || e.key !== 'Escape') return;
+        if (!e || e.isComposing || e.keyCode === 229 || e.key !== 'Escape') return;
         if (!String(searchEl.value || '').length) return;
         if (typeof e.preventDefault === 'function') e.preventDefault();
         if (typeof e.stopPropagation === 'function') e.stopPropagation();

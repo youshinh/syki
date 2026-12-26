@@ -14839,7 +14839,8 @@
   // recording (VoiceInput.handleKeydown returns false otherwise, so this is a no-op the rest
   // of the time). Registered in the capture phase for that reason.
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && window.VoiceInput && window.VoiceInput.handleKeydown(e)) {
+    if (isImeComposingKey(e)) return;
+    if (e && e.key === 'Escape' && window.VoiceInput && window.VoiceInput.handleKeydown(e)) {
       e.preventDefault();
       e.stopPropagation();
     }

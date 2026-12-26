@@ -789,7 +789,7 @@
       // Esc on one of the panel's buttons closes the panel, as it does in the box
       if (scrapsSearchModal) {
         scrapsSearchModal.addEventListener('keydown', (e) => {
-          if (e.key !== 'Escape' || e.isComposing) return;
+          if (!e || e.isComposing || e.keyCode === 229 || e.key !== 'Escape') return;
           e.preventDefault();
           e.stopPropagation();
           closeScrapsSearchModal();
