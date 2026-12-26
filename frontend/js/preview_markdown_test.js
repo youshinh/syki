@@ -485,7 +485,31 @@ class MockDocument {
     '',
     '## あいう_斜体_えお',
     '',
-    '## `unmatched tick and _italic_'
+    '## `unmatched tick and _italic_',
+    '',
+    '## **　スペース　**',
+    '',
+    '## 日本語**　スペース　**日本語',
+    '',
+    '## 日本語~~　スペース　~~日本語',
+    '',
+    '## あ**）テスト**い',
+    '',
+    '## あ~~）取消~~い',
+    '',
+    '## 2 * 3 * 4',
+    '',
+    '## 𠮷__𠮷__𠮷',
+    '',
+    '## é__((テスト))__é',
+    '',
+    '## あ__「テスト」_い',
+    '',
+    '## あ_「テスト」__い',
+    '',
+    '## あ**「テスト」*い',
+    '',
+    '## foo*(bar)*baz'
   ].join('\n');
 
   const html = md.render(src);
@@ -521,6 +545,18 @@ class MockDocument {
   assert.strictEqual(idMatches[14], 'italic-and-bold');
   assert.strictEqual(idMatches[15], 'あいう斜体えお');
   assert.strictEqual(idMatches[16], 'unmatched-tick-and-italic');
+  assert.strictEqual(idMatches[17], 'スペース');
+  assert.strictEqual(idMatches[18], '日本語-スペース-日本語');
+  assert.strictEqual(idMatches[19], '日本語-スペース-日本語-1');
+  assert.strictEqual(idMatches[20], 'あテストい');
+  assert.strictEqual(idMatches[21], 'あ取消い');
+  assert.strictEqual(idMatches[22], '2-3-4');
+  assert.strictEqual(idMatches[23], '𠮷𠮷𠮷');
+  assert.strictEqual(idMatches[24], 'éテストé');
+  assert.strictEqual(idMatches[25], 'あ_テストい');
+  assert.strictEqual(idMatches[26], 'あテスト_い');
+  assert.strictEqual(idMatches[27], 'あテストい-1');
+  assert.strictEqual(idMatches[28], 'foobarbaz');
   // XSS safety: html: false must escape raw script tag
   assert.ok(!html.includes('<script>alert(1)</script>'), 'Raw script tag must remain escaped');
 })();
