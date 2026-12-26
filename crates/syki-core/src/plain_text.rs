@@ -752,6 +752,18 @@ fn strip_inline(input: &str) -> String {
                 }
             }
 
+            // Inline math span (`$...$` or `$$...$$`): emit verbatim so delimiters
+            // inside formulas are not stripped as emphasis or strikethrough.
+            b'$' => {
+                if let Some(end) = match_inline_math_span(input, i) {
+                    out.push_str(&input[i..end]);
+                    i = end;
+                } else {
+                    out.push('$');
+                    i += 1;
+                }
+            }
+
             // Image: `![alt](url)` or `![alt][ref]`
             b'!' if i + 1 < n && bytes[i + 1] == b'[' => {
                 if let Some((alt, end)) = parse_link_or_image(input, i + 1) {
@@ -808,16 +820,89 @@ fn strip_inline(input: &str) -> String {
                 let next_char = input[run_end..].chars().next();
                 let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
                 let next_is_ws = next_char.is_none_or(char::is_whitespace);
+                let prev_is_punct = prev_char.is_some_and(is_punctuation);
+                let next_is_punct = next_char.is_some_and(is_punctuation);
                 let prev_is_open_punct = prev_char.is_some_and(is_opening_punctuation);
                 let prev_is_closing_punct = prev_char.is_some_and(is_closing_punctuation);
                 let next_is_closing_punct = next_char.is_some_and(is_closing_punctuation);
 
-                let can_open = !next_is_ws
+                let left_flanking = !next_is_ws
                     && !next_is_closing_punct
-                    && (delim_ch != b'_' || !forbid_underscore_open(prev_char, next_char));
-                let can_close = !prev_is_ws
+                    && (!next_is_punct || prev_is_ws || prev_is_punct);
+                let right_flanking = !prev_is_ws
                     && !prev_is_open_punct
-                    && (delim_ch != b'_' || !forbid_underscore_close(prev_char, next_char));
+                    && (!prev_is_punct || next_is_ws || next_is_punct);
+
+                let (orig_can_open, orig_can_close) = if delim_ch == b'_' {
+                    (
+                        left_flanking && (!right_flanking || prev_is_punct),
+                        right_flanking && (!left_flanking || next_is_punct),
+                    )
+                } else {
+                    (left_flanking, right_flanking)
+                };
+
+                let mut can_open = orig_can_open;
+                let mut can_close = orig_can_close;
+
+                let underscore_ascii_word = delim_ch == b'_'
+                    && (prev_char.is_some_and(|c| c.is_ascii_alphanumeric())
+                        || next_char.is_some_and(|c| c.is_ascii_alphanumeric()));
+
+                let direct_or_punct_cjk = has_cjk_across_punct_before(input, i)
+                    || has_cjk_across_punct_after(input, run_end);
+
+                if !underscore_ascii_word {
+                    let mut open_touches_cjk = direct_or_punct_cjk;
+                    let mut close_touches_cjk = direct_or_punct_cjk;
+
+                    if !open_touches_cjk
+                        && !orig_can_open
+                        && !next_is_ws
+                        && next_is_punct
+                        && !next_is_closing_punct
+                    {
+                        open_touches_cjk =
+                            has_paired_cjk_closing_candidate(input, run_end, delim_ch, run_len);
+                    }
+
+                    let mut unmatched_runs: Option<Vec<(usize, bool)>> = None;
+                    if !close_touches_cjk
+                        && !orig_can_close
+                        && !prev_is_ws
+                        && prev_is_punct
+                        && !prev_is_open_punct
+                    {
+                        let u = unmatched_opener_runs(&runs, delim_ch);
+                        close_touches_cjk = u.iter().any(|&(_, touches_cjk)| touches_cjk);
+                        unmatched_runs = Some(u);
+                    }
+
+                    if open_touches_cjk || close_touches_cjk {
+                        let u = unmatched_runs
+                            .unwrap_or_else(|| unmatched_opener_runs(&runs, delim_ch));
+                        let unmatched_open: usize = u.iter().map(|&(count, _)| count).sum();
+
+                        if !orig_can_open
+                            && !next_is_ws
+                            && !next_is_closing_punct
+                            && open_touches_cjk
+                        {
+                            can_open = true;
+                            if unmatched_open == 0 {
+                                can_close = false;
+                            }
+                        }
+                        if !orig_can_close
+                            && !prev_is_ws
+                            && !prev_is_open_punct
+                            && close_touches_cjk
+                            && (orig_can_open || unmatched_open > 0 || !runs.is_empty())
+                        {
+                            can_close = true;
+                        }
+                    }
+                }
 
                 let out_start = out.len();
                 out.push_str(&input[i..run_end]);
@@ -829,6 +914,7 @@ fn strip_inline(input: &str) -> String {
                     can_open,
                     can_close,
                     prev_is_closing_punct,
+                    touches_cjk: direct_or_punct_cjk,
                 });
                 i = run_end;
             }
@@ -867,8 +953,268 @@ fn strip_inline(input: &str) -> String {
     strip_consumed_delimiters(out, &runs)
 }
 
-fn is_ascii_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+fn is_escaped_at(bytes: &[u8], pos: usize) -> bool {
+    let mut backslashes = 0usize;
+    let mut i = pos;
+    while i > 0 && bytes[i - 1] == b'\\' {
+        backslashes += 1;
+        i -= 1;
+    }
+    backslashes % 2 == 1
+}
+
+fn is_math_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0C | 0x0B)
+}
+
+/// Matches an inline math span (`$...$` or inline `$$...$$`) starting at `start`,
+/// mirroring `math_inline` in `frontend/js/preview_markdown.js`.
+/// Returns the byte index immediately past the closing delimiter on match.
+fn match_inline_math_span(s: &str, start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+
+    // Inline display math: `$$...$$`
+    if start + 1 < n && bytes[start + 1] == b'$' {
+        let mut search = start + 2;
+        while search + 1 < n {
+            let rel = s[search..].find("$$")?;
+            let idx = search + rel;
+            if !is_escaped_at(bytes, idx) {
+                let content = &s[start + 2..idx];
+                if content.trim().is_empty() {
+                    return None;
+                }
+                return Some(idx + 2);
+            }
+            search = idx + 2;
+        }
+        return None;
+    }
+
+    // Single-dollar inline math: `$...$`
+    // Opening `$` cannot be followed by whitespace, newline, or `$`.
+    if start + 1 >= n {
+        return None;
+    }
+    let first = bytes[start + 1];
+    if first == b'$' || is_math_whitespace(first) {
+        return None;
+    }
+
+    // Scan to the first unescaped `$` on the same line.
+    let mut close_pos = None;
+    for (i, &b) in bytes.iter().enumerate().skip(start + 1) {
+        if b == b'\n' {
+            return None;
+        }
+        if b == b'$' && !is_escaped_at(bytes, i) {
+            close_pos = Some(i);
+            break;
+        }
+    }
+    let close_pos = close_pos?;
+    if close_pos == start + 1 {
+        return None;
+    }
+
+    // Closing `$` cannot be preceded by whitespace, and cannot be followed by an ASCII digit
+    // (avoids treating currency pairs like `$100 - $200` as math).
+    if is_math_whitespace(bytes[close_pos - 1]) {
+        return None;
+    }
+    if close_pos + 1 < n && bytes[close_pos + 1].is_ascii_digit() {
+        return None;
+    }
+
+    Some(close_pos + 1)
+}
+
+fn is_cjk_non_space(c: char) -> bool {
+    let code = c as u32;
+    matches!(
+        code,
+        0x3001..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF01..=0xFF60
+            | 0xFF61..=0xFF9F
+            | 0xAC00..=0xD7AF
+            | 0x20000..=0x2EE5F
+            | 0x2F800..=0x2FA1F
+            | 0x30000..=0x323AF
+    )
+}
+
+fn is_punctuation(c: char) -> bool {
+    if c.is_ascii_punctuation() {
+        return true;
+    }
+    let code = c as u32;
+    matches!(
+        code,
+        0x00A1
+            | 0x00A7
+            | 0x00AB
+            | 0x00B6
+            | 0x00B7
+            | 0x00BB
+            | 0x00BF
+            | 0x2010..=0x2027
+            | 0x2030..=0x205E
+            | 0x2E00..=0x2E5D
+            | 0x3001..=0x3003
+            | 0x3008..=0x3011
+            | 0x3014..=0x301F
+            | 0x3030
+            | 0x303D
+            | 0x30A0
+            | 0x30FB
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE52
+            | 0xFE54..=0xFE61
+            | 0xFE63
+            | 0xFE68
+            | 0xFE6A
+            | 0xFE6B
+            | 0xFF01..=0xFF03
+            | 0xFF05..=0xFF0A
+            | 0xFF0C..=0xFF0F
+            | 0xFF1A
+            | 0xFF1B
+            | 0xFF1F
+            | 0xFF20
+            | 0xFF3B..=0xFF3D
+            | 0xFF3F
+            | 0xFF5B
+            | 0xFF5D
+            | 0xFF5F..=0xFF65
+    )
+}
+
+fn has_cjk_across_punct_before(s: &str, pos: usize) -> bool {
+    for ch in s[..pos].chars().rev() {
+        if is_cjk_non_space(ch) {
+            return true;
+        }
+        if ch.is_whitespace() || !is_punctuation(ch) {
+            return false;
+        }
+    }
+    false
+}
+
+fn has_cjk_across_punct_after(s: &str, pos: usize) -> bool {
+    for ch in s[pos..].chars() {
+        if is_cjk_non_space(ch) {
+            return true;
+        }
+        if ch.is_whitespace() || !is_punctuation(ch) {
+            return false;
+        }
+    }
+    false
+}
+
+fn has_paired_cjk_closing_candidate(s: &str, from_pos: usize, marker: u8, min_len: usize) -> bool {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut pos = from_pos;
+    while pos < n {
+        let ch = bytes[pos];
+        if ch == b'\\' && pos + 1 < n {
+            pos += 1 + s[pos + 1..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        if ch == b'`' {
+            if let Some(end) = match_inline_code_span(s, pos) {
+                pos = end;
+                continue;
+            }
+            let mut k = pos;
+            while k < n && bytes[k] == b'`' {
+                k += 1;
+            }
+            pos = k;
+            continue;
+        }
+        if ch == b'$' {
+            if let Some(end) = match_inline_math_span(s, pos) {
+                pos = end;
+                continue;
+            }
+        }
+        if ch == marker {
+            let mut run_end = pos;
+            while run_end < n && bytes[run_end] == marker {
+                run_end += 1;
+            }
+            let run_len = run_end - pos;
+            let length_matches = if marker == b'~' {
+                run_len == min_len
+            } else {
+                run_len >= min_len
+            };
+            if length_matches && pos > from_pos {
+                let prev_char = s[..pos].chars().next_back();
+                let next_char = s[run_end..].chars().next();
+                let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
+                let prev_is_open_punct = prev_char.is_some_and(is_opening_punctuation);
+                let underscore_mid_word = marker == b'_'
+                    && (prev_char.is_some_and(|c| c.is_ascii_alphanumeric())
+                        || next_char.is_some_and(|c| c.is_ascii_alphanumeric()));
+                if !prev_is_ws && !prev_is_open_punct && !underscore_mid_word {
+                    return has_cjk_across_punct_before(s, pos)
+                        || has_cjk_across_punct_after(s, run_end);
+                }
+            }
+            pos = run_end;
+            continue;
+        }
+        pos += s[pos..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+fn unmatched_opener_runs(runs: &[DelimiterRun], marker: u8) -> Vec<(usize, bool)> {
+    let mut stack: Vec<(usize, bool)> = Vec::new();
+    let mut open = 0usize;
+    for run in runs {
+        if run.marker != marker {
+            continue;
+        }
+        let run_len = run.orig_len;
+        if run.can_close && open > 0 {
+            let mut used = run_len.min(open);
+            open -= used;
+            let remaining = run_len - used;
+            while used > 0 {
+                let Some(top) = stack.last_mut() else {
+                    break;
+                };
+                if top.0 <= used {
+                    used -= top.0;
+                    stack.pop();
+                } else {
+                    top.0 -= used;
+                    used = 0;
+                }
+            }
+            if run.can_open && remaining > 0 {
+                open += remaining;
+                stack.push((remaining, run.touches_cjk));
+            }
+        } else if run.can_open {
+            open += run_len;
+            stack.push((run_len, run.touches_cjk));
+        }
+    }
+    stack
 }
 
 fn parse_code_span_inner(s: &str, start: usize) -> Option<(&str, usize)> {
@@ -1080,18 +1426,7 @@ struct DelimiterRun {
     can_open: bool,
     can_close: bool,
     prev_is_closing_punct: bool,
-}
-
-fn forbid_underscore_open(prev_char: Option<char>, next_char: Option<char>) -> bool {
-    prev_char.is_some_and(is_ascii_word_char)
-        || (prev_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric())
-            && next_char.is_some_and(|c| c.is_ascii_alphanumeric()))
-}
-
-fn forbid_underscore_close(prev_char: Option<char>, next_char: Option<char>) -> bool {
-    next_char.is_some_and(is_ascii_word_char)
-        || (prev_char.is_some_and(|c| c.is_ascii_alphanumeric())
-            && next_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric()))
+    touches_cjk: bool,
 }
 
 fn resolve_emphasis_runs(runs: &mut [DelimiterRun]) {
@@ -1175,19 +1510,27 @@ fn parse_delimited<'a>(s: &'a str, start: usize, delim: &str) -> Option<(&'a str
     let dlen = delim.len();
     let content_start = start + dlen;
     let bytes = s.as_bytes();
-    if content_start >= bytes.len()
-        || s[content_start..]
-            .chars()
-            .next()
-            .is_none_or(char::is_whitespace)
-    {
+    if content_start >= bytes.len() {
         return None;
     }
+
+    let prev_char = s[..start].chars().next_back();
+    let next_char = s[content_start..].chars().next()?;
+    if next_char.is_whitespace() || is_closing_punctuation(next_char) {
+        return None;
+    }
+
+    let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
+    let prev_is_punct = prev_char.is_some_and(is_punctuation);
+    let next_is_punct = is_punctuation(next_char);
+    let orig_can_open = !next_is_punct || prev_is_ws || prev_is_punct;
+    let opener_touches_cjk =
+        has_cjk_across_punct_before(s, start) || has_cjk_across_punct_after(s, content_start);
 
     let mut i = content_start;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            i += 2;
+            i += 1 + s[i + 1..].chars().next().map_or(0, char::len_utf8);
             continue;
         }
         if bytes[i] == b'`' {
@@ -1196,15 +1539,38 @@ fn parse_delimited<'a>(s: &'a str, start: usize, delim: &str) -> Option<(&'a str
                 continue;
             }
         }
-        if i + dlen <= bytes.len() && &bytes[i..i + dlen] == delim.as_bytes() && i > content_start {
-            let prev_char = s[content_start..i].chars().next_back();
-            let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
-            let prev_is_open_punct = prev_char.is_some_and(is_opening_punctuation);
-            if !prev_is_ws && !prev_is_open_punct {
-                return Some((&s[content_start..i], i + dlen));
+        if bytes[i] == b'$' {
+            if let Some(end) = match_inline_math_span(s, i) {
+                i = end;
+                continue;
             }
         }
-        i += 1;
+        if i + dlen <= bytes.len() && &bytes[i..i + dlen] == delim.as_bytes() && i > content_start {
+            let close_end = i + dlen;
+            let close_prev = s[content_start..i].chars().next_back();
+            let close_next = s[close_end..].chars().next();
+            let close_prev_is_ws = close_prev.is_none_or(char::is_whitespace);
+            let close_prev_is_open_punct = close_prev.is_some_and(is_opening_punctuation);
+            if !close_prev_is_ws && !close_prev_is_open_punct {
+                let close_prev_is_punct = close_prev.is_some_and(is_punctuation);
+                let close_next_is_ws = close_next.is_none_or(char::is_whitespace);
+                let close_next_is_punct = close_next.is_some_and(is_punctuation);
+                let orig_can_close =
+                    !close_prev_is_punct || close_next_is_ws || close_next_is_punct;
+                let closer_touches_cjk =
+                    has_cjk_across_punct_before(s, i) || has_cjk_across_punct_after(s, close_end);
+
+                let can_open = orig_can_open || opener_touches_cjk || closer_touches_cjk;
+                let can_close = orig_can_close || closer_touches_cjk || opener_touches_cjk;
+                if can_open && can_close {
+                    return Some((&s[content_start..i], close_end));
+                }
+                if !orig_can_open && !opener_touches_cjk {
+                    return None;
+                }
+            }
+        }
+        i += s[i..].chars().next().map_or(1, char::len_utf8);
     }
     None
 }
@@ -1443,5 +1809,79 @@ mod tests {
         // Deeply nested unclosed runs stay bounded without exponential backtracking.
         let deep = "(*".repeat(32);
         assert_eq!(strip_markdown(&deep), deep);
+    }
+
+    #[test]
+    fn cjk_strikethrough_ascii_flanking_and_inline_math_match_preview() {
+        // Closing punctuation after opening `~~` must not strip delimiters.
+        assert_eq!(strip_markdown("あ~~）取消~~い"), "あ~~）取消~~い");
+        assert_eq!(strip_markdown("あ~~」取消~~い"), "あ~~」取消~~い");
+
+        // Pure ASCII punctuation-flanked delimiters preserve literal markers (CommonMark).
+        assert_eq!(
+            strip_markdown("English~~(foo)~~English"),
+            "English~~(foo)~~English"
+        );
+        assert_eq!(strip_markdown("foo*(bar)*baz"), "foo*(bar)*baz");
+        assert_eq!(
+            strip_markdown("foo*(bar)*baz あいう**太字**えお"),
+            "foo*(bar)*baz あいう太字えお"
+        );
+        assert_eq!(
+            strip_markdown("あいう*斜体*えお foo*(bar)*baz"),
+            "あいう斜体えお foo*(bar)*baz"
+        );
+        assert_eq!(
+            strip_markdown("English~~(foo)~~English あいう~~取消~~えお"),
+            "English~~(foo)English あいう取消~~えお"
+        );
+
+        // Mixed-script CJK spans still strip when either side touches CJK text across punctuation.
+        assert_eq!(
+            strip_markdown("English**(補足)**日本語"),
+            "English(補足)日本語"
+        );
+        assert_eq!(
+            strip_markdown("日本語**(補足)**English"),
+            "日本語(補足)English"
+        );
+        assert_eq!(
+            strip_markdown("English~~(補足)~~日本語"),
+            "English(補足)日本語"
+        );
+        assert_eq!(
+            strip_markdown("Python~~(v2)~~は非推奨"),
+            "Python(v2)は非推奨"
+        );
+        assert_eq!(strip_markdown("日本語~~(v2)~~English"), "日本語(v2)English");
+        assert_eq!(
+            strip_markdown("React**(v19)**で導入された"),
+            "React(v19)で導入された"
+        );
+        assert_eq!(
+            strip_markdown("日本語**(v19)**English"),
+            "日本語(v19)English"
+        );
+        assert_eq!(
+            strip_markdown("React_(v19)_で導入された"),
+            "React_(v19)_で導入された"
+        );
+        assert_eq!(
+            strip_markdown("日本語_(v19)_English"),
+            "日本語_(v19)_English"
+        );
+
+        // Inline math spans (`$...$` and inline `$$...$$`) are emitted verbatim before delimiter scanning.
+        assert_eq!(strip_markdown("$a*b + c*d$"), "$a*b + c*d$");
+        assert_eq!(strip_markdown("$a*b$ and *c*"), "$a*b$ and c");
+        assert_eq!(strip_markdown("$a*b$ and $c*d$"), "$a*b$ and $c*d$");
+        assert_eq!(strip_markdown("$$a*b$$"), "$$a*b$$");
+        assert_eq!(strip_markdown("$$a*b$ and *c*"), "$$a*b$ and c");
+        assert_eq!(strip_markdown("~~a $b~~c$ d~~"), "a $b~~c$ d");
+
+        // Currency pairs must not trigger inline math skipping.
+        assert_eq!(strip_markdown("$100 - $200"), "$100 - $200");
+        assert_eq!(strip_markdown("$100 * 2 - $200 * 3"), "$100 * 2 - $200 * 3");
+        assert_eq!(strip_markdown("$100 *foo* $200"), "$100 foo $200");
     }
 }
