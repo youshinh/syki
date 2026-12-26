@@ -653,6 +653,14 @@
 
       if (deps.syncTextProviderSelect) deps.syncTextProviderSelect();
       if (deps.updateApiKeyPlaceholders) deps.updateApiKeyPlaceholders();
+      const fetchFeedbackEl = byId('fetch-models-feedback');
+      if (fetchFeedbackEl) {
+        fetchFeedbackEl.textContent = '';
+        if (fetchFeedbackEl.classList) {
+          fetchFeedbackEl.classList.add('hidden');
+          fetchFeedbackEl.classList.remove('is-error', 'is-success');
+        }
+      }
 
       setChecked('cfg-auto-enabled', config.autocomplete && config.autocomplete.enabled);
       setVal('cfg-auto-base-url', (config.autocomplete && config.autocomplete.baseUrl) || 'http://localhost:11434');
@@ -1215,13 +1223,129 @@
       hasPersistedImeGuardianSetting,
       t,
       loadScript,
+      ensureFeature,
       borrowedApiKey,
+      plainLlmError,
+      redactLlmSecrets,
       showMessage,
       syncCloudQuickPickChips,
       applyLanguage,
       onProviderChanged,
+      onBaseUrlChanged,
       onModelBaseUrlApplied,
     } = deps;
+
+    function isSykiLiteActive() {
+      const provEl = doc.getElementById('cfg-text-provider');
+      const urlEl = doc.getElementById('cfg-base-url');
+      const prov = provEl ? String(provEl.value || '').trim().toLowerCase() : '';
+      const url = urlEl ? String(urlEl.value || '').trim().toLowerCase() : '';
+      return prov === 'syki-lite' || url.startsWith('syki-lite://');
+    }
+
+    function syncFetchModelsButtonVisibility() {
+      const btn = doc.getElementById('btn-fetch-models');
+      if (btn && btn.classList) {
+        btn.classList.toggle('hidden', isSykiLiteActive());
+      }
+    }
+
+    function clearFetchModelsFeedback() {
+      const fb = doc.getElementById('fetch-models-feedback');
+      if (!fb) return;
+      fb.textContent = '';
+      if (fb.classList) {
+        fb.classList.add('hidden');
+        fb.classList.remove('is-error', 'is-success');
+      }
+    }
+
+    function setFetchModelsFeedback(message, kind) {
+      const fb = doc.getElementById('fetch-models-feedback');
+      if (!fb) return;
+      fb.textContent = message || '';
+      if (fb.classList) {
+        fb.classList.toggle('hidden', !message);
+        fb.classList.toggle('is-error', kind === 'error');
+        fb.classList.toggle('is-success', kind === 'success');
+      }
+    }
+
+    function redactFetchError(rawText, extraSecrets) {
+      let s = String(rawText == null ? '' : rawText);
+      if (!s) return s;
+      const secrets = [];
+      if (Array.isArray(extraSecrets)) {
+        for (const sec of extraSecrets) {
+          if (typeof sec === 'string' && sec.trim()) secrets.push(sec.trim());
+        }
+      }
+      const cfgObj = S && S.config && typeof S.config === 'object' ? S.config : null;
+      if (cfgObj) {
+        Object.keys(cfgObj).forEach((group) => {
+          const entry = cfgObj[group];
+          if (entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey) {
+            secrets.push(entry.apiKey);
+          }
+        });
+      }
+      if (win.LlmError && typeof win.LlmError.redact === 'function') {
+        s = win.LlmError.redact(s, secrets);
+      } else if (typeof redactLlmSecrets === 'function') {
+        s = redactLlmSecrets(s);
+        for (const sec of secrets) {
+          if (sec.length >= 6) s = s.split(sec).join('***');
+        }
+      } else {
+        for (const sec of secrets) {
+          if (sec.length >= 6) s = s.split(sec).join('***');
+        }
+        s = s
+          .replace(/([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s"'<>)\]]+/gi, '$1***')
+          .replace(/AIza[0-9A-Za-z_-]{16,}/g, '***')
+          .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***')
+          .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '***');
+      }
+      return s;
+    }
+
+    function formatFetchModelsError(err, ep) {
+      const raw = (err && typeof err.message === 'string' && err.message) ? err.message : String(err || '');
+      const redacted = redactFetchError(raw, [ep && ep.apiKey]);
+      if (/^no base url$/i.test(redacted.trim())) {
+        return t('pleaseEnterBaseUrl');
+      }
+      const llmErrApi = win.LlmError;
+      const info = (llmErrApi && typeof llmErrApi.classify === 'function')
+        ? llmErrApi.classify(redacted)
+        : { kind: 'other', status: null };
+      if (info.kind === 'auth' && !info.status && (/\bno api key\b/i.test(redacted) || /api key is required/i.test(redacted))) {
+        return t('fetchModelsFailed', { err: t('fetchModelsMissingApiKey') });
+      }
+      const modelCfg = { baseUrl: (ep && ep.baseUrl) || '', model: settingValue('cfg-model') };
+      let summary = '';
+      if (typeof plainLlmError === 'function') {
+        summary = plainLlmError(redacted, modelCfg);
+      } else if (llmErrApi && info.kind !== 'other') {
+        const local = typeof llmErrApi.isLocal === 'function' ? llmErrApi.isLocal(modelCfg.baseUrl) : true;
+        const keys = {
+          conn: local ? 'llmErrConnLocal' : 'llmErrConnCloud',
+          auth: 'llmErrAuth',
+          model: 'llmErrModel',
+          timeout: 'llmErrTimeout',
+          rate: 'llmErrRate',
+          server: 'llmErrServer',
+          other: 'llmErrOther',
+        };
+        const target = (typeof llmErrApi.hostOf === 'function' ? llmErrApi.hostOf(modelCfg.baseUrl) : modelCfg.baseUrl) || 'localhost:11434';
+        summary = t(keys[info.kind] || 'llmErrOther', { target, model: modelCfg.model || '', status: info.status || '' });
+      } else {
+        summary = (llmErrApi && typeof llmErrApi.oneLine === 'function')
+          ? llmErrApi.oneLine(redacted, 200)
+          : redacted.replace(/\s+/g, ' ').trim().substring(0, 200);
+      }
+      return t('fetchModelsFailed', { err: redactFetchError(summary, [ep && ep.apiKey]) });
+    }
 
     function updateModelSuggestionsList(models, datalistId = 'text-model-suggestions') {
       const dl = doc.getElementById(datalistId);
@@ -1308,8 +1432,24 @@
           updateModelSuggestionsList(preset.models, 'thinking-model-suggestions');
         }
         if (syncCloudQuickPickChips) syncCloudQuickPickChips(val);
+        syncFetchModelsButtonVisibility();
+        clearFetchModelsFeedback();
         if (onProviderChanged) onProviderChanged();
       });
+    }
+    const cfgBaseUrlEl = doc.getElementById('cfg-base-url');
+    if (cfgBaseUrlEl && !cfgBaseUrlEl.dataset.fetchSyncBound) {
+      cfgBaseUrlEl.dataset.fetchSyncBound = '1';
+      const handleBaseUrlEdit = () => {
+        clearFetchModelsFeedback();
+        if (onBaseUrlChanged) {
+          onBaseUrlChanged();
+        } else {
+          syncFetchModelsButtonVisibility();
+        }
+      };
+      cfgBaseUrlEl.addEventListener('input', handleBaseUrlEdit);
+      cfgBaseUrlEl.addEventListener('change', handleBaseUrlEdit);
     }
     const quickPicksEl = doc.getElementById('ai-cloud-quick-picks');
     if (quickPicksEl && !quickPicksEl.dataset.bound) {
@@ -1388,28 +1528,47 @@
 
     const btnFetchModelsEl = doc.getElementById('btn-fetch-models');
     if (btnFetchModelsEl) {
+      syncFetchModelsButtonVisibility();
       btnFetchModelsEl.addEventListener('click', async () => {
-        if (!textEndpoint().baseUrl) {
-          showMessage(t('pleaseEnterBaseUrl') || 'Base URLを入力してください', 3000, { important: true });
+        if (isSykiLiteActive()) {
+          syncFetchModelsButtonVisibility();
+          clearFetchModelsFeedback();
+          return;
+        }
+        const ep = textEndpoint();
+        if (!ep.baseUrl) {
+          const msg = t('pleaseEnterBaseUrl');
+          setFetchModelsFeedback(msg, 'error');
+          showMessage(msg, 3000, { important: true });
           return;
         }
         btnFetchModelsEl.disabled = true;
         const originalText = btnFetchModelsEl.textContent;
-        btnFetchModelsEl.textContent = '⏳ Fetching...';
+        const loadingText = t('fetchModelsLoading');
+        btnFetchModelsEl.textContent = loadingText;
+        clearFetchModelsFeedback();
         try {
-          await ensureModelList();
+          const loaders = [ensureModelList()];
+          if (!win.LlmError) {
+            if (typeof ensureFeature === 'function') {
+              loaders.push(ensureFeature('ai').catch(() => {}));
+            } else if (typeof loadScript === 'function') {
+              loaders.push(loadScript('js/llm_error.js?v=1.0.1').catch(() => {}));
+            }
+          }
+          await Promise.all(loaders);
           const n = await win.ModelList.refresh(textModelField);
           if (n > 0) {
-            showMessage(`Found ${n} models! Model list updated.`, 3000);
+            setFetchModelsFeedback(t('fetchModelsFound', { count: n }), 'success');
             const modelInput = textModelField.input;
             if (modelInput && !modelInput.value.trim() && modelInput.list && modelInput.list.options[0]) {
               modelInput.value = modelInput.list.options[0].value;
             }
           } else {
-            showMessage('No models returned from endpoint.', 3000, { important: true });
+            setFetchModelsFeedback(t('fetchModelsEmpty'), 'error');
           }
         } catch (err) {
-          showMessage(`Fetch models failed: ${err.message || String(err)}`, 4000, { important: true });
+          setFetchModelsFeedback(formatFetchModelsError(err, ep), 'error');
         } finally {
           btnFetchModelsEl.disabled = false;
           btnFetchModelsEl.textContent = originalText;

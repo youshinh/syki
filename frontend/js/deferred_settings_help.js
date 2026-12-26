@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, updateCheckAtStartup, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig, isImeComposingKey, customConfirm, createTab, armAutoSave, renderTabs
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, plainLlmError, redactLlmSecrets, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, updateCheckAtStartup, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig, isImeComposingKey, customConfirm, createTab, armAutoSave, renderTabs
     } = H;
 
   async function refreshSendToStatus() {
@@ -367,10 +367,12 @@
           setDownloadPct: (v) => { S.liteDownloadPct = v; },
         },
         beforeRefresh(els, { downloading, setVisible }) {
-          if (!els.box) return false;
           const urlEl = document.getElementById('cfg-base-url');
           const selEl = document.getElementById('cfg-text-provider');
           const isLite = (selEl && selEl.value === 'syki-lite') || (urlEl && urlEl.value.trim().toLowerCase().startsWith('syki-lite://'));
+          const btnFetch = document.getElementById('btn-fetch-models');
+          if (btnFetch) btnFetch.classList.toggle('hidden', isLite);
+          if (!els.box) return false;
           els.box.classList.toggle('hidden', !isLite);
           if (!isLite) return false;
           if (els.installBtn) els.installBtn.disabled = downloading;
@@ -1477,7 +1479,7 @@
       sel.value = 'moonshot';
     } else if (url.includes('api.mistral.ai')) {
       sel.value = 'mistral';
-    } else if (url.startsWith('syki-lite://')) {
+    } else if (url.toLowerCase().startsWith('syki-lite://')) {
       sel.value = 'syki-lite';
     } else if (url.includes('11434')) {
       sel.value = 'ollama';
@@ -1495,6 +1497,9 @@
     } else {
       sel.value = 'custom';
     }
+    const isLite = sel.value === 'syki-lite' || url.toLowerCase().startsWith('syki-lite://');
+    const btnFetch = document.getElementById('btn-fetch-models');
+    if (btnFetch) btnFetch.classList.toggle('hidden', isLite);
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
   }
 
@@ -1506,11 +1511,20 @@
         hasPersistedImeGuardianSetting: () => S.hasPersistedImeGuardianSetting,
         t,
         loadScript,
+        ensureFeature,
         borrowedApiKey,
+        plainLlmError,
+        redactLlmSecrets,
         showMessage,
         syncCloudQuickPickChips,
         applyLanguage,
         onProviderChanged: () => {
+          if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+          const ctrl = ensureSettingsModal();
+          if (ctrl && typeof ctrl.debouncedUpdateLLMProviderDetection === 'function') ctrl.debouncedUpdateLLMProviderDetection();
+        },
+        onBaseUrlChanged: () => {
+          syncTextProviderSelect();
           const ctrl = ensureSettingsModal();
           if (ctrl && typeof ctrl.debouncedUpdateLLMProviderDetection === 'function') ctrl.debouncedUpdateLLMProviderDetection();
         },

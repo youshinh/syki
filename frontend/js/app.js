@@ -20881,7 +20881,7 @@
     lineNumbersEl, loadScript, mirrorEditorText, mutateEditorRange, onEditorInput,
     openAboutDialog, openAgentPane, openFindBar, openInlinePromptBar, openPreviewToSide,
     openQuickPick, openSettings, openSplitEditor, openWelcomeNoteTab, overlayInsets,
-    previewPane, queryDecisionModel, quickCaptureShortcutOf, recordAtomicTabEdit, redrawAllMermaidPreviews,
+    plainLlmError, previewPane, queryDecisionModel, quickCaptureShortcutOf, recordAtomicTabEdit, redactLlmSecrets, redrawAllMermaidPreviews,
     refreshDiagramLocalUi, refreshLiteLocalUi, refreshStatusAI, releasePathFromOtherTabs, rememberDiskText,
     removeTab, renderAutosaveStatus, renderCloudConsentRow, renderImeStatus, renderLayoutEditors,
     renderPreview, renderSecondaryPreview, renderShortcutsTable, renderTabs, reopenCliFilterAfterError,

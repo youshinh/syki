@@ -2481,6 +2481,25 @@ body.high-contrast .ai-cloud-chip {
   display: none;
 }
 
+.fetch-models-feedback {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.fetch-models-feedback.hidden {
+  display: none;
+}
+
+.fetch-models-feedback.is-error {
+  color: var(--status-error);
+}
+
+.fetch-models-feedback.is-success {
+  color: var(--text-main);
+}
+
 .model-error-strip {
   padding: 8px 10px;
   border: 1px solid var(--fail-line, rgba(239, 68, 68, 0.45));

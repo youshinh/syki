@@ -1526,5 +1526,214 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(applyCount, 3, 'applyLanguage still runs when nativeImeSwitch === false');
   }
 
-  console.log('settings_modal_test: 26 passed');
+  // 27. Fetch Models: syki-lite visibility, defensive click guard, localized EN/JA inline status, error classification & secret redaction
+  {
+    const LlmError = require('./llm_error.js');
+    const i18n = loadI18n();
+    const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+    const fbMatch = settingsHtml.match(/<div\b[^>]*id="fetch-models-feedback"[^>]*>/);
+    assert.ok(fbMatch, '#fetch-models-feedback exists in settings-modal.html');
+    assert.ok(/\brole="status"/.test(fbMatch[0]), '#fetch-models-feedback has role="status"');
+    assert.ok(/\baria-live="polite"/.test(fbMatch[0]), '#fetch-models-feedback has aria-live="polite"');
+
+    const makeInteractiveEl = (id, init = {}) => {
+      const listeners = {};
+      const el = Object.assign(makeEl(init.classes || []), {
+        id,
+        value: init.value || '',
+        textContent: init.textContent || '',
+        disabled: false,
+        dataset: {},
+        list: init.list || null,
+        addEventListener(type, fn) {
+          (listeners[type] = listeners[type] || []).push(fn);
+        },
+        async dispatch(type) {
+          for (const fn of (listeners[type] || [])) {
+            await fn({ target: el });
+          }
+        },
+      });
+      return el;
+    };
+
+    for (const lang of ['en', 'ja']) {
+      const t = createTranslator(i18n, lang);
+      const modelOptions = [{ value: 'llama3.2:latest' }];
+      const els = {
+        'cfg-text-provider': makeInteractiveEl('cfg-text-provider', { value: 'ollama' }),
+        'cfg-base-url': makeInteractiveEl('cfg-base-url', { value: 'http://localhost:11434' }),
+        'cfg-api-key': makeInteractiveEl('cfg-api-key', { value: '' }),
+        'cfg-model': makeInteractiveEl('cfg-model', { value: '', list: { options: modelOptions } }),
+        'btn-fetch-models': makeInteractiveEl('btn-fetch-models', { textContent: t('btnFetchModels') }),
+        'fetch-models-feedback': makeInteractiveEl('fetch-models-feedback', { classes: ['fetch-models-feedback', 'hidden'] }),
+        'text-model-suggestions': Object.assign(makeEl(), { innerHTML: '', appendChild() {} }),
+      };
+
+      let refreshCalls = 0;
+      let nextRefresh = async () => 3;
+      let loadingObserved = '';
+      let baseUrlSynced = 0;
+      const win = {
+        LlmError,
+        ModelList: {
+          refresh: async (field) => {
+            refreshCalls++;
+            loadingObserved = els['btn-fetch-models'].textContent;
+            return nextRefresh(field);
+          },
+          refreshIfStale: () => {},
+        },
+      };
+      const S = {
+        config: {
+          general: { language: lang },
+          text: { apiKey: 'sk-configsecret9876543210' },
+        },
+      };
+
+      SykiSettingsModal.bindProviderAndModelControls({
+        document: {
+          getElementById: (id) => els[id] || null,
+          createElement: () => ({ value: '', textContent: '' }),
+        },
+        window: win,
+        S,
+        t,
+        loadScript: () => Promise.resolve(),
+        ensureFeature: () => Promise.resolve(),
+        borrowedApiKey: () => '',
+        showMessage: () => {},
+        syncCloudQuickPickChips: () => {},
+        applyLanguage: () => {},
+        onBaseUrlChanged: () => {
+          baseUrlSynced++;
+          const u = els['cfg-base-url'].value.trim().toLowerCase();
+          if (u.startsWith('syki-lite://')) els['cfg-text-provider'].value = 'syki-lite';
+          else if (u.includes('11434')) els['cfg-text-provider'].value = 'ollama';
+          els['btn-fetch-models'].classList.toggle('hidden', els['cfg-text-provider'].value === 'syki-lite' || u.startsWith('syki-lite://'));
+        },
+      });
+
+      // Initially visible for Ollama
+      assert.strictEqual(els['btn-fetch-models'].classList.contains('hidden'), false, `${lang}: visible for ollama`);
+
+      // Success state: localized loading label, localized count, auto-fills empty #cfg-model
+      nextRefresh = async () => 3;
+      await els['btn-fetch-models'].dispatch('click');
+      assert.strictEqual(loadingObserved, t('fetchModelsLoading'), `${lang}: localized loading label`);
+      assert.strictEqual(els['btn-fetch-models'].textContent, t('btnFetchModels'), `${lang}: button label restored`);
+      assert.strictEqual(els['btn-fetch-models'].disabled, false, `${lang}: button re-enabled`);
+      assert.strictEqual(els['fetch-models-feedback'].textContent, t('fetchModelsFound', { count: 3 }), `${lang}: localized success count`);
+      assert.strictEqual(els['fetch-models-feedback'].classList.contains('hidden'), false, `${lang}: feedback shown`);
+      assert.strictEqual(els['fetch-models-feedback'].classList.contains('is-success'), true, `${lang}: success class set`);
+      assert.strictEqual(els['cfg-model'].value, 'llama3.2:latest', `${lang}: auto-fills empty model input`);
+
+      // Empty model list state
+      nextRefresh = async () => 0;
+      await els['btn-fetch-models'].dispatch('click');
+      assert.strictEqual(els['fetch-models-feedback'].textContent, t('fetchModelsEmpty'), `${lang}: localized empty list`);
+      assert.strictEqual(els['fetch-models-feedback'].classList.contains('is-error'), true, `${lang}: empty sets error class`);
+
+      // Selecting syki-lite hides #btn-fetch-models and clears stale feedback
+      els['cfg-text-provider'].value = 'syki-lite';
+      await els['cfg-text-provider'].dispatch('change');
+      assert.strictEqual(els['btn-fetch-models'].classList.contains('hidden'), true, `${lang}: hidden for syki-lite`);
+      assert.strictEqual(els['fetch-models-feedback'].classList.contains('hidden'), true, `${lang}: stale feedback cleared on provider change`);
+      assert.strictEqual(els['fetch-models-feedback'].textContent, '', `${lang}: feedback text cleared`);
+
+      // Defensive click guard: programmatic click while syki-lite is active does not call ModelList.refresh
+      const beforeGuard = refreshCalls;
+      await els['btn-fetch-models'].dispatch('click');
+      assert.strictEqual(refreshCalls, beforeGuard, `${lang}: syki-lite click guard blocks ModelList.refresh`);
+
+      // Switching back to Ollama shows #btn-fetch-models
+      els['cfg-text-provider'].value = 'ollama';
+      await els['cfg-text-provider'].dispatch('change');
+      assert.strictEqual(els['btn-fetch-models'].classList.contains('hidden'), false, `${lang}: visible again for ollama`);
+
+      // Typing syki-lite://local in #cfg-base-url hides #btn-fetch-models immediately and clears feedback
+      els['cfg-base-url'].value = 'syki-lite://local';
+      await els['cfg-base-url'].dispatch('input');
+      assert.ok(baseUrlSynced >= 1, `${lang}: base URL edit invokes sync callback`);
+      assert.strictEqual(els['btn-fetch-models'].classList.contains('hidden'), true, `${lang}: hidden on syki-lite:// URL input`);
+
+      // Switching base URL to cloud provider shows #btn-fetch-models and tests classified + redacted errors
+      els['cfg-text-provider'].value = 'gemini';
+      els['cfg-base-url'].value = 'https://generativelanguage.googleapis.com';
+      els['cfg-api-key'].value = 'AIzaSySecretUnsavedKey1234567890';
+      await els['cfg-base-url'].dispatch('input');
+      assert.strictEqual(els['btn-fetch-models'].classList.contains('hidden'), false, `${lang}: visible for https cloud URL`);
+
+      const errorCases = [
+        {
+          name: 'connection-local',
+          baseUrl: 'http://localhost:11434',
+          err: new Error('Network error: connection refused to 127.0.0.1:11434'),
+          expected: t('fetchModelsFailed', { err: t('llmErrConnLocal', { target: 'localhost:11434' }) }),
+        },
+        {
+          name: 'missing-key',
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          err: new Error('no API key'),
+          expected: t('fetchModelsFailed', { err: t('fetchModelsMissingApiKey') }),
+        },
+        {
+          name: 'auth-401-redacted',
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          err: new Error('HTTP 401: invalid key AIzaSySecretUnsavedKey1234567890 ?key=AIzaSyLeakyQueryKey9876543210 Bearer tokensecret123456'),
+          expected: t('fetchModelsFailed', { err: t('llmErrAuth', { status: 401 }) }),
+        },
+        {
+          name: 'timeout',
+          baseUrl: 'https://api.openai.com/v1',
+          err: new Error('request timed out after 15s'),
+          expected: t('fetchModelsFailed', { err: t('llmErrTimeout') }),
+        },
+        {
+          name: 'rate-429',
+          baseUrl: 'https://api.openai.com/v1',
+          err: new Error('HTTP 429: too many requests'),
+          expected: t('fetchModelsFailed', { err: t('llmErrRate') }),
+        },
+        {
+          name: 'server-503',
+          baseUrl: 'https://api.openai.com/v1',
+          err: new Error('HTTP 503: service unavailable'),
+          expected: t('fetchModelsFailed', { err: t('llmErrServer', { status: 503 }) }),
+        },
+        {
+          name: 'unclassified-secret-redacted',
+          baseUrl: 'https://api.openai.com/v1',
+          err: new Error('Unexpected payload with sk-configsecret9876543210 and Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload'),
+          mustNotContain: ['sk-configsecret9876543210', 'eyJhbGciOiJIUzI1NiJ9.secretpayload'],
+          mustContain: '***',
+        },
+      ];
+
+      for (const tc of errorCases) {
+        els['cfg-base-url'].value = tc.baseUrl;
+        els['cfg-text-provider'].value = tc.baseUrl.includes('11434') ? 'ollama' : 'openai';
+        nextRefresh = async () => { throw tc.err; };
+        await els['btn-fetch-models'].dispatch('click');
+        const actual = els['fetch-models-feedback'].textContent;
+        assert.strictEqual(els['fetch-models-feedback'].classList.contains('hidden'), false, `${lang}/${tc.name}: error feedback visible`);
+        assert.strictEqual(els['fetch-models-feedback'].classList.contains('is-error'), true, `${lang}/${tc.name}: error class set`);
+        if (tc.expected) {
+          assert.strictEqual(actual, tc.expected, `${lang}/${tc.name}: classified localized error`);
+        }
+        if (tc.mustNotContain) {
+          for (const secret of tc.mustNotContain) {
+            assert.strictEqual(actual.includes(secret), false, `${lang}/${tc.name}: must redact ${secret}`);
+          }
+        }
+        if (tc.mustContain) {
+          assert.ok(actual.includes(tc.mustContain), `${lang}/${tc.name}: must contain ${tc.mustContain}`);
+        }
+        assert.strictEqual(actual.includes('AIzaSySecretUnsavedKey1234567890'), false, `${lang}/${tc.name}: never leaks unsaved key`);
+      }
+    }
+  }
+
+  console.log('settings_modal_test: 27 passed');
 })();
