@@ -17,12 +17,10 @@
   const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
   const WIDE_CHARS = _tw.WIDE_CHARS;
   const WIDE_CHARS_TEST = /[\u2E3A\u2E3B\uFB50-\uFDFF\uFE70-\uFEFF]/;
-  const NO_BREAK_BEFORE = _tw.NO_BREAK_BEFORE;
-  const NO_BREAK_AFTER = _tw.NO_BREAK_AFTER;
-  const isCjkCode = _tw.isCjkCode;
+  const isCombiningOrVariationCode = _tw.isCombiningOrVariationCode;
   const isSurrogatePairAt = _tw.isSurrogatePairAt;
   const fallbackGlyphWidth = _tw.fallbackGlyphWidth;
-  const scanNonCjkWordRun = _tw.scanNonCjkWordRun;
+  const scanWrapSegment = _tw.scanWrapSegment;
 
   function isPureAsciiNoTab(str) {
     for (let i = 0; i < str.length; i++) {
@@ -785,7 +783,8 @@
             j++;
           } else {
             const step = isSurrogatePairAt(line, j, len) ? 2 : 1;
-            estW += fallbackGlyphWidth(c, step, this._fontSize, avgCharW);
+            const cp = step === 2 ? line.codePointAt(j) : c;
+            estW += fallbackGlyphWidth(cp, step, this._fontSize, avgCharW);
             j += step;
           }
         }
@@ -1286,7 +1285,8 @@
             i++;
           } else {
             const step = isSurrogatePairAt(sub, i, sub.length) ? 2 : 1;
-            w += fallbackGlyphWidth(c, step, this._fontSize, this._charWidth);
+            const cp = step === 2 ? sub.codePointAt(i) : c;
+            w += fallbackGlyphWidth(cp, step, this._fontSize, this._charWidth);
             i += step;
           }
         }
@@ -1429,29 +1429,7 @@
           continue;
         }
 
-        let segEnd = i + (isSurrogatePairAt(lineText, i, len) ? 2 : 1);
-        const firstCjk = isCjkCode(code);
-        if (firstCjk) {
-          let attachedNonCjk = false;
-          while (segEnd < len && NO_BREAK_AFTER.has(lineText.charAt(segEnd - 1))) {
-            const nc = lineText.charCodeAt(segEnd);
-            if (nc === 32 || nc === 9) break;
-            const step = isSurrogatePairAt(lineText, segEnd, len) ? 2 : 1;
-            segEnd += step;
-            if (!isCjkCode(nc)) {
-              attachedNonCjk = true;
-              break;
-            }
-          }
-          if (attachedNonCjk) {
-            segEnd = scanNonCjkWordRun(lineText, segEnd, len);
-          }
-          while (segEnd < len && NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
-            segEnd++;
-          }
-        } else {
-          segEnd = scanNonCjkWordRun(lineText, segEnd, len);
-        }
+        const segEnd = scanWrapSegment(lineText, i, len);
 
         const segStr = lineText.slice(i, segEnd);
         const segW = this._measureSubstrWidth(segStr);
@@ -1469,8 +1447,9 @@
           let j = i;
           while (j < segEnd) {
             const step = isSurrogatePairAt(lineText, j, segEnd) ? 2 : 1;
-            const chW = this._measureSubstrWidth(lineText.slice(j, j + step));
-            if (x > 0 && x + chW > limit) {
+            const cp = step === 2 ? lineText.codePointAt(j) : lineText.charCodeAt(j);
+            const chW = isCombiningOrVariationCode(cp) ? 0 : this._measureSubstrWidth(lineText.slice(j, j + step));
+            if (x > 0 && chW > 0 && x + chW > limit) {
               const w = _min(cw, x);
               slices.push({ start: rowStart, end: j, startCol: rowStart, endCol: j, width: w });
               rowStart = j;

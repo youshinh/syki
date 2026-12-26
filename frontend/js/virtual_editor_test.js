@@ -3567,4 +3567,129 @@ function parseTranslate3d(transformStr) {
   ve.destroy();
 }
 
+// 25. Code-point wrap segmentation, zero-width combining/IVS sizing, and caret alignment (Canvas + fallback)
+{
+  const env = createFakeEnv();
+  env.ta.clientWidth = 72; // padLeft=8, padRight=8 => contentWidth = 56px
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  // Set deterministic metrics: fontSize=14, charWidth=7, padLeft=8, padRight=8, contentWidth=56
+  ve._fontSize = 14;
+  ve._charWidth = 7;
+  ve._padLeft = 8;
+  ve._padRight = 8;
+  ve._padTop = 10;
+  ve._lineHeight = 22.4;
+  ve._clientWidth = 72;
+  ve._isMonospace = true;
+
+  const prevLineGutter = global.LineGutter;
+  try {
+    // Part A: Fallback path (no LineGutter.wrapLine, no Canvas ctx)
+    delete global.LineGutter;
+    ve._wrapSliceCache.clear();
+
+    const astralLatin = 'hello𠮷野家';
+    const fbAstralLatin = ve._getLineWrapSlices(astralLatin, 56);
+    assert.deepEqual(
+      fbAstralLatin.map((s) => astralLatin.slice(s.start, s.end)),
+      ['hello𠮷', '野家'],
+      'Fallback _getLineWrapSlices breaks astral CJK after Latin word'
+    );
+
+    const astralPair = 'あああ𠮷𠮟';
+    const fbAstralPair = ve._getLineWrapSlices(astralPair, 56);
+    assert.deepEqual(
+      fbAstralPair.map((s) => astralPair.slice(s.start, s.end)),
+      ['あああ𠮷', '𠮟'],
+      'Fallback _getLineWrapSlices breaks consecutive astral CJK individually'
+    );
+
+    const nfdAttach = 'あああか\u3099い';
+    const fbNfdAttach = ve._getLineWrapSlices(nfdAttach, 56);
+    assert.deepEqual(
+      fbNfdAttach.map((s) => nfdAttach.slice(s.start, s.end)),
+      ['あああか\u3099', 'い'],
+      'Fallback _getLineWrapSlices keeps NFD dakuten attached with 0px width'
+    );
+
+    const nfdRow = 'か\u3099き\u3099く\u3099け\u3099';
+    const fbNfdRow = ve._getLineWrapSlices(nfdRow, 56);
+    assert.equal(fbNfdRow.length, 1, '4 NFD voiced kana fit on 1 row in fallback _getLineWrapSlices');
+    assert.equal(ve._measurePrefixWidth(nfdRow, nfdRow.length), 56, '_measurePrefixWidth sizes NFD combining dakuten at 0px');
+    assert.equal(ve._estimateSingleLineRows(nfdRow, 56, 7, 1, true, 28, 52.64), 1, '_estimateSingleLineRows fast estimate sizes NFD dakuten at 0px');
+
+    const ivsKana = 'あああ葛\u{E0100}い';
+    const fbIvsKana = ve._getLineWrapSlices(ivsKana, 56);
+    assert.deepEqual(
+      fbIvsKana.map((s) => ivsKana.slice(s.start, s.end)),
+      ['あああ葛\u{E0100}', 'い'],
+      'Fallback _getLineWrapSlices keeps IVS attached to preceding kanji'
+    );
+
+    const ivsLatin = 'あああ葛\u{E0100}abc';
+    const fbIvsLatin = ve._getLineWrapSlices(ivsLatin, 56);
+    assert.deepEqual(
+      fbIvsLatin.map((s) => ivsLatin.slice(s.start, s.end)),
+      ['あああ葛\u{E0100}', 'abc'],
+      'Fallback _getLineWrapSlices separates Latin word after IVS kanji'
+    );
+    assert.equal(ve._measurePrefixWidth('葛\u{E0100}', 3), 14, '_measurePrefixWidth sizes IVS at 0px');
+    assert.equal(ve._estimateSingleLineRows('葛\u{E0100}葛\u{E0100}葛\u{E0100}葛\u{E0100}', 56, 7, 1, true, 28, 52.64), 1, '_estimateSingleLineRows fast estimate sizes IVS at 0px');
+
+    // Caret coordinate alignment in fallback mode on wrapped IVS and NFD lines
+    ed.value = ivsLatin;
+    env.flushRaf();
+    // Keep custom metrics active after value render
+    ve._fontSize = 14;
+    ve._charWidth = 7;
+    ve._padLeft = 8;
+    ve._padRight = 8;
+    ve._padTop = 10;
+    ve._clientWidth = 72;
+    ve._wrapSliceCache.clear();
+    // Col 6 is start of 'abc' on row 1 (after 'あああ葛\u{E0100}' = 3 + 1 + 2 = 6 UTF-16 units)
+    ed.setSelectionRange(6, 6);
+    const fbCaretStartRow1 = ve._caretCoords();
+    assert.equal(fbCaretStartRow1.top, Math.round(10 + 1 * 22.4), 'Fallback caret at start of "abc" sits on wrapped row 1');
+    assert.equal(fbCaretStartRow1.left, 8, 'Fallback caret at start of "abc" sits at padLeft');
+    // Col 7 is after 'a' on row 1 -> left = padLeft + 7
+    ed.setSelectionRange(7, 7);
+    const fbCaretAfterA = ve._caretCoords();
+    assert.equal(fbCaretAfterA.top, Math.round(10 + 1 * 22.4));
+    assert.equal(fbCaretAfterA.left, 8 + 7);
+
+    // Part B: Canvas / LineGutter.wrapLine delegation matches fallback slices and caret coords identically
+    const LineGutter = require('./line_gutter.js');
+    global.LineGutter = {
+      wrapLine(_host, line, cw) {
+        return LineGutter.measureLineSegments(line, null, null, { fontSizeNum: 14, tabSizeNum: 4 }, cw).segments;
+      }
+    };
+    ve._wrapSliceCache.clear();
+
+    for (const sample of [astralLatin, astralPair, nfdAttach, nfdRow, ivsKana, ivsLatin]) {
+      const delegated = ve._getLineWrapSlices(sample, 56);
+      const expected = LineGutter.measureLineSegments(sample, null, null, { fontSizeNum: 14, tabSizeNum: 4 }, 56).segments;
+      assert.deepEqual(
+        delegated.map((s) => sample.slice(s.start, s.end)),
+        expected.map((s) => sample.slice(s.startCol, s.endCol)),
+        `Delegated LineGutter.wrapLine and fallback slices must agree on ${sample}`
+      );
+    }
+
+    ed.setSelectionRange(6, 6);
+    const lgCaretStartRow1 = ve._caretCoords();
+    assert.deepEqual(lgCaretStartRow1, fbCaretStartRow1, 'Caret coords on row 1 match between LineGutter and fallback paths');
+    ed.setSelectionRange(7, 7);
+    const lgCaretAfterA = ve._caretCoords();
+    assert.deepEqual(lgCaretAfterA, fbCaretAfterA, 'Caret coords after "a" match between LineGutter and fallback paths');
+  } finally {
+    if (prevLineGutter === undefined) delete global.LineGutter;
+    else global.LineGutter = prevLineGutter;
+  }
+
+  ve.destroy();
+}
+
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');
