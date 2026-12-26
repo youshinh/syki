@@ -27,6 +27,11 @@ html, body {
   overflow: hidden;
 }
 
+body {
+  --ov-inset-left: 0px;
+  --ov-inset-right: 0px;
+}
+
 body.dark-theme {
   /* Floating panels (ask, rewrite, command, suggest, search, palette): one width and one gap under the header.
      Every colour and shadow of the app is a token, defined in css/tokens.css. */
@@ -509,6 +514,16 @@ body.dark-theme {
 body.tabs-pinned:not(.tabs-top) {
   --tab-open-w: var(--tab-pinned-w, 200px);
 }
+body.tabs-pinned:not(.tabs-top):not([data-view="preview"]) {
+  --ov-inset-left: var(--tab-open-w);
+}
+body.tabs-pinned:not(.tabs-top)[data-view="pair"],
+body.tabs-pinned:not(.tabs-top)[data-view="agent"] {
+  --ov-inset-right: calc(var(--tab-open-w) + max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)));
+}
+body.tabs-top[data-view="agent"] {
+  --ov-inset-right: calc(var(--tab-hit-w) + max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)));
+}
 body.tabs-pinned:not(.tabs-top) .tab-index {
   width: var(--tab-open-w) !important;
   transition: none !important;
@@ -589,6 +604,10 @@ body.tabs-pinned:not(.tabs-top) #header #header-title {
 
 /* A view with no strip (the preview alone: app.js puts data-tabs="none" on #workspace): the strips are away and out of the Tab order.
    (Zen mode is in css/chrome.css, with the bars: there the strips are away but a keyboard can bring one back.) */
+#workspace[data-tabs="none"] {
+  --ov-inset-left: 0px;
+  --ov-inset-right: 0px;
+}
 #workspace[data-tabs="none"] .tab-index {
   visibility: hidden;
 }
