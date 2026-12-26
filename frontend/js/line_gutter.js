@@ -90,6 +90,14 @@
       if (style.wordBreak && style.wordBreak !== 'normal') return true;
       if (style.overflowWrap && style.overflowWrap !== 'break-word' && style.overflowWrap !== 'anywhere') return true;
     }
+    const len = line.length;
+    if (len === 0) return false;
+    // Smallest code point matched by COMPLEX_LINE_RE (including \p{M}) is U+0300.
+    let i = 0;
+    for (; i < len; i++) {
+      if (line.charCodeAt(i) >= 0x0300) break;
+    }
+    if (i === len) return false;
     return COMPLEX_LINE_RE.test(line);
   }
 
