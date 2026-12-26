@@ -2995,6 +2995,7 @@ function rescueAnchor(id) {
         assert.strictEqual(label1, 'No speech was detected.', 'English rescue pill renders localized voiceNoSpeech without prefix');
         assert.ok(!label1.includes('話し声'), 'no raw Japanese in English no-speech pill');
         assert.ok(!label1.includes('Transcription failed'), 'no Transcription failed prefix on no-speech');
+        pill1.children[1].children[4].listeners.click[0]({ stopPropagation() {} });
 
         // Also check SPEECH_NO_SPEECH inference when noSpeech flag is omitted
         await VI.start();
@@ -3004,6 +3005,7 @@ function rescueAnchor(id) {
         global.__onVoiceResult(reqId2, '', '話し声が検出されませんでした', 'C:/cache/ns2.wav', '');
         const pill2 = bodyChildren.find((el) => el.id === 'voice-rescue-pill');
         assert.strictEqual(pill2.children[0].textContent, 'No speech was detected.', 'SPEECH_NO_SPEECH code maps to voiceNoSpeech even without flag');
+        pill2.children[1].children[4].listeners.click[0]({ stopPropagation() {} });
 
         // Leaky cloud transcription error -> redacted, single-line, <= 300 chars in rescue pill
         await VI.start();
@@ -3529,6 +3531,346 @@ function rescueAnchor(id) {
       global.document.getElementById = realGet;
     }
     console.log('PASS: __onMeetingFault routes to single surface (#stat-recording .rec-warn or important toast fallback).');
+  }
+
+  // 22. Queue-backed #voice-rescue-pill: concurrent splitAndContinue failures, count indicator,
+  // deduplication, batch retry, mixed Save/Discard actions, inline/late sync, Escape/Close advancement, EN/JA i18n, and polite A11y announcements.
+  {
+    const A11y = require('./a11y.js');
+    const enDict = require('./i18n_en.js');
+    const jaDict = require('./i18n_ja.js');
+    const prevDoc = global.document;
+    const prevA11y = global.A11y;
+    const prevStorage = global.localStorage;
+    const prevBlob = global.SykiBlob;
+
+    function makeRealTr(dict) {
+      return (key, params) => {
+        if (!(key in dict)) return key;
+        let out = String(dict[key]);
+        if (params && typeof params === 'object') {
+          for (const k of Object.keys(params)) {
+            out = out.split('{' + k + '}').join(String(params[k]));
+          }
+        }
+        return out;
+      };
+    }
+
+    function createQueueTestEnv(lang, dict) {
+      const store = new Map();
+      global.localStorage = {
+        getItem(k) { return store.has(k) ? store.get(k) : null; },
+        setItem(k, v) { store.set(k, String(v)); },
+        removeItem(k) { store.delete(k); }
+      };
+      const byId = {};
+      const makeNode = (tag, id) => {
+        const node = {
+          tag, tagName: String(tag || 'DIV').toUpperCase(), id: id || '', className: '', textContent: '', type: '',
+          disabled: false, isConnected: true, attrs: {}, children: [], listeners: {}, parentNode: null,
+          setAttribute(k, v) { this.attrs[k] = v; },
+          getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+          addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+          removeEventListener(type, fn) { if (this.listeners[type]) this.listeners[type] = this.listeners[type].filter((f) => f !== fn); },
+          appendChild(child) { child.parentNode = this; child.isConnected = true; this.children.push(child); if (child.id) byId[child.id] = child; return child; },
+          removeChild(child) { child.parentNode = null; child.isConnected = false; this.children = this.children.filter((c) => c !== child); return child; },
+          contains(other) {
+            let cur = other;
+            while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+            return false;
+          },
+          focus() { global.document.activeElement = this; },
+          dispatch(type, ev) {
+            const event = Object.assign({
+              target: this, key: '', code: '', isComposing: false, keyCode: 0,
+              preventDefault() { this.defaultPrevented = true; },
+              stopPropagation() { this.propagationStopped = true; }
+            }, ev || {});
+            (this.listeners[type] || []).slice().forEach((fn) => fn(event));
+            return event;
+          }
+        };
+        if (id) byId[id] = node;
+        return node;
+      };
+      const body = makeNode('body', '');
+      const editor = makeNode('textarea', 'editor');
+      editor.value = '';
+      editor.selectionStart = 0;
+      editor.selectionEnd = 0;
+      const opener = makeNode('button', 'btn-voice-queue-opener');
+      body.appendChild(editor);
+      body.appendChild(opener);
+      global.document = {
+        documentElement: { lang: lang },
+        head: { appendChild() {} },
+        body: body,
+        activeElement: opener,
+        createElement: (tag) => makeNode(tag, ''),
+        getElementById: (id) => byId[id] || null
+      };
+      const announced = [];
+      global.A11y = Object.assign({}, A11y, {
+        announce: (msg, politeness) => { announced.push([msg, politeness]); return msg; }
+      });
+      const messages = [];
+      const sent = [];
+      const retried = [];
+      const kept = [];
+      const discarded = [];
+      global.SykiBridge = {
+        t: dict ? makeRealTr(dict) : (k) => k,
+        showMessage: (text, ms, opts) => messages.push({ text, ms, opts }),
+        isEditorVisible: () => true,
+        getActiveEditor: () => editor,
+        getTabIdForEditor: () => 'tab-q',
+        getNoteDir: () => Promise.resolve('C:/notes'),
+        insertTextWithUndo: (text) => { editor.value += text; },
+        replaceAnchor: (_tabId, from, to) => {
+          if (!editor.value.includes(from)) return false;
+          editor.value = editor.value.replace(from, to);
+          return true;
+        },
+        getConfig: () => ({ general: { language: lang }, voice: { includeSystemAudio: false, apiKey: 'AIza-test-key', timeout: 30, refine: { enabled: false } } })
+      };
+      global.SykiBlob = { blobToBase64: () => Promise.resolve('QUEUE_AUDIO_B64') };
+      global.MediaRecorder = SilentWebmRecorder;
+      global.Blob = function (parts, opts) { Object.assign(this, { parts, type: opts && opts.type }); };
+      global.backend = {
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+        transcribeAudioAsync: (reqId) => { sent.push(reqId); return Promise.resolve(); },
+        retryVoiceCacheAsync: (reqId, cachePath) => { retried.push([reqId, cachePath]); return Promise.resolve(); },
+        keepVoiceCache: (cachePath) => { kept.push(cachePath); return Promise.resolve({ relPath: './assets/saved.wav' }); },
+        discardVoiceCache: (cachePath) => { discarded.push(cachePath); return Promise.resolve(); }
+      };
+      setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
+      return { body, editor, opener, announced, messages, sent, retried, kept, discarded };
+    }
+
+    try {
+      // 22a. Three concurrent segments via splitAndContinue fail -> single pill, EN "1 of 3" + "Retry all (3)",
+      // deduplication on repeat failure, polite A11y.announce, and batch retry with missing cache isolation.
+      {
+        const env = createQueueTestEnv('en', enDict);
+        useFakeTimers();
+        await VI.start();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.toggle();
+        await tick();
+        assert.strictEqual(env.sent.length, 3, 'three concurrent segments dispatched via splitAndContinue');
+        const [req1, req2, req3] = env.sent;
+        env.announced.length = 0;
+
+        global.__onVoiceResult(req1, '', 'offline 1', 'C:/cache/seg1.wav', '');
+        let pills = env.body.children.filter((el) => el.id === 'voice-rescue-pill');
+        assert.strictEqual(pills.length, 1, 'single rescue pill mounted on first failure');
+        const pill = pills[0];
+        assert.strictEqual(pill.children[0].textContent, 'Transcription failed: offline 1', 'single failure keeps exact copy without count');
+        assert.strictEqual(pill.children[1].children.length, 5, 'five-button layout preserved');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry', 'single failure keeps Retry button');
+
+        global.__onVoiceResult(req2, '', 'offline 2', 'C:/cache/seg2.wav', '');
+        pills = env.body.children.filter((el) => el.id === 'voice-rescue-pill');
+        assert.strictEqual(pills.length, 1, 'second failure updates existing pill without stacking');
+        assert.strictEqual(pills[0], pill, 'existing DOM element is updated in place');
+        assert.strictEqual(pill.children[0].textContent, '1 of 2 — Transcription failed: offline 1');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry all (2)');
+        assert.deepStrictEqual(env.announced.at(-1), ['2 failed transcriptions in recovery queue', 'polite']);
+
+        global.__onVoiceResult(req3, '', 'offline 3', 'C:/cache/seg3.wav', '');
+        pills = env.body.children.filter((el) => el.id === 'voice-rescue-pill');
+        assert.strictEqual(pills.length, 1, 'third failure keeps single pill');
+        assert.strictEqual(pill.children[0].textContent, '1 of 3 — Transcription failed: offline 1');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry all (3)');
+        assert.deepStrictEqual(env.announced.at(-1), ['3 failed transcriptions in recovery queue', 'polite']);
+
+        // Deduplication: repeated failure for req1 updates its message in place without increasing count or re-announcing
+        const announceBeforeDedup = env.announced.length;
+        global.__onVoiceResult(req1, '', 'offline 1 updated', 'C:/cache/seg1.wav', '');
+        assert.strictEqual(pill.children[0].textContent, '1 of 3 — Transcription failed: offline 1 updated', 'dedup updates front message in place');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry all (3)', 'dedup does not increase queue count');
+        assert.strictEqual(env.announced.length, announceBeforeDedup, 'dedup does not emit redundant count announcement');
+
+        // Simulate cache file lost for segment 2 before batch retry (no memory backup since cachePath was set)
+        const id2 = VI.idFromReqId(req2);
+        const cacheMap = JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}');
+        delete cacheMap[id2];
+        global.localStorage.setItem('syki_voice_cache_v1', JSON.stringify(cacheMap));
+
+        // Click Retry all (3) -> hides pill, retries seg1 and seg3, emits voiceCacheMissing for seg2 without blocking seg3
+        pill.children[1].children[0].listeners.click[0]({ stopPropagation() {} });
+        assert.strictEqual(env.body.children.find((el) => el.id === 'voice-rescue-pill'), undefined, 'batch retry hides rescue pill');
+        assert.deepStrictEqual(env.retried, [[req1, 'C:/cache/seg1.wav'], [req3, 'C:/cache/seg3.wav']], 'batch retry dispatches remaining segments in order');
+        assert.ok(env.messages.some((m) => m.text === enDict.voiceCacheMissing), 'missing cache surfaces voiceCacheMissing toast without blocking other retries');
+        restore();
+      }
+
+      // 22b. Japanese localization (1 / 3, すべて再試行 (3)) + fallback dictionary when bridge.t is unavailable.
+      {
+        const env = createQueueTestEnv('ja', jaDict);
+        useFakeTimers();
+        await VI.start();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.toggle();
+        await tick();
+        const [req1, req2, req3] = env.sent;
+        global.__onVoiceResult(req1, '', '通信エラー1', 'C:/cache/j1.wav', '');
+        global.__onVoiceResult(req2, '', '通信エラー2', 'C:/cache/j2.wav', '');
+        global.__onVoiceResult(req3, '', '通信エラー3', 'C:/cache/j3.wav', '');
+        const pill = env.body.children.find((el) => el.id === 'voice-rescue-pill');
+        assert.ok(pill.children[0].textContent.startsWith('1 / 3 — '), 'Japanese count indicator renders 1 / 3');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'すべて再試行 (3)', 'Japanese batch retry renders すべて再試行 (3)');
+        assert.deepStrictEqual(env.announced.at(-1), ['文字起こし失敗が 3 件あります', 'polite']);
+        pill.children[1].children[0].listeners.click[0]({ stopPropagation() {} });
+        assert.strictEqual(env.retried.length, 3, 'all 3 Japanese queued segments retried');
+        restore();
+
+        // Fallback dictionary check (bridge.t returns raw key)
+        const envFallback = createQueueTestEnv('en', null);
+        useFakeTimers();
+        await VI.start();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.toggle();
+        await tick();
+        global.__onVoiceResult(envFallback.sent[0], '', 'net1', 'C:/cache/f1.wav', '');
+        global.__onVoiceResult(envFallback.sent[1], '', 'net2', 'C:/cache/f2.wav', '');
+        const fbPill = envFallback.body.children.find((el) => el.id === 'voice-rescue-pill');
+        assert.ok(fbPill.children[0].textContent.startsWith('1 of 2 — '), 'EN fallback renders 1 of 2');
+        assert.strictEqual(fbPill.children[1].children[0].textContent, 'Retry all (2)', 'EN fallback renders Retry all (2)');
+        fbPill.children[1].children[0].listeners.click[0]({ stopPropagation() {} });
+        restore();
+      }
+
+      // 22c. Mixed recovery actions: Save audio and Discard act on front segment and advance to next segment.
+      {
+        const env = createQueueTestEnv('en', enDict);
+        useFakeTimers();
+        await VI.start();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.toggle();
+        await tick();
+        const [req1, req2, req3] = env.sent;
+        global.__onVoiceResult(req1, '', 'err1', 'C:/cache/m1.wav', '');
+        global.__onVoiceResult(req2, '', 'err2', 'C:/cache/m2.wav', '');
+        global.__onVoiceResult(req3, '', 'err3', 'C:/cache/m3.wav', '');
+        const pill = env.body.children.find((el) => el.id === 'voice-rescue-pill');
+        assert.strictEqual(pill.children[0].textContent, '1 of 3 — Transcription failed: err1');
+
+        // Save audio on segment 1 -> advances to segment 2 (1 of 2, Retry all (2))
+        pill.children[1].children[1].listeners.click[0]({ stopPropagation() {} });
+        await tick();
+        assert.deepStrictEqual(env.kept, ['C:/cache/m1.wav'], 'Save audio acts on front segment');
+        assert.strictEqual(pill.children[0].textContent, '1 of 2 — Transcription failed: err2', 'Save audio advances pill to segment 2');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry all (2)');
+
+        // Discard on segment 2 -> advances to segment 3 (single-failure label + Retry)
+        pill.children[1].children[2].listeners.click[0]({ stopPropagation() {} });
+        await tick();
+        assert.deepStrictEqual(env.discarded, ['C:/cache/m2.wav'], 'Discard acts on active front segment');
+        assert.strictEqual(pill.children[0].textContent, 'Transcription failed: err3', 'Discard advances to single-failure label');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry', 'single remaining segment restores Retry label');
+
+        // Clean up segment 3
+        pill.children[1].children[4].listeners.click[0]({ stopPropagation() {} });
+        assert.strictEqual(env.body.children.find((el) => el.id === 'voice-rescue-pill'), undefined);
+        restore();
+      }
+
+      // 22d. Queue synchronization: inline handleEditorClick and late __onVoiceResult success remove queued segment 2 and update segment 1.
+      {
+        const env = createQueueTestEnv('en', enDict);
+        useFakeTimers();
+        await VI.start();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.toggle();
+        await tick();
+        const [req1, req2, req3] = env.sent;
+        const id2 = VI.idFromReqId(req2);
+        global.__onVoiceResult(req1, '', 'err1', 'C:/cache/s1.wav', '');
+        global.__onVoiceResult(req2, '', 'err2', 'C:/cache/s2.wav', '');
+        global.__onVoiceResult(req3, '', 'err3', 'C:/cache/s3.wav', '');
+        const pill = env.body.children.find((el) => el.id === 'voice-rescue-pill');
+        assert.strictEqual(pill.children[0].textContent, '1 of 3 — Transcription failed: err1');
+
+        // Resolve segment 2 via inline editor click on [Retry(id:...)]
+        const retryToken = `[Retry(id:${id2})]`;
+        const idx2 = env.editor.value.indexOf(retryToken);
+        assert.ok(idx2 >= 0, 'inline rescue marker for segment 2 exists in editor');
+        env.editor.selectionStart = idx2 + 2;
+        env.editor.selectionEnd = idx2 + 2;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(env.editor, {}), true);
+        assert.strictEqual(pill.children[0].textContent, '1 of 2 — Transcription failed: err1', 'inline click removes segment 2 and updates count');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry all (2)');
+
+        // Resolve segment 3 via late __onVoiceResult success
+        global.__onVoiceResult(req3, 'Late transcript for segment 3', '', '', '');
+        assert.strictEqual(pill.children[0].textContent, 'Transcription failed: err1', 'late result removes segment 3 and returns to single-failure label');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry');
+
+        pill.children[1].children[4].listeners.click[0]({ stopPropagation() {} });
+        restore();
+      }
+
+      // 22e. Close and Escape dismiss active front segment and advance queue; last dismissal closes pill and restores focus.
+      {
+        const env = createQueueTestEnv('en', enDict);
+        useFakeTimers();
+        env.opener.focus();
+        await VI.start();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.splitAndContinue();
+        await tick();
+        global.VoiceInput.toggle();
+        await tick();
+        const [req1, req2, req3] = env.sent;
+        global.__onVoiceResult(req1, '', 'close1', 'C:/cache/c1.wav', '');
+        global.__onVoiceResult(req2, '', 'close2', 'C:/cache/c2.wav', '');
+        global.__onVoiceResult(req3, '', 'close3', 'C:/cache/c3.wav', '');
+        const pill = env.body.children.find((el) => el.id === 'voice-rescue-pill');
+        const closeBtn = pill.children[1].children[4];
+
+        // Close button advances from 1 of 3 -> 1 of 2
+        closeBtn.focus();
+        closeBtn.listeners.click[0]({ stopPropagation() {} });
+        assert.ok(env.body.children.find((el) => el.id === 'voice-rescue-pill'), 'pill remains open after closing segment 1 of 3');
+        assert.strictEqual(pill.children[0].textContent, '1 of 2 — Transcription failed: close2');
+
+        // Escape advances from 1 of 2 -> single failure (segment 3)
+        pill.dispatch('keydown', { key: 'Escape' });
+        assert.ok(env.body.children.find((el) => el.id === 'voice-rescue-pill'), 'pill remains open after Escape on segment 2 of 3');
+        assert.strictEqual(pill.children[0].textContent, 'Transcription failed: close3');
+        assert.strictEqual(pill.children[1].children[0].textContent, 'Retry');
+
+        // Final Escape closes pill and restores focus cleanly to opener
+        pill.dispatch('keydown', { key: 'Escape' });
+        assert.strictEqual(env.body.children.find((el) => el.id === 'voice-rescue-pill'), undefined, 'final Escape unmounts pill');
+        assert.strictEqual(global.document.activeElement, env.opener, 'final Escape restores focus to opener');
+        restore();
+      }
+    } finally {
+      global.document = prevDoc;
+      if (prevA11y === undefined) delete global.A11y;
+      else global.A11y = prevA11y;
+      global.localStorage = prevStorage;
+      if (prevBlob === undefined) delete global.SykiBlob;
+      else global.SykiBlob = prevBlob;
+    }
+    console.log('PASS: queue-backed rescue pill handles concurrent failures, count indicator, deduplication, batch retry, mixed actions, sync, Escape/Close, and EN/JA i18n.');
   }
 
   restore();

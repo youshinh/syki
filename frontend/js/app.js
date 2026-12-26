@@ -2322,9 +2322,87 @@
   let lastSyncedSecondaryGutterScrollTop = 0;
   const pendingBeforeInput = new WeakMap();
   const pendingCompositionSnap = new WeakMap();
+  const pendingAnchorReplacements = new WeakMap();
+  const flushingAnchorEditors = new WeakSet();
+  let bypassAnchorCompositionDefer = false;
 
   function getCachedScrollTop(editor) {
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
+  }
+
+  // Per-pane view state store: preserves scrollTop and selection range independently
+  // for primary and secondary editors, even when the same tab is open in both panes.
+  const paneViewState = {
+    primary: new Map(),
+    secondary: new Map()
+  };
+
+  function getPaneViewStateMap(pane) {
+    return pane === 'secondary' ? paneViewState.secondary : paneViewState.primary;
+  }
+
+  function capturePaneViewState(pane, tabId, editor) {
+    if (!tabId || !editor) return;
+    const tab = getTab(tabId);
+    if (!tab || tab.needsDiskHydration || tab.needsBackendHydration) return;
+    const scrollTop = Math.max(0, Number(editor.scrollTop) || 0);
+    const selectionStart = Math.max(0, Math.floor(Number(editor.selectionStart) || 0));
+    const rawEnd = Number(editor.selectionEnd);
+    const selectionEnd = Number.isFinite(rawEnd) ? Math.max(selectionStart, Math.floor(rawEnd)) : selectionStart;
+    getPaneViewStateMap(pane).set(tabId, { scrollTop, selectionStart, selectionEnd });
+    if (pane !== 'secondary' || tabId !== activeTabId || activePane === 'secondary') {
+      tab.cursorPos = selectionStart;
+    }
+  }
+
+  function restorePaneViewState(pane, tabId, editor) {
+    if (!tabId || !editor) return;
+    const tab = getTab(tabId);
+    const contentLen = (editor.__sykiVirtualEditor && editor.__sykiVirtualEditor.buffer)
+      ? editor.__sykiVirtualEditor.buffer.totalLength
+      : (typeof editor.value === 'string' ? editor.value.length : String(tab ? (tab.content || '') : '').length);
+    const saved = getPaneViewStateMap(pane).get(tabId);
+    let selStart;
+    let selEnd;
+    let scrollTop;
+    if (saved) {
+      selStart = Math.min(Math.max(0, Math.floor(Number(saved.selectionStart) || 0)), contentLen);
+      const rawEnd = Number(saved.selectionEnd);
+      selEnd = Number.isFinite(rawEnd) ? Math.min(Math.max(selStart, Math.floor(rawEnd)), contentLen) : selStart;
+      scrollTop = Math.max(0, Number(saved.scrollTop) || 0);
+    } else {
+      const rawPos = (tab && Number.isFinite(tab.cursorPos)) ? tab.cursorPos : contentLen;
+      selStart = Math.min(Math.max(0, Math.floor(rawPos)), contentLen);
+      selEnd = selStart;
+      scrollTop = (tab && Number.isFinite(tab.scrollTop)) ? Math.max(0, tab.scrollTop) : 0;
+    }
+    if (typeof editor.setSelectionRange === 'function') {
+      editor.setSelectionRange(selStart, selEnd);
+    } else {
+      editor.selectionStart = selStart;
+      editor.selectionEnd = selEnd;
+    }
+    editor.scrollTop = scrollTop;
+    const appliedScrollTop = Math.max(0, Number(editor.scrollTop) || 0);
+    if (pane === 'secondary') {
+      if (typeof cachedSecondaryScrollTop !== 'undefined') cachedSecondaryScrollTop = appliedScrollTop;
+      if (typeof secondaryLineNumbers !== 'undefined' && secondaryLineNumbers && !editor.__sykiVirtualEditor) {
+        secondaryLineNumbers.scrollTop = appliedScrollTop;
+        if (typeof lastSyncedSecondaryGutterScrollTop !== 'undefined') lastSyncedSecondaryGutterScrollTop = appliedScrollTop;
+      }
+    } else {
+      if (typeof cachedPrimaryScrollTop !== 'undefined') cachedPrimaryScrollTop = appliedScrollTop;
+      if (typeof lineNumbersEl !== 'undefined' && lineNumbersEl && !editor.__sykiVirtualEditor) {
+        lineNumbersEl.scrollTop = appliedScrollTop;
+        if (typeof lastSyncedPrimaryGutterScrollTop !== 'undefined') lastSyncedPrimaryGutterScrollTop = appliedScrollTop;
+      }
+    }
+  }
+
+  function clearPaneViewStateForTab(tabId) {
+    if (!tabId) return;
+    paneViewState.primary.delete(tabId);
+    paneViewState.secondary.delete(tabId);
   }
 
   function attachTabContentAccessor(tab, initialContent) {
@@ -2939,14 +3017,124 @@
   // baseline ({ content, dirty }, optional): the note as it was before the request put its waiting text in, and whether it was
   // modified then. When the replacement brings the note back to exactly that text (a failure, a cancel), it is as unmodified as it
   // was; a note the person changed meanwhile, or whose waiting text moved, stays modified.
+  function isEditorComposing(editor) {
+    if (!editor) return false;
+    if (editor.isComposing) return true;
+    if (editor.__sykiVirtualEditor && editor.__sykiVirtualEditor.isComposing) return true;
+    if (typeof pendingCompositionSnap !== 'undefined' && pendingCompositionSnap && pendingCompositionSnap.has(editor)) return true;
+    if (typeof isComposing === 'undefined' || !isComposing) return false;
+    const other = editor === editorEl ? editorSecondary : (editor === editorSecondary ? editorEl : null);
+    const otherComposing = !!(other && (
+      other.isComposing ||
+      (other.__sykiVirtualEditor && other.__sykiVirtualEditor.isComposing) ||
+      (typeof pendingCompositionSnap !== 'undefined' && pendingCompositionSnap && pendingCompositionSnap.has(other))
+    ));
+    return !otherComposing;
+  }
+
+  function enqueueDeferredAnchorReplacement(editor, item) {
+    if (!editor || !item) return;
+    let queue = pendingAnchorReplacements.get(editor);
+    if (!queue) {
+      queue = [];
+      pendingAnchorReplacements.set(editor, queue);
+    }
+    if (item.type === 'mirror') {
+      const last = queue[queue.length - 1];
+      if (last && last.type === 'mirror' && last.tabId === item.tabId && last.srcEditor === item.srcEditor) {
+        return;
+      }
+    }
+    queue.push(item);
+  }
+
+  function flushDeferredAnchorReplacements(editor, flushOpts) {
+    if (!editor) return 0;
+    const queue = pendingAnchorReplacements.get(editor);
+    if (!queue || queue.length === 0) return 0;
+    if (flushingAnchorEditors.has(editor)) return 0;
+    const force = !!(flushOpts && flushOpts.force);
+    flushingAnchorEditors.add(editor);
+    let flushed = 0;
+    try {
+      while (queue.length > 0) {
+        if (!force && isEditorComposing(editor)) break;
+        const item = queue.shift();
+        if (!item) continue;
+        if (item.type === 'mirror') {
+          if (
+            isSplitMode &&
+            secondaryViewMode === 'editor' &&
+            activeTabId === item.tabId &&
+            secondaryTabId === item.tabId &&
+            item.srcEditor &&
+            editor.value !== item.srcEditor.value
+          ) {
+            mirrorEditorText(editor, item.srcEditor);
+            if (editor === editorSecondary) {
+              scheduleUpdateSecondaryLineNumbers();
+            } else {
+              cachedLineCount = 0;
+              scheduleUpdateLineNumbers();
+              if (isPreviewMode) renderPreview();
+            }
+          }
+          flushed++;
+        } else {
+          const prevBypass = bypassAnchorCompositionDefer;
+          if (force) bypassAnchorCompositionDefer = true;
+          try {
+            applyAnchorReplacement(item.tabId, item.anchorId, item.replacement, item.baseline, item.opts);
+          } finally {
+            bypassAnchorCompositionDefer = prevBypass;
+          }
+          flushed++;
+        }
+      }
+    } finally {
+      if (queue.length === 0) {
+        pendingAnchorReplacements.delete(editor);
+      }
+      flushingAnchorEditors.delete(editor);
+    }
+    return flushed;
+  }
+
+  function flushDeferredAnchorReplacementsBeforeTabLeave(editor) {
+    if (!editor) return 0;
+    const ve = editor.__sykiVirtualEditor;
+    if (ve && ve.isComposing && typeof ve._resetCompositionState === 'function') {
+      ve._resetCompositionState();
+    }
+    if (typeof clearCompositionState === 'function') {
+      clearCompositionState(editor);
+    }
+    return flushDeferredAnchorReplacements(editor, { force: true });
+  }
+
   function applyAnchorReplacement(tabId, anchorId, replacement, baseline, opts) {
     const targetTab = getTab(tabId);
     if (!targetTab) return false;
+
+    const canDefer = !(typeof bypassAnchorCompositionDefer !== 'undefined' && bypassAnchorCompositionDefer)
+      && typeof isEditorComposing === 'function'
+      && typeof enqueueDeferredAnchorReplacement === 'function';
 
     // The same note in both panes: the answer lands in the pane the person is working in, so the highlight (a few seconds of amber
     // band) is drawn where they are looking - not always in the left one. The other pane is brought up to date either way.
     const inSecondaryEditor = isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId && !!editorSecondary;
     if (tabId === activeTabId && !(inSecondaryEditor && getActiveEditor() === editorSecondary)) {
+      if (canDefer && isEditorComposing(editorEl)) {
+        enqueueDeferredAnchorReplacement(editorEl, {
+          type: 'anchor',
+          tabId,
+          anchorId,
+          replacement,
+          baseline,
+          opts,
+        });
+        return true;
+      }
       replaceAnchorWithUndo(anchorId, replacement, editorEl, opts);
 
       targetTab.content = editorEl.value;
@@ -2958,11 +3146,30 @@
         if (secondaryViewMode === 'preview') {
           renderSecondaryPreview();
         } else if (editorSecondary && editorSecondary.value !== editorEl.value) {
-          mirrorEditorText(editorSecondary, editorEl);
-          scheduleUpdateSecondaryLineNumbers();
+          if (canDefer && isEditorComposing(editorSecondary)) {
+            enqueueDeferredAnchorReplacement(editorSecondary, {
+              type: 'mirror',
+              tabId: targetTab.id,
+              srcEditor: editorEl,
+            });
+          } else {
+            mirrorEditorText(editorSecondary, editorEl);
+            scheduleUpdateSecondaryLineNumbers();
+          }
         }
       }
     } else if (inSecondaryEditor) {
+      if (canDefer && isEditorComposing(editorSecondary)) {
+        enqueueDeferredAnchorReplacement(editorSecondary, {
+          type: 'anchor',
+          tabId,
+          anchorId,
+          replacement,
+          baseline,
+          opts,
+        });
+        return true;
+      }
       replaceAnchorWithUndo(anchorId, replacement, editorSecondary, opts);
 
       targetTab.content = editorSecondary.value;
@@ -2970,7 +3177,15 @@
       scheduleUpdateStatusBar();
       if (targetTab.id === activeTabId) {
         if (editorEl.value !== editorSecondary.value) {
-          mirrorEditorText(editorEl, editorSecondary);
+          if (canDefer && isEditorComposing(editorEl)) {
+            enqueueDeferredAnchorReplacement(editorEl, {
+              type: 'mirror',
+              tabId: targetTab.id,
+              srcEditor: editorSecondary,
+            });
+          } else {
+            mirrorEditorText(editorEl, editorSecondary);
+          }
         }
         cachedLineCount = 0;
         scheduleUpdateLineNumbers();
@@ -3509,12 +3724,19 @@
     if (!getTab(tabId)) return;
     clearGhostText();
     if (activeTabId) {
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function') {
+        flushDeferredAnchorReplacementsBeforeTabLeave(editorEl);
+      }
       const prevTab = getTab(activeTabId);
       if (prevTab && editorEl && !prevTab.needsDiskHydration && !prevTab.needsBackendHydration) {
         prevTab.content = editorEl.value;
         prevTab._contentDirty = false;
         prevTab._contentDirtyEditor = null;
-        prevTab.cursorPos = editorEl.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('primary', activeTabId, editorEl);
+        } else {
+          prevTab.cursorPos = editorEl.selectionStart;
+        }
       }
     }
 
@@ -3544,9 +3766,13 @@
       tabUndoHistory.flush(tab.id);
     }
     if (!bootInitializing) {
-      const pos = tab.cursorPos !== undefined ? tab.cursorPos : tab.content.length;
-      editorEl.selectionStart = pos;
-      editorEl.selectionEnd = pos;
+      if (typeof restorePaneViewState === 'function') {
+        restorePaneViewState('primary', tab.id, editorEl);
+      } else {
+        const pos = tab.cursorPos !== undefined ? tab.cursorPos : tab.content.length;
+        editorEl.selectionStart = pos;
+        editorEl.selectionEnd = pos;
+      }
     }
 
     statEncoding.textContent = tab.encoding;
@@ -3612,12 +3838,19 @@
   function selectSecondaryTab(tabId) {
     clearGhostText();
     if (secondaryTabId) {
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function' && secondaryViewMode === 'editor') {
+        flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+      }
       const prevSecTab = getTab(secondaryTabId);
-      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
+      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor' && !prevSecTab.needsDiskHydration && !prevSecTab.needsBackendHydration) {
         prevSecTab.content = editorSecondary.value;
         prevSecTab._contentDirty = false;
         prevSecTab._contentDirtyEditor = null;
-        prevSecTab.cursorPos = editorSecondary.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+        } else {
+          prevSecTab.cursorPos = editorSecondary.selectionStart;
+        }
       }
     }
 
@@ -3772,19 +4005,23 @@
     }
   }
 
-  async function restoreFileTabFromDisk(entry) {
+  async function restoreFileTabFromDisk(entry, opts) {
+    const notifyMissing = !opts || opts.notifyMissing !== false;
+    const saveSession = !opts || opts.saveSession !== false;
     try {
       const res = await window.backend.readFileByPath(entry.path);
       if (res && res.content !== undefined) {
         const tab = createTab(res.title || entry.title, res.content, res.path || entry.path, res.encoding || entry.encoding);
         applyRestoredCursorPos(tab, entry.cursorPos);
-        saveSessionDebounced();
+        if (saveSession) saveSessionDebounced();
         return true;
       }
     } catch (_) {}
     dropRecentFileByPath(entry.path);
-    saveSessionDebounced();
-    showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+    if (saveSession) saveSessionDebounced();
+    if (notifyMissing) {
+      showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+    }
     return false;
   }
 
@@ -3801,7 +4038,7 @@
 
   async function reopenClosedTab() {
     if (!window.TabStrip || typeof window.TabStrip.popClosedTab !== 'function') return false;
-    let showedMissing = false;
+    const missingEntries = [];
     while (closedTabs.length > 0) {
       const popped = window.TabStrip.popClosedTab(closedTabs);
       closedTabs = popped.list;
@@ -3815,8 +4052,11 @@
           return true;
         }
         if (typeof window.backend?.readFileByPath === 'function') {
-          if (await restoreFileTabFromDisk(entry)) return true;
-          showedMissing = true;
+          if (await restoreFileTabFromDisk(entry, { notifyMissing: false, saveSession: false })) {
+            saveSessionDebounced();
+            return true;
+          }
+          missingEntries.push(entry);
           continue;
         }
       } else if (typeof entry.content === 'string') {
@@ -3827,8 +4067,13 @@
       }
     }
     saveSessionDebounced();
-    if (!showedMissing) {
+    if (missingEntries.length === 0) {
       showMessage(t('reopenClosedTabEmpty'), 2500);
+    } else if (missingEntries.length === 1) {
+      const entry = missingEntries[0];
+      showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+    } else {
+      showMessage(t('reopenClosedTabMissingMany', { count: missingEntries.length }), 4000, { important: true });
     }
     return false;
   }
@@ -3838,6 +4083,13 @@
     if (e) e.stopPropagation();
     const tab = getTab(tabId);
     if (!tab) return;
+
+    if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function') {
+      if (tabId === activeTabId) flushDeferredAnchorReplacementsBeforeTabLeave(editorEl);
+      if (isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId) {
+        flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+      }
+    }
 
     let discarded = false;
     if (tab.isDirty) {
@@ -3894,6 +4146,7 @@
   }
 
   function cleanupClosedTabResources(tabId) {
+    if (typeof clearPaneViewStateForTab === 'function') clearPaneViewStateForTab(tabId);
     if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
     settleRequestsOfClosedTab(tabId);
     if (rpcAutoSaveTimers) {
@@ -3918,6 +4171,12 @@
 
     const tab = tabs[tabIndex];
     if (tab) {
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function') {
+        if (tab.id === activeTabId) flushDeferredAnchorReplacementsBeforeTabLeave(editorEl);
+        if (isSplitMode && secondaryViewMode === 'editor' && tab.id === secondaryTabId) {
+          flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+        }
+      }
       if (tab.id === activeTabId && editorEl) {
         tab.content = editorEl.value;
         tab.cursorPos = editorEl.selectionStart;
@@ -3970,6 +4229,13 @@
       const tabId = uniqueIds[i];
       const tab = getTab(tabId);
       if (!tab) continue;
+
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function') {
+        if (tabId === activeTabId) flushDeferredAnchorReplacementsBeforeTabLeave(editorEl);
+        if (isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId) {
+          flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+        }
+      }
 
       let discarded = false;
       if (tab.isDirty) {
@@ -5752,7 +6018,11 @@
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor' && !prevSecTab.needsDiskHydration && !prevSecTab.needsBackendHydration) {
         prevSecTab.content = editorSecondary.value;
-        prevSecTab.cursorPos = editorSecondary.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+        } else {
+          prevSecTab.cursorPos = editorSecondary.selectionStart;
+        }
       }
     }
     return seq;
@@ -5792,10 +6062,17 @@
   function closeSecondaryPane() {
     secondaryPaneSeq++;
     if (secondaryTabId) {
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function' && secondaryViewMode === 'editor') {
+        flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+      }
       const secTab = getTab(secondaryTabId);
-      if (secTab && editorSecondary && secondaryViewMode === 'editor') {
+      if (secTab && editorSecondary && secondaryViewMode === 'editor' && !secTab.needsDiskHydration && !secTab.needsBackendHydration) {
         secTab.content = editorSecondary.value;
-        secTab.cursorPos = editorSecondary.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+        } else {
+          secTab.cursorPos = editorSecondary.selectionStart;
+        }
       }
     }
     isSplitMode = false;
@@ -6214,6 +6491,9 @@
       }
       if (typeof syncTabContent === 'function') syncTabContent(secTab);
       editorSecondary.value = secTab.content || '';
+      if (typeof restorePaneViewState === 'function') {
+        restorePaneViewState('secondary', secTab.id, editorSecondary);
+      }
       if (tabUndoHistory) tabUndoHistory.syncBaseline(secTab.id, secTab.content || '');
       cachedSecondaryLineCount = 0;
       updateSecondaryLineNumbers();
@@ -6676,18 +6956,46 @@
 
         try {
           const imgs = root.querySelectorAll('img');
-          if (imgs.length > 0) imageDrawRoots.push(root);
+          let hasActiveImage = false;
           imgs.forEach(img => {
+            const rawSrc = img.getAttribute('src');
+            const altText = img.getAttribute('alt') || '';
+            const detailText = window.PreviewImages.formatFallbackDetail(rawSrc, altText);
+            if (!rawSrc || !String(rawSrc).trim()) {
+              window.PreviewImages.replacePreviewImageWithFallback(img, t('previewImageLoadFailed'), detailText, 'load-failed');
+              return;
+            }
             // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
             // "Application Support", non-ASCII file names) so /api/image gets the real path.
-            const fullPath = window.PreviewImages.resolveLocalImagePath(img.getAttribute('src'), noteDir);
-            if (fullPath === null) return;
-            // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
-            if (fullPath === '') { img.removeAttribute('src'); return; }
+            const fullPath = window.PreviewImages.resolveLocalImagePath(rawSrc, noteDir);
+            if (fullPath === '') {
+              window.PreviewImages.replacePreviewImageWithFallback(img, t('previewImageBlocked'), detailText, 'blocked');
+              return;
+            }
+            if (fullPath === null) {
+              window.PreviewImages.bindPreviewImageLoadError(img, t('previewImageLoadFailed'), detailText);
+              if (img.dataset.previewImageFailed !== '1') hasActiveImage = true;
+              return;
+            }
+            if (window.PreviewImages.isUnsavedRelativeImagePath(rawSrc, noteDir)) {
+              window.PreviewImages.replacePreviewImageWithFallback(img, t('previewImageUnsavedRelative'), detailText, 'unsaved-relative');
+              return;
+            }
+            const triggerLoadError = window.PreviewImages.bindPreviewImageLoadError(
+              img,
+              t('previewImageLoadFailed'),
+              detailText,
+              { checkImmediate: false }
+            );
             img.dataset.localImagePath = fullPath;
             if (noteDir) img.dataset.noteDir = noteDir;
             img.src = '/api/image?path=' + encodeURIComponent(fullPath);
+            if (img.complete && img.naturalWidth === 0 && typeof triggerLoadError === 'function') {
+              triggerLoadError();
+            }
+            if (img.dataset.previewImageFailed !== '1') hasActiveImage = true;
           });
+          if (hasActiveImage) imageDrawRoots.push(root);
         } catch (e) {
           console.warn('Failed to resolve local preview images:', e);
         }
@@ -8492,12 +8800,16 @@
   // and fail-closed PII checks remain accurate before /__boot_deferred.js loads.
   const LLM_KEY_HOSTS = ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'];
 
-  function isLlmConfigured(showToast) {
-    const cfg = (config && config.text) || {};
+  function isLlmConfigured(showToast, modelCfg) {
+    const cfg = (modelCfg && typeof modelCfg === 'object') ? modelCfg : ((config && config.text) || {});
+    const provider = String(cfg.provider || '').trim().toLowerCase();
     const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
     const model = String(cfg.model || '').trim();
-    let ok = !!baseUrl && !!model;
-    if (ok && !String(cfg.apiKey || '').trim()) {
+    const isBuiltInLocal =
+      provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision' ||
+      baseUrl.startsWith('syki-lite://') || baseUrl.startsWith('syki-diagram://') || baseUrl.startsWith('syki-ghost://') || baseUrl.startsWith('syki-decision://');
+    let ok = isBuiltInLocal ? (!!baseUrl || !!model) : (!!baseUrl && !!model);
+    if (ok && !isBuiltInLocal && !String(cfg.apiKey || '').trim()) {
       ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
     }
     if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500, { important: true });
@@ -8506,6 +8818,26 @@
 
   function isCloudEndpoint(cfg) {
     const c = cfg || (config && config.text) || {};
+    const cascade = (c && c.cascade && typeof c.cascade === 'object')
+      ? c.cascade
+      : (typeof config !== 'undefined' && config && config.cascade);
+    if (cascade && cascade.enabled === true) {
+      const endpoints = [cascade.fastEndpoint, cascade.strongEndpoint];
+      for (let i = 0; i < endpoints.length; i++) {
+        const ep = String(endpoints[i] == null ? '' : endpoints[i]).trim();
+        if (!ep) continue;
+        try {
+          const parsed = new URL(ep);
+          const proto = parsed.protocol.toLowerCase();
+          const host = parsed.hostname.toLowerCase();
+          if ((proto !== 'http:' && proto !== 'https:') || !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]')) {
+            return true;
+          }
+        } catch (_) {
+          return true;
+        }
+      }
+    }
     const provider = String(c.provider || '').trim().toLowerCase();
     if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
       return false;
@@ -8535,7 +8867,8 @@
   // Thin lazy entry stubs for deferred LLM tasks engine, Ask Bar, and Command Bar (js/deferred_llm_bars.js).
   let currentInlinePromptContext = null, barVoice = null, lastInlineBarVoiceAt = 0, askBarFade = null,
     btnAiChoiceLite = null, btnAiChoiceLiteCancel = null, inlinePromptLiteStatus = null,
-    aiChoiceDismissedForSession = false, isAiCliMode = false, cliBadgeVerdict = null, cliBarFade = null;
+    aiChoiceDismissedForSession = false, isAiCliMode = false, cliBadgeVerdict = null, cliBarFade = null,
+    isInlinePromptSubmitting = false;
   function _llmMod() { return deferredHost?.m.llm; }
   function _callLlmAsync(fn, args) {
     const m = _llmMod();
@@ -8568,6 +8901,7 @@
   }
   function invalidateLocalAiCapabilitiesCache() { _llmMod()?.invalidateLocalAiCapabilitiesCache(); }
   async function resolveRoutedTextModelAsync(...a) { return _callLlmAsync('resolveRoutedTextModelAsync', a); }
+  async function ensureAiReadyAndConsented(...a) { return _callLlmAsync('ensureAiReadyAndConsented', a); }
   function dispatchProtectedQueryLLM(...a) { return _callLlmAsync('dispatchProtectedQueryLLM', a); }
   async function startLlmTask(opts) { return _callLlmAsync('startLlmTask', [opts]); }
   function cancelLlmTask(reqId, opts) { return _llmMod()?.cancelLlmTask(reqId, opts) ?? false; }
@@ -10331,9 +10665,13 @@
   });
 
   function commitImeComposition(editor, tabId, scrollTop, e, offerRetype) {
-    isComposing = false;
     const compSnap = pendingCompositionSnap.get(editor);
-    pendingCompositionSnap.delete(editor);
+    if (typeof clearCompositionState === 'function') {
+      clearCompositionState(editor);
+    } else {
+      isComposing = false;
+      pendingCompositionSnap.delete(editor);
+    }
     const ve = editor.__sykiVirtualEditor;
     const committedSel = { start: editor.selectionStart, end: editor.selectionEnd };
     const compScrollTop = compSnap ? compSnap.scrollTop : scrollTop;
@@ -10392,14 +10730,23 @@
       agentBridge.scheduleLiveLoopInstructionSync(getTab(tabId));
     }
     triggerCursorAuraDebounced();
+    if (typeof flushDeferredAnchorReplacements === 'function') {
+      flushDeferredAnchorReplacements(editor);
+    }
   }
 
   editorEl.addEventListener('compositionend', (e) => {
     commitImeComposition(editorEl, activeTabId, cachedPrimaryScrollTop, e, offerEnglishRetype);
   });
 
+  editorEl.addEventListener('compositioncancel', () => {
+    clearCompositionState(editorEl);
+    flushDeferredAnchorReplacements(editorEl);
+  });
+
   editorEl.addEventListener('compositionreset', () => {
     clearCompositionState(editorEl);
+    flushDeferredAnchorReplacements(editorEl);
   });
 
   function updateImeGuardianFenceCacheOnInput(editor, e) {
@@ -10548,11 +10895,16 @@
   });
   editorEl.addEventListener('blur', () => {
     clearCompositionState(editorEl);
+    flushDeferredAnchorReplacements(editorEl);
     hideCursorAura(true);
   });
   window.addEventListener('blur', () => {
     clearCompositionState(editorEl);
-    if (editorSecondary) clearCompositionState(editorSecondary);
+    flushDeferredAnchorReplacements(editorEl);
+    if (editorSecondary) {
+      clearCompositionState(editorSecondary);
+      flushDeferredAnchorReplacements(editorSecondary);
+    }
     hideCursorAura(true);
   });
 
@@ -10576,8 +10928,13 @@
     editorSecondary.addEventListener('compositionend', (e) => {
       commitImeComposition(editorSecondary, secondaryTabId, cachedSecondaryScrollTop, e, null);
     });
+    editorSecondary.addEventListener('compositioncancel', () => {
+      clearCompositionState(editorSecondary);
+      flushDeferredAnchorReplacements(editorSecondary);
+    });
     editorSecondary.addEventListener('compositionreset', () => {
       clearCompositionState(editorSecondary);
+      flushDeferredAnchorReplacements(editorSecondary);
     });
     editorSecondary.addEventListener('input', (e) => {
       if (isComposing || isApplyingUndoRedo || isMirroringEditor) return;
@@ -10642,6 +10999,7 @@
 
     editorSecondary.addEventListener('blur', () => {
       clearCompositionState(editorSecondary);
+      flushDeferredAnchorReplacements(editorSecondary);
       hideCursorAura(true);
     });
 
@@ -11685,6 +12043,10 @@
       await checkDiagramModelInstalled();
     }
     const useSykiDiagram = wantsSykiDiagram && diagramModelInstalled === true;
+    if (!useSykiDiagram && typeof ensureAiReadyAndConsented === 'function') {
+      const preflight = await ensureAiReadyAndConsented({ modelCfg: config && config.text });
+      if (!preflight || !preflight.ok) return;
+    }
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
     const diagramPlan = useSykiDiagram
       ? window.SykiDiagram.buildExecutionPlan({
@@ -11950,6 +12312,11 @@
     }
     const infoPromptMod = window.InfographicPrompt;
     if (!infoPromptMod) return;
+
+    if (typeof ensureAiReadyAndConsented === 'function') {
+      const preflight = await ensureAiReadyAndConsented({ modelCfg: config && config.text });
+      if (!preflight || !preflight.ok) return;
+    }
 
     const reqId = genReqId('imgprompt_');
     const anchorId = `[${t('extractingPromptAnchor')}]`;
@@ -13562,21 +13929,36 @@
   }
 
   function clearFindCountError() {
-    if (!findCount) return;
-    findCount.removeAttribute('title');
-    findCount.removeAttribute('aria-label');
+    if (findCount) {
+      findCount.classList?.remove('is-error');
+      findCount.removeAttribute('title');
+      findCount.removeAttribute('aria-label');
+    }
+    if (findInput) {
+      findInput.removeAttribute?.('aria-invalid');
+      findInput.removeAttribute?.('aria-describedby');
+      findInput.removeAttribute?.('title');
+    }
   }
 
   function setFindCountRegexError(err) {
-    if (!findCount) return;
     const prefix = t('findInvalidRegex');
     const detail = err && err.message ? String(err.message) : '';
     const msg = detail
       ? (detail.toLowerCase().startsWith(prefix.toLowerCase()) ? detail : `${prefix}: ${detail}`)
       : prefix;
-    findCount.textContent = '!';
-    findCount.setAttribute('title', msg);
-    findCount.setAttribute('aria-label', msg);
+    if (findCount) {
+      findCount.textContent = '!';
+      findCount.classList?.add('is-error');
+      findCount.setAttribute('title', msg);
+      findCount.setAttribute('aria-label', msg);
+    }
+    if (findInput) {
+      findInput.setAttribute?.('aria-invalid', 'true');
+      findInput.setAttribute?.('aria-describedby', 'find-count');
+      findInput.setAttribute?.('title', msg);
+    }
+    return msg;
   }
 
   function closeFindBar() {
@@ -13977,7 +14359,13 @@
       await togglePreview();
     }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
-    if (findMatches.length === 0 || currentMatchIndex === -1) return;
+    if (findMatches.length === 0 || currentMatchIndex === -1) {
+      if (findCount && findCount.classList?.contains('is-error') && typeof showMessage === 'function') {
+        const errMsg = findCount.getAttribute('title') || t('findInvalidRegex');
+        if (errMsg) showMessage(errMsg);
+      }
+      return;
+    }
 
     const target = getActivePaneTarget();
     const editor = target.editor;
@@ -13999,6 +14387,8 @@
         }
       } catch (e) {
         console.warn('Replace regex error:', e);
+        const errMsg = setFindCountRegexError(e);
+        if (errMsg && typeof showMessage === 'function') showMessage(errMsg);
         return;
       }
     }
@@ -14041,7 +14431,13 @@
       await togglePreview();
     }
     ensureFreshMatches();
-    if (findMatches.length === 0) return;
+    if (findMatches.length === 0) {
+      if (findCount && findCount.classList?.contains('is-error') && typeof showMessage === 'function') {
+        const errMsg = findCount.getAttribute('title') || t('findInvalidRegex');
+        if (errMsg) showMessage(errMsg);
+      }
+      return;
+    }
 
     const target = getActivePaneTarget();
     const editor = target.editor;
@@ -14090,6 +14486,8 @@
       }
     } catch (e) {
       console.warn('Replace all regex error:', e);
+      const errMsg = setFindCountRegexError(e);
+      if (errMsg && typeof showMessage === 'function') showMessage(errMsg);
     }
   }
 
@@ -15654,48 +16052,57 @@
     const curTab = getTab(activeTabId);
     if (!curTab || !editorEl) return;
 
-    const reqId = genReqId('pty_sum_');
-    const baseLabel = t('summarizingTerminalAnchor') || 'Summarizing terminal output...';
-    const anchorId = `[${uniqueAnchorLabel(curTab.id, baseLabel)}]`;
+    const runSummary = () => {
+      const reqId = genReqId('pty_sum_');
+      const baseLabel = t('summarizingTerminalAnchor') || 'Summarizing terminal output...';
+      const anchorId = `[${uniqueAnchorLabel(curTab.id, baseLabel)}]`;
 
-    const start = editorEl.selectionStart || 0;
-    const end = editorEl.selectionEnd || 0;
-    const prefix = start > 0 && editorEl.value[start - 1] !== '\n' ? '\n\n' : '';
-    insertCancellableLLMAnchor({
-      reqId,
-      anchorId,
-      tab: curTab,
-      selectionStart: start,
-      selectionEnd: end,
-      prefix,
-      targetEditor: editorEl
-    });
-
-    const lang = (config && config.general && config.general.language) || 'ja';
-    const clipped = cleaned.length > 12000 ? cleaned.slice(-12000) : cleaned;
-    const isJa = lang === 'ja';
-    const promptPayload = isJa
-      ? `以下のターミナル出力を読み、要点を簡潔なMarkdown箇条書きで要約してください。\n- 結論と件数（成功/失敗/スキップ等）\n- エラーや警告がある場合は最優先でファイル名と原因を明記\n- 次のアクション（必要なら1〜2行）\n冗長なパス列挙や前置きは省き、ノートにそのまま貼れるMarkdownのみを出力してください。\n\n\`\`\`\n${clipped}\n\`\`\``
-      : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
-
-    if (window.backend?.queryLLMAsync) {
-      resolveRoutedTextModelAsync({
-        inputText: clipped,
-        instruction: 'summarize terminal output',
-        opKind: 'summary',
-        promptPayload
-      }).then((routed) => {
-        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
-      }).catch(() => {
-        dispatchProtectedQueryLLM(reqId, promptPayload, (config && config.text) || {});
+      const start = editorEl.selectionStart || 0;
+      const end = editorEl.selectionEnd || 0;
+      const prefix = start > 0 && editorEl.value[start - 1] !== '\n' ? '\n\n' : '';
+      insertCancellableLLMAnchor({
+        reqId,
+        anchorId,
+        tab: curTab,
+        selectionStart: start,
+        selectionEnd: end,
+        prefix,
+        targetEditor: editorEl
       });
-    } else {
-      setTimeout(() => {
-        const lines = clipped.split(/\r?\n/).filter((l) => l.trim()).slice(-6);
-        const fallback = '### Terminal Summary\n' + lines.map((l) => `- ${l.trim()}`).join('\n');
-        window.__onLLMResult(reqId, fallback, '');
-      }, 200);
+
+      const lang = (config && config.general && config.general.language) || 'ja';
+      const clipped = cleaned.length > 12000 ? cleaned.slice(-12000) : cleaned;
+      const isJa = lang === 'ja';
+      const promptPayload = isJa
+        ? `以下のターミナル出力を読み、要点を簡潔なMarkdown箇条書きで要約してください。\n- 結論と件数（成功/失敗/スキップ等）\n- エラーや警告がある場合は最優先でファイル名と原因を明記\n- 次のアクション（必要なら1〜2行）\n冗長なパス列挙や前置きは省き、ノートにそのまま貼れるMarkdownのみを出力してください。\n\n\`\`\`\n${clipped}\n\`\`\``
+        : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
+
+      if (window.backend?.queryLLMAsync) {
+        resolveRoutedTextModelAsync({
+          inputText: clipped,
+          instruction: 'summarize terminal output',
+          opKind: 'summary',
+          promptPayload
+        }).then((routed) => {
+          dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
+        }).catch(() => {
+          dispatchProtectedQueryLLM(reqId, promptPayload, (config && config.text) || {});
+        });
+      } else {
+        setTimeout(() => {
+          const lines = clipped.split(/\r?\n/).filter((l) => l.trim()).slice(-6);
+          const fallback = '### Terminal Summary\n' + lines.map((l) => `- ${l.trim()}`).join('\n');
+          window.__onLLMResult(reqId, fallback, '');
+        }, 200);
+      }
+    };
+
+    if (typeof ensureAiReadyAndConsented === 'function') {
+      return ensureAiReadyAndConsented({ modelCfg: config && config.text }).then((preflight) => {
+        if (preflight && preflight.ok) runSummary();
+      });
     }
+    runSummary();
   }
 
   function ensureAgentBridge() {
@@ -16406,9 +16813,13 @@
       clearGhostText();
       if (secondaryViewMode === 'editor') {
         const secTab = getTab(secondaryTabId);
-        if (secTab && editorSecondary) {
+        if (secTab && editorSecondary && !secTab.needsDiskHydration && !secTab.needsBackendHydration) {
           secTab.content = editorSecondary.value;
-          secTab.cursorPos = editorSecondary.selectionStart;
+          if (typeof capturePaneViewState === 'function') {
+            capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+          } else {
+            secTab.cursorPos = editorSecondary.selectionStart;
+          }
         }
         await ensureRendererLibraries();
         secondaryViewMode = 'preview';
@@ -17907,7 +18318,10 @@
     }
     const scrapsSearchInputEl = g('scraps-search-input');
     if (scrapsSearchInputEl && scrapsSearchInputEl.placeholder !== t('scrapsSearchPlaceholderMeaning')) {
-      scrapsSearchInputEl.placeholder = formatScrapsSearchPlaceholder();
+      const scope = (typeof searchWorkbench !== 'undefined' && searchWorkbench && typeof searchWorkbench.getScope === 'function')
+        ? searchWorkbench.getScope()
+        : undefined;
+      scrapsSearchInputEl.placeholder = formatScrapsSearchPlaceholder(scope);
     }
     const toggleReplaceBtnEl = g('btn-toggle-replace');
     if (toggleReplaceBtnEl) toggleReplaceBtnEl.title = titleWithKey(t('tipToggleReplace'), 'replace');
@@ -17941,7 +18355,9 @@
     return formatTitleWithShortcut(isPreviewMode ? t('edit') : t('togglePreviewTitle'), 'togglePreview');
   }
 
-  function formatScrapsSearchPlaceholder() {
+  function formatScrapsSearchPlaceholder(scope) {
+    if (scope === 'folder') return t('scrapsSearchPlaceholderFolder');
+    if (scope === 'all') return t('scrapsSearchPlaceholderAll');
     return t('scrapsSearchPlaceholder');
   }
 
@@ -19039,7 +19455,11 @@
       primaryTab.content = editorEl.value;
       primaryTab._contentDirty = false;
       primaryTab._contentDirtyEditor = null;
-      primaryTab.cursorPos = editorEl.selectionStart;
+      if (typeof capturePaneViewState === 'function') {
+        capturePaneViewState('primary', activeTabId, editorEl);
+      } else {
+        primaryTab.cursorPos = editorEl.selectionStart;
+      }
     }
     if (isSplitMode && secondaryTabId && secondaryViewMode === 'editor' && editorSecondary) {
       const secTab = getTab(secondaryTabId);
@@ -19047,7 +19467,11 @@
         secTab.content = editorSecondary.value;
         secTab._contentDirty = false;
         secTab._contentDirtyEditor = null;
-        secTab.cursorPos = editorSecondary.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+        } else {
+          secTab.cursorPos = editorSecondary.selectionStart;
+        }
       }
     }
   }
@@ -20792,6 +21216,8 @@
     pendingLLMRequests: _gs(() => pendingLLMRequests),
     llmRequestTimers: _gs(() => llmRequestTimers),
     findReplaceBar: _gs(() => findReplaceBar),
+    findInput: _gs(() => findInput),
+    floatingBarCoordinator: _gs(() => floatingBarCoordinator, (v) => { floatingBarCoordinator = v; }),
     inlinePromptBar: _gs(() => inlinePromptBar, (v) => { inlinePromptBar = v; }),
     inlinePromptBadge: _gs(() => inlinePromptBadge, (v) => { inlinePromptBadge = v; }),
     btnInlineDiagramMode: _gs(() => btnInlineDiagramMode, (v) => { btnInlineDiagramMode = v; }),
@@ -20837,6 +21263,7 @@
     liteInstallFromAskBar: _gs(() => liteInstallFromAskBar, (v) => { liteInstallFromAskBar = v; }),
     diagramDownloading: _gs(() => diagramDownloading, (v) => { diagramDownloading = v; }),
     currentInlinePromptContext: _gs(() => currentInlinePromptContext, (v) => { currentInlinePromptContext = v; }),
+    isInlinePromptSubmitting: _gs(() => isInlinePromptSubmitting, (v) => { isInlinePromptSubmitting = v; }),
     lastInlineBarVoiceAt: _gs(() => lastInlineBarVoiceAt, (v) => { lastInlineBarVoiceAt = v; }),
     askBarFade: _gs(() => askBarFade, (v) => { askBarFade = v; }),
     suspendedAskBarForFind: _gs(() => suspendedAskBarForFind, (v) => { suspendedAskBarForFind = v; }),

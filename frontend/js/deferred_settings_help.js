@@ -375,14 +375,22 @@
           if (!els.box) return false;
           els.box.classList.toggle('hidden', !isLite);
           if (!isLite) return false;
-          if (els.installBtn) els.installBtn.disabled = downloading;
-          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = downloading;
+          const busy = Boolean(downloading || cascadeDownloading);
+          if (els.installBtn) els.installBtn.disabled = busy;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = busy;
           setVisible(els.cancelBtn, downloading);
           if (els.progEl) {
             setVisible(els.progEl, downloading);
             els.progEl.value = downloading ? (S.liteDownloadPct || 0) : 0;
           }
           if (downloading) setVisible(els.removeBtn, false);
+          return true;
+        },
+        canStartInstall() {
+          if (cascadeDownloading) {
+            if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+            return false;
+          }
           return true;
         },
         onNoBackend(els, { setVisible }) {
@@ -416,8 +424,9 @@
           }
         },
         onRefreshError(_err, els, { setVisible }) {
-          if (els.installBtn) els.installBtn.disabled = false;
-          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
+          const busy = Boolean(cascadeDownloading);
+          if (els.installBtn) els.installBtn.disabled = busy;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = busy;
           setVisible(els.cancelBtn, false);
           setVisible(els.removeBtn, false);
           if (els.progEl) {
@@ -515,7 +524,10 @@
         },
         onBindExtra(_els, { refresh }) {
           const provSel = document.getElementById('cfg-text-provider');
-          if (provSel) provSel.addEventListener('change', () => refresh());
+          if (provSel) provSel.addEventListener('change', () => {
+            refresh();
+            if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
+          });
         },
       }, localModelDeps());
     }
@@ -541,6 +553,7 @@
           missingGuide: 'cascade-missing-guide',
           dlStatus: 'cascade-dl-status',
           progress: 'cascade-dl-progress',
+          actions: 'cascade-dl-actions',
           installBtn: 'btn-cascade-install-missing',
           cancelBtn: 'btn-cascade-cancel',
           feedback: 'cascade-local-feedback',
@@ -634,7 +647,7 @@
         },
         onNoBackend(els, { preserveStatus, setVisible, tr }) {
           const installed = S.diagramModelInstalled === true;
-          const busyWithLite = Boolean(S.liteDownloading);
+          const busyWithLite = Boolean(S.liteDownloading || cascadeDownloading);
           els.statusEl.classList.toggle('is-installed', installed);
           if (!preserveStatus) {
             els.statusEl.textContent = tr(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
@@ -655,7 +668,7 @@
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
           if (!downloading && st) {
             const installed = Boolean(st.diagramInstalled && st.runtimeInstalled);
-            const busyNow = Boolean(S.liteDownloading);
+            const busyNow = Boolean(S.liteDownloading || cascadeDownloading);
             S.diagramModelInstalled = installed;
             els.statusEl.classList.toggle('is-installed', installed);
             if (!preserveStatus) {
@@ -672,7 +685,7 @@
           }
         },
         onRefreshError(_err, els, { setVisible }) {
-          const busyNow = Boolean(S.liteDownloading);
+          const busyNow = Boolean(S.liteDownloading || cascadeDownloading);
           if (els.statusEl) els.statusEl.classList.remove('is-installed');
           if (els.installBtn) {
             els.installBtn.disabled = busyNow;
@@ -688,7 +701,7 @@
           syncDiagramEnabledToggleUi(S.diagramModelInstalled === true);
         },
         canStartInstall(_els, startOpts) {
-          if (S.liteDownloading) {
+          if (S.liteDownloading || cascadeDownloading) {
             if (startOpts && startOpts.fromAskBar) {
               setInlineDiagramInstallUi({ active: false, statusText: t('sykiDiagramBusyWaitLite') });
             } else {
@@ -1501,6 +1514,7 @@
     const btnFetch = document.getElementById('btn-fetch-models');
     if (btnFetch) btnFetch.classList.toggle('hidden', isLite);
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+    if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
   }
 
   function bindSettingsProviderAndModelControls() {

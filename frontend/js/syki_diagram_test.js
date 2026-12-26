@@ -659,13 +659,29 @@ const SD = require('./syki_diagram.js');
   const diagCb = add('cfg-syki-diagram-enabled', 'input');
   const diagCue = add('diagram-enable-install-cue', 'small', ['hidden']);
 
+  const cascadeBox = add('cascade-models-box', 'div', ['hidden']);
+  const cascadeToggle = add('cfg-cascade-enabled', 'input');
+  cascadeToggle.checked = true;
+  add('cascade-fast-status', 'span');
+  add('cascade-strong-status', 'span');
+  add('cascade-missing-guide', 'div', ['hidden']);
+  add('cascade-dl-status', 'div', ['hidden']);
+  add('cascade-dl-progress', 'progress', ['hidden']);
+  add('cascade-dl-actions', 'div', ['hidden']);
+  add('btn-cascade-install-missing', 'button', ['hidden']);
+  add('btn-cascade-cancel', 'button', ['hidden']);
+  add('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']);
+
   let statusState = {
     runtimeInstalled: true,
     v5Installed: true,
     v4Installed: false,
     v3Installed: false,
+    v8MiniInstalled: false,
+    v8_2Installed: false,
     diagramInstalled: false,
   };
+  let installLiteCalls = [];
   let removeLiteCalls = 0;
   let removeDiagramCalls = 0;
   let saveConfigCalls = 0;
@@ -677,7 +693,9 @@ const SD = require('./syki_diagram.js');
     confirm: () => { throw new Error('window.confirm must not be called'); },
     backend: {
       getLiteStatus: async () => ({ ...statusState }),
-      installLiteAsync: async () => {},
+      installLiteAsync: async (reqId, model, hfToken) => {
+        installLiteCalls.push({ reqId, model, hfToken });
+      },
       cancelLiteInstall: async () => {},
       removeLite: async () => {
         removeLiteCalls++;
@@ -754,7 +772,7 @@ const SD = require('./syki_diagram.js');
   sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(
-    `${slice}\nthis.__api = { refreshLiteLocalUi, ensureLiteController, refreshDiagramLocalUi, startDiagramInstallFromAskBar, ensureDiagramController, bindLiteLocalButtons };`,
+    `${slice}\nthis.__api = { refreshLiteLocalUi, ensureLiteController, refreshCascadeModelsUi, ensureCascadeModelController, refreshDiagramLocalUi, startDiagramInstallFromAskBar, ensureDiagramController, bindLiteLocalButtons };`,
     sandbox
   );
   const api = sandbox.__api;
@@ -866,6 +884,35 @@ const SD = require('./syki_diagram.js');
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(diagProgress.classList.contains('hidden'), true, '#diagram-local-progress must hide on completion');
   assert.equal(diagProgress.value, 0);
+
+  // 12c2. Active cascadeDownloading disables lite and diagram install buttons and blocks concurrent installs
+  statusState.diagramInstalled = false;
+  statusState.v8MiniInstalled = false;
+  statusState.v8_2Installed = false;
+  await api.refreshDiagramLocalUi();
+  await api.refreshLiteLocalUi();
+  await api.refreshCascadeModelsUi();
+  assert.equal(cascadeBox.classList.contains('hidden'), false);
+  const callsBeforeCascade = installLiteCalls.length;
+  await api.ensureCascadeModelController().startInstallMissing();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(installLiteCalls.length, callsBeforeCascade + 1, 'cascade download starts');
+  assert.equal(liteInstallBtn.disabled, true, '#btn-lite-install must be disabled while cascadeDownloading');
+  assert.equal(sandbox.btnAiChoiceLite.disabled, true, 'btnAiChoiceLite must be disabled while cascadeDownloading');
+  assert.equal(diagInstallBtn.disabled, true, '#btn-diagram-install must be disabled while cascadeDownloading');
+  assert.equal(diagBusyNote.classList.contains('hidden'), false, 'diagram busy note must be visible while cascadeDownloading');
+
+  await api.ensureLiteController().startInstall();
+  await api.ensureDiagramController().startInstall();
+  assert.equal(installLiteCalls.length, callsBeforeCascade + 1, 'lite and diagram installs must be blocked while cascadeDownloading');
+
+  const activeCascadeReqId = api.ensureCascadeModelController().getState().activeReqId;
+  win.__onLiteInstall(activeCascadeReqId, 'model', 'canceled', 0, 0, '');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(liteInstallBtn.disabled, false, '#btn-lite-install re-enables after cascade download stops');
+  assert.equal(sandbox.btnAiChoiceLite.disabled, false, 'btnAiChoiceLite re-enables after cascade download stops');
+  assert.equal(diagInstallBtn.disabled, false, '#btn-diagram-install re-enables after cascade download stops');
+  assert.equal(diagBusyNote.classList.contains('hidden'), true, 'diagram busy note hides after cascade download stops');
 
   // 12d. Defensive routing check exists in Ask bar and convertSelectionToMermaid
   const llmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');

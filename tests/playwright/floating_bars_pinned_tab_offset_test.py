@@ -693,6 +693,266 @@ def main():
                     f"bar.left={bar_r['left']:.1f}px"
                 )
 
+                # 11. Zen mode with active voice banners (#voice-inline-banner + #voice-recovery-bar)
+                #     across 1280x720, narrow wrapped 520x720, split views (side/pair/agent),
+                #     top header peek (--ov-live-top > 0), and banner dismissal restore.
+                close_all_bars(page)
+                ensure_tabs_pinned(page, False)
+                page.set_viewport_size({"width": 1280, "height": 720})
+                page.mouse.move(640, 400)
+                page.wait_for_timeout(50)
+
+                def close_zen_bars():
+                    page.evaluate(
+                        """() => {
+                            for (const id of ['inline-prompt-bar', 'cli-filter-bar', 'find-replace-bar']) {
+                                const el = document.getElementById(id);
+                                if (el) {
+                                    el.classList.add('hidden');
+                                    el.classList.remove('has-scope-badge', 'is-preview-scope');
+                                }
+                            }
+                            const rep = document.getElementById('replace-row');
+                            if (rep) rep.classList.add('hidden');
+                            const badge = document.getElementById('find-scope-badge');
+                            if (badge) badge.classList.add('hidden');
+                        }"""
+                    )
+
+                def set_zen_mode(enable):
+                    is_zen = page.evaluate("() => document.body.classList.contains('zen-mode')")
+                    if is_zen != enable:
+                        page.keyboard.press("Shift+F11")
+                        page.wait_for_function(
+                            "(want) => document.body.classList.contains('zen-mode') === want",
+                            arg=enable,
+                            timeout=5000,
+                        )
+                    page.wait_for_timeout(260)
+
+                def open_zen_top_bar(bar_id):
+                    close_zen_bars()
+                    shortcut = {
+                        "inline-prompt-bar": "Control+l",
+                        "cli-filter-bar": "Control+e",
+                        "find-replace-bar": "Control+f",
+                    }[bar_id]
+                    page.keyboard.press(shortcut)
+                    page.wait_for_selector(f"#{bar_id}:not(.hidden)", state="visible", timeout=5000)
+                    if bar_id in ("inline-prompt-bar", "cli-filter-bar"):
+                        page.evaluate(
+                            "(id) => document.getElementById(id)?.classList.remove('panel-dock-bottom')",
+                            bar_id,
+                        )
+                    page.wait_for_timeout(260)
+                    assert page.evaluate("() => document.body.classList.contains('zen-mode')"), (
+                        f"Expected body.zen-mode to stay active while #{bar_id} is open"
+                    )
+                    return get_rect(page, f"#{bar_id}")
+
+                set_zen_mode(True)
+                set_voice_bars(page, banner=False, recovery=False)
+                page.wait_for_timeout(260)
+
+                # Capture baseline Zen floating bar tops with voice banners closed
+                zen_baseline_tops = {}
+                for bar_id in ("find-replace-bar", "inline-prompt-bar", "cli-filter-bar"):
+                    zen_baseline_tops[bar_id] = open_zen_top_bar(bar_id)["top"]
+                close_zen_bars()
+
+                wrapped_banner_text = (
+                    "No microphone is active for meeting recording. Check your audio devices, "
+                    "browser permissions, or open Voice Settings to configure a local model."
+                )
+
+                # 11a. Zen mode at 1280x720 with both voice banners active
+                set_voice_bars(page, banner=True, recovery=True, banner_text=wrapped_banner_text)
+                page.wait_for_timeout(260)
+                zen_banner_r = get_rect(page, "#voice-inline-banner")
+                zen_rec_r = get_rect(page, "#voice-recovery-bar")
+                assert zen_banner_r["top"] <= 1.0, (
+                    f"[Zen 1280x720] Expected #voice-inline-banner at top=0px in Zen mode, got {zen_banner_r['top']:.1f}px"
+                )
+                assert zen_rec_r["top"] >= zen_banner_r["bottom"] - 0.5, (
+                    f"[Zen 1280x720] #voice-recovery-bar overlaps #voice-inline-banner "
+                    f"(banner.bottom={zen_banner_r['bottom']:.1f}, recovery.top={zen_rec_r['top']:.1f})"
+                )
+                for bar_id in ("find-replace-bar", "inline-prompt-bar", "cli-filter-bar"):
+                    bar_r = open_zen_top_bar(bar_id)
+                    assert bar_r["top"] >= zen_rec_r["bottom"] - 0.5, (
+                        f"[Zen 1280x720] #{bar_id} overlaps #voice-recovery-bar "
+                        f"(recovery.bottom={zen_rec_r['bottom']:.1f}, bar.top={bar_r['top']:.1f})"
+                    )
+                    assert_no_pairwise_overlap(
+                        {
+                            "voice-inline-banner": zen_banner_r,
+                            "voice-recovery-bar": zen_rec_r,
+                            bar_id: bar_r,
+                        },
+                        f"Zen 1280x720 both+{bar_id}",
+                    )
+                    if shots_dir and bar_id == "inline-prompt-bar":
+                        page.screenshot(path=str(shots_dir / "zen_voice_both_prompt_1280x720.png"))
+                    if shots_dir and bar_id == "find-replace-bar":
+                        page.screenshot(path=str(shots_dir / "zen_voice_both_find_1280x720.png"))
+                print(
+                    f"PASS [Zen 1280x720 voice banners]: banner=({zen_banner_r['top']:.1f}..{zen_banner_r['bottom']:.1f}), "
+                    f"recovery=({zen_rec_r['top']:.1f}..{zen_rec_r['bottom']:.1f})"
+                )
+
+                # 11b. Zen mode at narrow 520x720 with wrapped #voice-inline-banner (>46px tall)
+                close_zen_bars()
+                page.set_viewport_size({"width": 520, "height": 720})
+                set_voice_bars(page, banner=True, recovery=True, banner_text=wrapped_banner_text)
+                page.wait_for_timeout(260)
+                narrow_banner_r = get_rect(page, "#voice-inline-banner")
+                narrow_rec_r = get_rect(page, "#voice-recovery-bar")
+                assert narrow_banner_r["height"] > 46.0, (
+                    f"[Zen 520x720] Expected wrapped #voice-inline-banner taller than 46px, got {narrow_banner_r['height']:.1f}px"
+                )
+                assert narrow_rec_r["top"] >= narrow_banner_r["bottom"] - 0.5, (
+                    f"[Zen 520x720] #voice-recovery-bar overlaps wrapped #voice-inline-banner "
+                    f"(banner.bottom={narrow_banner_r['bottom']:.1f}, recovery.top={narrow_rec_r['top']:.1f})"
+                )
+                assert_no_pairwise_overlap(
+                    {"voice-inline-banner": narrow_banner_r, "voice-recovery-bar": narrow_rec_r},
+                    "Zen 520x720 wrapped banner+recovery",
+                )
+                for bar_id in ("find-replace-bar", "inline-prompt-bar", "cli-filter-bar"):
+                    bar_r = open_zen_top_bar(bar_id)
+                    assert bar_r["top"] >= narrow_rec_r["bottom"] - 0.5, (
+                        f"[Zen 520x720] #{bar_id} overlaps #voice-recovery-bar "
+                        f"(recovery.bottom={narrow_rec_r['bottom']:.1f}, bar.top={bar_r['top']:.1f})"
+                    )
+                    assert_no_pairwise_overlap(
+                        {
+                            "voice-inline-banner": narrow_banner_r,
+                            "voice-recovery-bar": narrow_rec_r,
+                            bar_id: bar_r,
+                        },
+                        f"Zen 520x720 wrapped+{bar_id}",
+                    )
+                    if shots_dir and bar_id == "inline-prompt-bar":
+                        page.screenshot(path=str(shots_dir / "zen_voice_wrapped_520x720.png"))
+                print(
+                    f"PASS [Zen 520x720 wrapped voice banners]: banner.h={narrow_banner_r['height']:.1f}px "
+                    f"({narrow_banner_r['top']:.1f}..{narrow_banner_r['bottom']:.1f}), "
+                    f"recovery=({narrow_rec_r['top']:.1f}..{narrow_rec_r['bottom']:.1f})"
+                )
+
+                # 11c. Zen split views (data-view="side", "pair", "agent") at 1280x720
+                close_zen_bars()
+                page.set_viewport_size({"width": 1280, "height": 720})
+                set_voice_bars(page, banner=True, recovery=True, banner_text=wrapped_banner_text)
+                page.wait_for_timeout(260)
+                prev_view = page.evaluate("() => document.body.getAttribute('data-view')")
+                try:
+                    for view_mode in ("side", "pair", "agent"):
+                        page.evaluate("(v) => document.body.setAttribute('data-view', v)", view_mode)
+                        page.wait_for_timeout(80)
+                        v_banner_r = get_rect(page, "#voice-inline-banner")
+                        v_rec_r = get_rect(page, "#voice-recovery-bar")
+                        for bar_id in ("inline-prompt-bar", "cli-filter-bar"):
+                            bar_r = open_zen_top_bar(bar_id)
+                            assert bar_r["top"] >= v_rec_r["bottom"] - 0.5, (
+                                f"[Zen data-view={view_mode}] #{bar_id} overlaps #voice-recovery-bar "
+                                f"(recovery.bottom={v_rec_r['bottom']:.1f}, bar.top={bar_r['top']:.1f})"
+                            )
+                            assert_no_pairwise_overlap(
+                                {
+                                    "voice-inline-banner": v_banner_r,
+                                    "voice-recovery-bar": v_rec_r,
+                                    bar_id: bar_r,
+                                },
+                                f"Zen data-view={view_mode} both+{bar_id}",
+                            )
+                finally:
+                    page.evaluate(
+                        """(prev) => {
+                            if (prev === null) document.body.removeAttribute('data-view');
+                            else document.body.setAttribute('data-view', prev);
+                        }""",
+                        prev_view,
+                    )
+                print("PASS [Zen split views side/pair/agent]: #inline-prompt-bar and #cli-filter-bar clear both voice banners")
+
+                # 11d. Zen mode with top header peek (--ov-live-top > 0)
+                close_zen_bars()
+                page.mouse.move(640, 2)
+                page.wait_for_function(
+                    "() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ov-live-top')) > 0",
+                    timeout=5000,
+                )
+                page.wait_for_timeout(260)
+                live_top = page.evaluate(
+                    "() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ov-live-top')) || 0"
+                )
+                assert live_top > 0, f"[Zen header peek] Expected --ov-live-top > 0, got {live_top}"
+                peek_banner_r = get_rect(page, "#voice-inline-banner")
+                peek_rec_r = get_rect(page, "#voice-recovery-bar")
+                assert peek_banner_r["top"] >= live_top - 0.5, (
+                    f"[Zen header peek] #voice-inline-banner should shift below --ov-live-top={live_top:.1f}, "
+                    f"got top={peek_banner_r['top']:.1f}"
+                )
+                assert peek_rec_r["top"] >= peek_banner_r["bottom"] - 0.5, (
+                    f"[Zen header peek] #voice-recovery-bar overlaps #voice-inline-banner "
+                    f"(banner.bottom={peek_banner_r['bottom']:.1f}, recovery.top={peek_rec_r['top']:.1f})"
+                )
+                for bar_id in ("inline-prompt-bar", "cli-filter-bar", "find-replace-bar"):
+                    bar_r = open_zen_top_bar(bar_id)
+                    assert bar_r["top"] >= peek_rec_r["bottom"] - 0.5, (
+                        f"[Zen header peek] #{bar_id} overlaps #voice-recovery-bar "
+                        f"(recovery.bottom={peek_rec_r['bottom']:.1f}, bar.top={bar_r['top']:.1f})"
+                    )
+                    assert_no_pairwise_overlap(
+                        {
+                            "voice-inline-banner": peek_banner_r,
+                            "voice-recovery-bar": peek_rec_r,
+                            bar_id: bar_r,
+                        },
+                        f"Zen header peek both+{bar_id}",
+                    )
+                    if shots_dir and bar_id == "inline-prompt-bar":
+                        page.screenshot(path=str(shots_dir / "zen_voice_header_peek_1280x720.png"))
+                print(
+                    f"PASS [Zen header peek]: --ov-live-top={live_top:.1f}px, "
+                    f"banner.top={peek_banner_r['top']:.1f}, recovery.top={peek_rec_r['top']:.1f}"
+                )
+
+                # End header peek and close both voice banners -> verify custom properties reset and baselines restore
+                close_zen_bars()
+                page.mouse.move(640, 400)
+                page.wait_for_function(
+                    "() => (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ov-live-top')) || 0) === 0",
+                    timeout=5000,
+                )
+                set_voice_bars(page, banner=False, recovery=False)
+                page.wait_for_timeout(260)
+                zen_props = page.evaluate(
+                    """() => ({
+                        topBannerH: getComputedStyle(document.documentElement).getPropertyValue('--ov-top-banner-h').trim(),
+                        voiceBannerH: getComputedStyle(document.documentElement).getPropertyValue('--ov-voice-banner-h').trim(),
+                    })"""
+                )
+                assert zen_props["topBannerH"] == "0px", (
+                    f"[Zen voice closed] Expected --ov-top-banner-h='0px', got {zen_props['topBannerH']!r}"
+                )
+                assert zen_props["voiceBannerH"] == "0px", (
+                    f"[Zen voice closed] Expected --ov-voice-banner-h='0px', got {zen_props['voiceBannerH']!r}"
+                )
+                for bar_id in ("find-replace-bar", "inline-prompt-bar", "cli-filter-bar"):
+                    restored_top = open_zen_top_bar(bar_id)["top"]
+                    assert abs(restored_top - zen_baseline_tops[bar_id]) <= 0.5, (
+                        f"[Zen voice closed] Expected #{bar_id} top to restore to {zen_baseline_tops[bar_id]:.1f}, "
+                        f"got {restored_top:.1f}"
+                    )
+                close_zen_bars()
+                set_zen_mode(False)
+                print(
+                    f"PASS [Zen voice banners closed]: --ov-top-banner-h={zen_props['topBannerH']}, "
+                    f"--ov-voice-banner-h={zen_props['voiceBannerH']}, baseline tops restored"
+                )
+
                 context.close()
             finally:
                 browser.close()

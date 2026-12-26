@@ -648,5 +648,25 @@ assert.match(
   /\.inline-prompt-bar\.panel-dock-bottom\s*\{[^}]*top:\s*auto[^}]*bottom:\s*calc\(var\(--ov-live-bottom,\s*var\(--ov-bottom\)\)\s*\+\s*var\(--panel-top,\s*16px\)\)/s,
   'chrome.css must leave bottom-docked .inline-prompt-bar.panel-dock-bottom unchanged'
 );
+assert.match(
+  cleanPanels,
+  /body\.zen-mode\s+\.voice-recovery-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--ov-live-top,\s*0px\)\s*\+\s*var\(--ov-voice-banner-h,\s*0px\)\s*\+\s*8px\)/s,
+  'panels.css must stack body.zen-mode .voice-recovery-bar using --ov-live-top and --ov-voice-banner-h + 8px'
+);
+assert.match(
+  cleanChrome,
+  /body\.zen-mode\s+\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--ov-live-top,\s*0px\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\s*\+\s*var\(--ov-top-banner-h,\s*0px\)\)/s,
+  'chrome.css must offset body.zen-mode .find-replace-bar by var(--ov-top-banner-h, 0px)'
+);
+assert.match(
+  cleanChrome,
+  /body\.zen-mode\s+\.inline-prompt-bar:not\(\.panel-dock-bottom\)\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--ov-live-top,\s*0px\)\s*\+\s*var\(--panel-top,\s*16px\)\s*\+\s*var\(--ov-top-banner-h,\s*0px\)\)/s,
+  'chrome.css must offset body.zen-mode .inline-prompt-bar:not(.panel-dock-bottom) by var(--ov-top-banner-h, 0px)'
+);
+assert.match(
+  cleanChrome,
+  /body\.zen-mode\[data-view="side"\]\s+\.inline-prompt-bar:not\(\.panel-dock-bottom\),\s*body\.zen-mode\[data-view="pair"\]\s+\.inline-prompt-bar:not\(\.panel-dock-bottom\),\s*body\.zen-mode\[data-view="agent"\]\s+\.inline-prompt-bar:not\(\.panel-dock-bottom\)\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--ov-live-top,\s*0px\)\s*\+\s*var\(--pane-band-h,\s*28px\)\s*\+\s*8px\s*\+\s*var\(--ov-top-banner-h,\s*0px\)\)/s,
+  'chrome.css must offset Zen split/pair/agent .inline-prompt-bar:not(.panel-dock-bottom) by var(--ov-top-banner-h, 0px)'
+);
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');
