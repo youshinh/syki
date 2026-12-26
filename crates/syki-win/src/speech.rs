@@ -1,7 +1,7 @@
 //! Local STT (`speech.cpp` / `Haas-ja`), Pure-Rust PCM16 WAV encoder, and Voice Cache (#14).
 
 use std::os::windows::process::CommandExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use syki_core::rpc::RpcEvent;
@@ -37,15 +36,16 @@ use syki_core::speech::validation::{
     validate_safe_filename,
 };
 pub use syki_core::speech::voice_cache::{
-    discard_all_voice_caches, speech_dir, voice_cache_dir, VoiceCacheEntry,
+    discard_all_voice_caches, speech_dir, voice_cache_dir, KeepVoiceCacheResult, VoiceCacheEntry,
 };
 use syki_core::speech::voice_cache::{
     discard_voice_cache as shared_discard_voice_cache, keep_voice_cache as shared_keep_voice_cache,
+    keep_voice_cache_to_note_dir as shared_keep_voice_cache_to_note_dir,
     list_voice_caches as shared_list_voice_caches,
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
     save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
 };
-use syki_core::storage::atomic::{copy_file_atomic, write_atomic_bytes};
+use syki_core::storage::atomic::write_atomic_bytes;
 use syki_core::voice_error;
 
 use crate::rpc_dispatch::EventSender;
@@ -164,13 +164,6 @@ impl TranscriptionOutcome {
             self.failed_chunks.as_deref(),
         )
     }
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct KeepVoiceCacheResult {
-    pub rel_path: String,
-    pub file_url: String,
 }
 
 /// Writes a 44-byte RIFF/WAVE PCM header into `out` using saturating arithmetic.
@@ -1754,84 +1747,19 @@ pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String
     )
 }
 
-fn unique_saved_audio_path(dir: &Path, file_name: &str) -> (PathBuf, String) {
-    let safe_name = crate::assets_store::sanitize_asset_filename(file_name);
-    let (stem, ext) = match safe_name.rfind('.') {
-        Some(idx) if idx > 0 => (&safe_name[..idx], &safe_name[idx + 1..]),
-        _ => (safe_name.as_str(), ""),
-    };
-    crate::assets_store::unique_path_in_dir(dir, stem, ext, || {
-        Local::now().format("%Y%m%d-%H%M%S-%3f").to_string()
-    })
-}
-
 pub fn keep_voice_cache_to_note_dir(
     data_dir: &Path,
     cache_path: &Path,
     note_dir: Option<&Path>,
     allowed_roots: &[PathBuf],
 ) -> Result<KeepVoiceCacheResult, String> {
-    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
-    if !confined.is_file() {
-        return Err("cache file not found".to_string());
-    }
-    let Some(raw_note_dir) = note_dir.filter(|p| !p.as_os_str().is_empty()) else {
-        write_atomic_bytes(&confined.with_extension("kept"), b"1").map_err(|e| e.to_string())?;
-        return Ok(KeepVoiceCacheResult {
-            rel_path: String::new(),
-            file_url: crate::assets_store::file_url_from_path(&confined),
-        });
-    };
-
-    crate::dialogs::validate_local_path(raw_note_dir)?;
-    if raw_note_dir
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err("parent directory traversal is not allowed in noteDir".to_string());
-    }
-    let canon_note_dir =
-        std::fs::canonicalize(raw_note_dir).map_err(|_| "noteDir not found".to_string())?;
-    if !canon_note_dir.is_dir() {
-        return Err("noteDir is not a directory".to_string());
-    }
-    let mut canon_roots: Vec<PathBuf> = allowed_roots
-        .iter()
-        .filter_map(|r| std::fs::canonicalize(r).ok())
-        .collect();
-    if let Ok(canon_data) = std::fs::canonicalize(data_dir) {
-        if !canon_roots.iter().any(|r| r == &canon_data) {
-            canon_roots.push(canon_data);
-        }
-    }
-    if !canon_roots
-        .iter()
-        .any(|root| canon_note_dir.starts_with(root))
-    {
-        return Err("noteDir outside allowed roots".to_string());
-    }
-
-    let (_assets_dir, canon_assets) =
-        crate::assets_store::ensure_confined_assets_dir(&canon_note_dir, &canon_note_dir).map_err(
-            |e| {
-                if e.starts_with("assets directory resolves outside allowed root:") {
-                    "assets directory resolves outside noteDir".to_string()
-                } else {
-                    e
-                }
-            },
-        )?;
-
-    let orig_name = confined
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("voice.wav");
-    let (dest_path, dest_name) = unique_saved_audio_path(&canon_assets, orig_name);
-    copy_file_atomic(&confined, &dest_path).map_err(|e| e.to_string())?;
-    Ok(KeepVoiceCacheResult {
-        rel_path: format!("./assets/{dest_name}"),
-        file_url: crate::assets_store::file_url_from_path(&dest_path),
-    })
+    shared_keep_voice_cache_to_note_dir(
+        data_dir,
+        cache_path,
+        note_dir,
+        allowed_roots,
+        Some(&crate::dialogs::validate_local_path),
+    )
 }
 
 pub fn discard_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
@@ -5179,7 +5107,18 @@ mod tests {
         assert!(kept_only.file_url.starts_with("file://"));
         assert!(cached.with_extension("kept").is_file());
 
-        // With authorized noteDir: copies into noteDir/assets and returns relPath + fileUrl.
+        // With untrusted noteDir: rejected and source cache file remains intact.
+        let err = keep_voice_cache_to_note_dir(
+            &data_dir,
+            &cached,
+            Some(&untrusted_dir),
+            std::slice::from_ref(&note_dir),
+        )
+        .unwrap_err();
+        assert!(err.contains("outside allowed roots"), "err={err}");
+        assert!(cached.is_file());
+
+        // With authorized noteDir: copies into noteDir/assets, removes source cache + .kept, and returns relPath + fileUrl.
         let copied = keep_voice_cache_to_note_dir(
             &data_dir,
             &cached,
@@ -5192,19 +5131,9 @@ mod tests {
         let copied_file = note_dir.join(copied.rel_path.trim_start_matches("./"));
         assert!(copied_file.is_file());
         assert_eq!(std::fs::read(&copied_file).unwrap(), wav);
-        // Source voice cache file must remain intact and readable.
-        assert!(cached.is_file());
-        assert_eq!(std::fs::read(&cached).unwrap(), wav);
-
-        // With untrusted noteDir: rejected.
-        let err = keep_voice_cache_to_note_dir(
-            &data_dir,
-            &cached,
-            Some(&untrusted_dir),
-            std::slice::from_ref(&note_dir),
-        )
-        .unwrap_err();
-        assert!(err.contains("outside allowed roots"), "err={err}");
+        // Source voice cache file and .kept sidecar must be removed after atomic copy.
+        assert!(!cached.exists());
+        assert!(!cached.with_extension("kept").exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }
