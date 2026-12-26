@@ -200,6 +200,9 @@
     mermaidUnsupportedDiagram: "未対応の Mermaid 図タイプ ({type}): オフライン同梱バンドルには含まれていません。",
     previewLargeNotice: "快適な動作を保つため、全 {total} 文字のうち先頭 {shown} 文字を表示しています。",
     previewRenderFullBtn: "全文をプレビュー",
+    previewImageBlocked: "セキュリティのため画像をブロックしました",
+    previewImageUnsavedRelative: "相対パスの画像を表示するにはノートを保存してください",
+    previewImageLoadFailed: "画像を読み込めませんでした",
 
     // Status Bar
     lineCol: "行 {line}, 列 {col}",

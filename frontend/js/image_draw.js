@@ -763,6 +763,19 @@
     document.addEventListener('keydown', onLocalTooltipKeyDown);
   }
 
+  function isBrokenOrEmptyPreviewImage(img) {
+    if (!img) return true;
+    if (img.dataset && img.dataset.previewImageFailed === '1') return true;
+    if (img.complete && img.naturalWidth === 0) return true;
+    const attrSrc = typeof img.getAttribute === 'function' ? img.getAttribute('src') : null;
+    if (attrSrc !== null && !String(attrSrc).trim()) return true;
+    const propSrc = typeof img.src === 'string' ? img.src : '';
+    const hasSrc = Boolean((attrSrc && String(attrSrc).trim()) || propSrc.trim());
+    const localPath = (img.dataset && img.dataset.localImagePath) || '';
+    if (!hasSrc && !localPath) return true;
+    return false;
+  }
+
   function enhancePreviewImages(root, helpers) {
     if (!root || typeof document === 'undefined') return;
     injectStyles();
@@ -770,6 +783,7 @@
     const imgs = root.querySelectorAll('img');
     imgs.forEach(img => {
       if (!img.parentNode || img.closest('.img-draw-wrap')) return;
+      if (isBrokenOrEmptyPreviewImage(img)) return;
       const wrap = document.createElement('span');
       wrap.className = 'img-draw-wrap';
       wrap.setAttribute('tabindex', '-1');
