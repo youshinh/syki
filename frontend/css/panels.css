@@ -2379,7 +2379,7 @@ body.zen-mode .voice-inline-banner {
 }
 
 body.zen-mode .voice-recovery-bar {
-  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + 46px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--ov-voice-banner-h, 0px) + 8px);
 }
 
 body.zen-mode .syki-plugin-panel-host {
