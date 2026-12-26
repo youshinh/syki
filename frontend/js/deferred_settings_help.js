@@ -1810,7 +1810,7 @@
         renderShortcutsTable(true);
       });
       shortcutsFilterEl.addEventListener('keydown', (e) => {
-        if (!e || e.key !== 'Escape') return;
+        if (!e || isImeComposingKey(e) || e.key !== 'Escape') return;
         if (!String(shortcutsFilterEl.value || '').length) return;
         e.preventDefault();
         e.stopPropagation();

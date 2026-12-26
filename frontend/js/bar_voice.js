@@ -219,6 +219,7 @@
       // comes, and the next Enter sends it). While it writes, Enter waits.
       if (bar.input) {
         bar.input.addEventListener('keydown', (e) => {
+          if (!e || e.isComposing || e.keyCode === 229) return;
           if (e.key !== 'Enter' || !active || active.id !== id) return;
           e.preventDefault();
           e.stopImmediatePropagation();

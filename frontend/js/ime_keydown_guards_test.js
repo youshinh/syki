@@ -1,5 +1,7 @@
-// Unit tests for IME composition guards across #cfg-pii-dict-term (deferred_settings_help.js),
-// findInput / replaceInput (app.js), and the global window Escape handler (app.js).
+// Unit tests for IME composition guards across #cfg-pii-dict-term and #cfg-shortcuts-filter
+// (deferred_settings_help.js), findInput / replaceInput / global Escape / voice Escape (app.js),
+// trapTab (a11y.js), #cfg-settings-search (settings_compact.js), secondary scrapsSearchModal
+// (search_workbench.js), VoiceInput.handleKeydown (voice_input.js), and bar.input Enter (bar_voice.js).
 'use strict';
 
 const assert = require('assert');
@@ -7,22 +9,24 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const A11y = require('./a11y.js');
+const BarVoice = require('./bar_voice.js');
+const GoText = require('./go_text.js');
+const LlmError = require('./llm_error.js');
 const PiiMasker = require('./pii_masker.js');
-const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const SettingsCompact = require('./settings_compact.js');
+const SykiSearchWorkbench = require('./search_workbench.js');
+const { createMockDocument, createMockNode, createMockClassList } = require('../../tests/helpers/mock_dom.js');
+const { createMockMediaRecorder } = require('../../tests/helpers/vm_harness.js');
+require('./voice_profiles.js');
+const VoiceInputMod = require('./voice_input.js');
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const DEFERRED_SETTINGS_SRC = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
 
 let failed = 0;
+const checks = [];
 function check(name, fn) {
-  try {
-    fn();
-    console.log('PASS: ' + name);
-  } catch (e) {
-    failed++;
-    console.log('FAIL: ' + name);
-    console.log(e && e.stack ? e.stack : e);
-  }
+  checks.push({ name, fn });
 }
 
 function makeKeyEvent(props) {
@@ -36,8 +40,10 @@ function makeKeyEvent(props) {
     altKey: false,
     defaultPrevented: false,
     propagationStopped: false,
+    immediatePropagationStopped: false,
     preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() { this.propagationStopped = true; }
+    stopPropagation() { this.propagationStopped = true; },
+    stopImmediatePropagation() { this.immediatePropagationStopped = true; }
   }, props);
 }
 
@@ -267,8 +273,463 @@ check('global window Escape handler ignores IME Escape and preserves non-composi
   assert.strictEqual(toastEsc.defaultPrevented, true);
 });
 
-if (failed) {
-  console.log(failed + ' ime_keydown_guards check(s) failed');
-  process.exit(1);
-}
-console.log('All ime_keydown_guards tests passed.');
+// 4. trapTab in a11y.js
+check('trapTab ignores IME Tab (isComposing / keyCode 229) and null events, and traps normal Tab', () => {
+  const doc = createMockDocument();
+  const dialog = createMockNode('div', doc, {
+    classes: ['modal-backdrop'],
+    attrs: { role: 'dialog', 'aria-modal': 'true' }
+  });
+  const firstInput = createMockNode('input', doc, {
+    props: {
+      id: 'dialog-input',
+      getBoundingClientRect: () => ({ width: 120, height: 24 })
+    },
+    onFocus: (n) => { doc.activeElement = n; }
+  });
+  const secondBtn = createMockNode('button', doc, {
+    props: {
+      id: 'dialog-btn',
+      getBoundingClientRect: () => ({ width: 80, height: 24 })
+    },
+    onFocus: (n) => { doc.activeElement = n; }
+  });
+  dialog.appendChild(firstInput);
+  dialog.appendChild(secondBtn);
+  dialog.querySelectorAll = () => [firstInput, secondBtn];
+  doc.querySelectorAll = () => [dialog];
+  // Focus on the last focusable item so normal Tab wraps back to firstInput
+  doc.activeElement = secondBtn;
+
+  // Null/undefined event must not throw or move focus
+  A11y.trapTab(doc, null);
+  assert.strictEqual(doc.activeElement, secondBtn);
+
+  for (const imeEv of [
+    makeKeyEvent({ key: 'Tab', isComposing: true }),
+    makeKeyEvent({ key: 'Tab', isComposing: false, keyCode: 229 })
+  ]) {
+    A11y.trapTab(doc, imeEv);
+    assert.strictEqual(imeEv.defaultPrevented, false, 'IME Tab must not preventDefault');
+    assert.strictEqual(doc.activeElement, secondBtn, 'IME Tab must not steal focus');
+  }
+
+  const normalTab = makeKeyEvent({ key: 'Tab', keyCode: 9 });
+  A11y.trapTab(doc, normalTab);
+  assert.strictEqual(normalTab.defaultPrevented, true, 'normal Tab prevents default');
+  assert.strictEqual(doc.activeElement, firstInput, 'normal Tab wraps focus to first focusable');
+});
+
+// 5. #cfg-settings-search in settings_compact.js
+check('#cfg-settings-search ignores IME Escape (isComposing / keyCode 229) and clears on normal Escape', () => {
+  const makeNode = (tagName, opts = {}) => createMockNode(tagName, null, {
+    id: opts.id || '',
+    classes: opts.classes || [],
+    attrs: opts.attrs || {},
+    type: opts.type || '',
+    textContent: opts.text || '',
+    aggregateTextContent: true,
+    props: { value: opts.value || '' }
+  });
+  const root = makeNode('div', { classes: ['modal-card'] });
+  const searchEl = makeNode('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = makeNode('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const modalBody = makeNode('div', { classes: ['modal-body'] });
+  const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const header = makeNode('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  header.appendChild(makeNode('h3', { text: 'Appearance' }));
+  paneGeneral.appendChild(header);
+  modalBody.appendChild(paneGeneral);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(modalBody);
+
+  const doc = {
+    documentElement: { lang: 'en' },
+    createElement: (tag) => makeNode(tag),
+    getElementById: (id) => (root.id === id ? root : root.querySelector(`#${id}`)),
+    querySelector: (sel) => (sel === '#settings-modal .modal-card' || sel === '.modal-card' ? root : root.querySelector(sel))
+  };
+
+  SettingsCompact.init(doc);
+  searchEl.value = 'フォント';
+
+  for (const imeProps of [
+    { key: 'Escape', isComposing: true },
+    { key: 'Escape', isComposing: false, keyCode: 229 }
+  ]) {
+    const imeEv = searchEl.dispatch('keydown', makeKeyEvent(imeProps));
+    assert.strictEqual(imeEv.defaultPrevented, false, 'IME Escape must not preventDefault');
+    assert.strictEqual(imeEv.propagationStopped, false, 'IME Escape must not stopPropagation');
+    assert.strictEqual(searchEl.value, 'フォント', 'IME Escape must not clear search input');
+  }
+
+  const normalEsc = searchEl.dispatch('keydown', makeKeyEvent({ key: 'Escape', keyCode: 27 }));
+  assert.strictEqual(normalEsc.defaultPrevented, true, 'normal Escape prevents default');
+  assert.strictEqual(normalEsc.propagationStopped, true, 'normal Escape stops propagation');
+  assert.strictEqual(searchEl.value, '', 'normal Escape clears search input');
+});
+
+// 6. #cfg-shortcuts-filter in deferred_settings_help.js
+check('#cfg-shortcuts-filter ignores IME Escape (isComposing / keyCode 229) and clears on normal Escape', async () => {
+  const doc = createMockDocument();
+  const modal = createMockNode('div', doc, { props: { id: 'settings-modal' } });
+  const shortcutsFilterEl = createMockNode('input', doc, { props: { id: 'cfg-shortcuts-filter', value: '' } });
+  doc.getElementById = (id) => {
+    if (id === 'cfg-shortcuts-filter') return shortcutsFilterEl;
+    if (id === 'settings-modal') return modal;
+    return null;
+  };
+
+  let initSettingsHelp = null;
+  const win = {
+    PiiMasker,
+    A11y,
+    __sykiDeferredHost: {
+      register(name, fn) {
+        if (name === 'settings') initSettingsHelp = fn;
+      }
+    }
+  };
+  const ctx = {
+    window: win,
+    document: doc,
+    console,
+    setTimeout,
+    clearTimeout
+  };
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(DEFERRED_SETTINGS_SRC, ctx);
+  assert.strictEqual(typeof initSettingsHelp, 'function');
+
+  let renderCount = 0;
+  const stopAfterBind = new Error('stop-after-bind');
+  const host = {
+    state: { config: {} },
+    ensureModalHydrated: () => Promise.resolve(),
+    ensureFeature: () => Promise.resolve(),
+    ensureSettingsModal: () => { throw stopAfterBind; },
+    getSettingsModal: () => modal,
+    getTabBtnGeneral: () => null,
+    getTabBtnModel: () => null,
+    getTabBtnMedia: () => null,
+    getTabBtnTools: () => null,
+    getTabBtnShortcuts: () => null,
+    getBtnResetShortcuts: () => null,
+    getBtnForgetCloudConsent: () => null,
+    getLayoutToolbarHostEl: () => null,
+    getLayoutContextHostEl: () => null,
+    getBtnLayoutReset: () => null,
+    renderShortcutsTable: () => { renderCount++; },
+    t: (k) => k,
+    isImeComposingKey: A11y.isImeComposingKey
+  };
+  const api = initSettingsHelp(host);
+  try {
+    await api.openSettings();
+  } catch (err) {
+    if (err !== stopAfterBind) throw err;
+  }
+
+  shortcutsFilterEl.value = '保存';
+  for (const imeProps of [
+    { key: 'Escape', isComposing: true },
+    { key: 'Escape', isComposing: false, keyCode: 229 }
+  ]) {
+    const imeEv = shortcutsFilterEl.dispatch('keydown', makeKeyEvent(imeProps));
+    assert.strictEqual(imeEv.defaultPrevented, false, 'IME Escape must not preventDefault');
+    assert.strictEqual(imeEv.propagationStopped, false, 'IME Escape must not stopPropagation');
+    assert.strictEqual(shortcutsFilterEl.value, '保存', 'IME Escape must not clear shortcuts filter');
+    assert.strictEqual(renderCount, 0, 'IME Escape must not re-render shortcuts table');
+  }
+
+  const normalEsc = shortcutsFilterEl.dispatch('keydown', makeKeyEvent({ key: 'Escape', keyCode: 27 }));
+  assert.strictEqual(normalEsc.defaultPrevented, true, 'normal Escape prevents default');
+  assert.strictEqual(normalEsc.propagationStopped, true, 'normal Escape stops propagation');
+  assert.strictEqual(shortcutsFilterEl.value, '', 'normal Escape clears shortcuts filter');
+  assert.strictEqual(renderCount, 1, 'normal Escape re-renders shortcuts table');
+});
+
+// 7. Secondary scrapsSearchModal listener in search_workbench.js
+check('secondary scrapsSearchModal Escape listener ignores IME Escape (isComposing / keyCode 229) and closes on normal Escape', () => {
+  const modalListeners = [];
+  const modal = {
+    hidden: true,
+    addEventListener(type, fn) {
+      if (type === 'keydown') modalListeners.push(fn);
+    }
+  };
+  modal.classList = createMockClassList(['hidden'], {
+    onChange(set) { modal.hidden = set.has('hidden'); }
+  });
+  const input = {
+    value: '',
+    placeholder: '',
+    addEventListener() {},
+    focus() {},
+    select() {}
+  };
+  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelector() { return null; }, querySelectorAll() { return []; } };
+
+  const prevDocument = global.document;
+  const prevWindow = global.window;
+  global.document = {
+    getElementById: () => null,
+    querySelectorAll: () => []
+  };
+  global.window = {};
+  try {
+    const wb = SykiSearchWorkbench.create({
+      t: (k) => k,
+      getConfig: () => ({ semantic: { enabled: true }, general: {} }),
+      escapeHtml: (s) => String(s),
+      showMessage: () => {},
+      oneLineFailure: (e) => String(e),
+      backendErrorCode: () => '',
+      getActiveEditor: () => null,
+      getActiveTab: () => null,
+      getSearchSeed: () => '',
+      insertTextWithUndo: () => {},
+      onEditorInput: () => {},
+      findTabByPath: () => null,
+      createTab: (title, content, p) => ({ id: 't1', title, content, path: p }),
+      selectTab: () => {},
+      showTab: () => {},
+      renderTabs: () => {},
+      saveSessionDebounced: () => {},
+      gotoLineNumber: () => {},
+      flashEditorLine: () => {},
+      openAiModelsSettings: () => {},
+      rememberCloudConsent: () => {},
+      dom: {
+        scrapsSearchModal: modal,
+        scrapsSearchInput: input,
+        scrapsSearchResults: results
+      }
+    });
+
+    wb.open();
+    assert.strictEqual(modal.hidden, false, 'modal opens');
+    assert.strictEqual(modalListeners.length, 2, 'primary and secondary keydown listeners registered on scrapsSearchModal');
+
+    const secondaryListener = modalListeners[1];
+    for (const imeEv of [
+      makeKeyEvent({ key: 'Escape', isComposing: true }),
+      makeKeyEvent({ key: 'Escape', isComposing: false, keyCode: 229 })
+    ]) {
+      secondaryListener(imeEv);
+      assert.strictEqual(imeEv.defaultPrevented, false, 'secondary listener must not preventDefault on IME Escape');
+      assert.strictEqual(imeEv.propagationStopped, false, 'secondary listener must not stopPropagation on IME Escape');
+      assert.strictEqual(modal.hidden, false, 'secondary listener must not close modal on IME Escape');
+    }
+
+    const normalEsc = makeKeyEvent({ key: 'Escape', keyCode: 27 });
+    secondaryListener(normalEsc);
+    assert.strictEqual(normalEsc.defaultPrevented, true, 'normal Escape prevents default');
+    assert.strictEqual(normalEsc.propagationStopped, true, 'normal Escape stops propagation');
+    assert.strictEqual(modal.hidden, true, 'normal Escape closes modal');
+  } finally {
+    global.document = prevDocument;
+    global.window = prevWindow;
+  }
+});
+
+// 8. Voice Escape path in app.js and voice_input.js
+check('voice Escape path in app.js and voice_input.js ignores IME Escape (isComposing / keyCode 229) and aborts on normal Escape', async () => {
+  // 8a. app.js capture-phase window keydown listener
+  const startMarker = "  window.addEventListener('keydown', (e) => {\n    if (isImeComposingKey(e)) return;";
+  const endMarker = '  }, true);';
+  const start = APP_SRC.indexOf(startMarker);
+  const end = APP_SRC.indexOf(endMarker, start);
+  assert.ok(start !== -1 && end > start, 'Expected guarded voice Escape listener in app.js');
+  const slice = APP_SRC.slice(start, end + endMarker.length);
+
+  const listeners = [];
+  let handleKeydownCalls = 0;
+  const mockWindow = {
+    addEventListener(type, fn, capture) {
+      listeners.push({ type, fn, capture });
+    },
+    VoiceInput: {
+      handleKeydown() {
+        handleKeydownCalls++;
+        return true;
+      }
+    }
+  };
+  const ctx = {
+    window: mockWindow,
+    isImeComposingKey: A11y.isImeComposingKey
+  };
+  vm.createContext(ctx);
+  vm.runInContext(slice, ctx);
+  assert.strictEqual(listeners.length, 1);
+  assert.strictEqual(listeners[0].capture, true);
+
+  const appVoiceListener = listeners[0].fn;
+  for (const imeEv of [
+    makeKeyEvent({ key: 'Escape', isComposing: true }),
+    makeKeyEvent({ key: 'Escape', isComposing: false, keyCode: 229 })
+  ]) {
+    appVoiceListener(imeEv);
+    assert.strictEqual(handleKeydownCalls, 0, 'app.js must not invoke VoiceInput.handleKeydown on IME Escape');
+    assert.strictEqual(imeEv.defaultPrevented, false);
+    assert.strictEqual(imeEv.propagationStopped, false);
+  }
+
+  const normalAppEsc = makeKeyEvent({ key: 'Escape', keyCode: 27 });
+  appVoiceListener(normalAppEsc);
+  assert.strictEqual(handleKeydownCalls, 1, 'app.js invokes VoiceInput.handleKeydown on normal Escape');
+  assert.strictEqual(normalAppEsc.defaultPrevented, true);
+  assert.strictEqual(normalAppEsc.propagationStopped, true);
+
+  // 8b. VoiceInput.handleKeydown directly in voice_input.js
+  const prevBridge = global.SykiBridge;
+  const prevMediaRecorder = global.MediaRecorder;
+  const prevDocument = global.document;
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(global, 'navigator');
+  const FakeMediaRecorder = createMockMediaRecorder({ mimeType: 'audio/webm', chunkSize: 16 });
+  const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+  global.document = createMockDocument();
+  global.SykiBridge = {
+    t: (k) => k,
+    showMessage: () => {},
+    isEditorVisible: () => true,
+    getActiveEditor: () => editor,
+    getTabIdForEditor: () => 'tab-voice-ime',
+    insertTextWithUndo: () => {},
+    replaceAnchor: () => true,
+    getConfig: () => ({ voice: { apiKey: 'AIzaSyVoiceTestKey12345678901234', engine: 'gemini', timeout: 30 } })
+  };
+  global.MediaRecorder = FakeMediaRecorder;
+  Object.defineProperty(global, 'navigator', {
+    configurable: true,
+    writable: true,
+    value: {
+      mediaDevices: {
+        getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] })
+      }
+    }
+  });
+  try {
+    await VoiceInputMod.start();
+    assert.strictEqual(global.VoiceInput.isRecording(), true, 'VoiceInput recording started');
+
+    assert.strictEqual(global.VoiceInput.handleKeydown(null), false, 'null event must not abort');
+    assert.strictEqual(global.VoiceInput.isRecording(), true);
+
+    assert.strictEqual(
+      global.VoiceInput.handleKeydown(makeKeyEvent({ key: 'Escape', isComposing: true })),
+      false,
+      'isComposing Escape must not abort recording'
+    );
+    assert.strictEqual(global.VoiceInput.isRecording(), true);
+
+    assert.strictEqual(
+      global.VoiceInput.handleKeydown(makeKeyEvent({ key: 'Escape', isComposing: false, keyCode: 229 })),
+      false,
+      'keyCode 229 Escape must not abort recording'
+    );
+    assert.strictEqual(global.VoiceInput.isRecording(), true);
+
+    assert.strictEqual(
+      global.VoiceInput.handleKeydown(makeKeyEvent({ key: 'Escape', keyCode: 27 })),
+      true,
+      'normal Escape aborts recording'
+    );
+    assert.strictEqual(global.VoiceInput.isRecording(), false, 'recording stopped after normal Escape');
+  } finally {
+    if (global.VoiceInput && global.VoiceInput.isRecording()) global.VoiceInput.abort();
+    global.SykiBridge = prevBridge;
+    global.MediaRecorder = prevMediaRecorder;
+    global.document = prevDocument;
+    if (prevNavigatorDesc) {
+      Object.defineProperty(global, 'navigator', prevNavigatorDesc);
+    } else {
+      delete global.navigator;
+    }
+  }
+});
+
+// 9. bar.input Enter listener in bar_voice.js
+check('bar.input Enter listener in bar_voice.js ignores IME Enter (isComposing / keyCode 229) and stops on normal Enter', async () => {
+  const doc = {
+    activeElement: null,
+    createElement: (tag) => createMockNode(tag, doc),
+    createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt) })
+  };
+  const FakeMediaRecorder = createMockMediaRecorder({ mimeType: 'audio/webm', chunkSize: 16 });
+  const bv = BarVoice.create({
+    window: { Event: function (name) { this.type = name; } },
+    document: doc,
+    navigator: {
+      mediaDevices: {
+        getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] })
+      }
+    },
+    MediaRecorder: FakeMediaRecorder,
+    Blob: function (parts, blobOpts) { this.parts = parts; this.type = blobOpts && blobOpts.type; },
+    VoiceInput: global.VoiceInput,
+    t: (k) => k,
+    getConfig: () => ({ general: { language: 'ja' }, voice: { apiKey: 'AIzaSyBarTestKey12345678901234', engine: 'gemini', timeout: 30 } }),
+    getBackend: () => ({
+      getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+      transcribeAudioAsync: () => Promise.resolve()
+    }),
+    openVoiceSettings: () => {},
+    blobToBase64: () => Promise.resolve('AAAA'),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    GoText,
+    LlmError
+  });
+
+  const barWrap = doc.createElement('div');
+  const row = doc.createElement('div');
+  row.parentNode = barWrap;
+  const input = doc.createElement('input');
+  const send = doc.createElement('button');
+  row.appendChild(input);
+  row.appendChild(send);
+  bv.attach('ask', { input, row, send, onText: () => {} });
+
+  await bv.start('ask');
+  assert.strictEqual(bv.phase('ask'), 'listening', 'bar voice is listening');
+
+  for (const imeProps of [
+    { key: 'Enter', isComposing: true },
+    { key: 'Enter', isComposing: false, keyCode: 229 }
+  ]) {
+    const imeEv = input.dispatch('keydown', makeKeyEvent(imeProps));
+    assert.strictEqual(imeEv.defaultPrevented, false, 'IME Enter must not preventDefault');
+    assert.strictEqual(imeEv.immediatePropagationStopped, false, 'IME Enter must not stopImmediatePropagation');
+    assert.strictEqual(bv.phase('ask'), 'listening', 'IME Enter must not stop listening');
+  }
+
+  const normalEnter = input.dispatch('keydown', makeKeyEvent({ key: 'Enter', keyCode: 13 }));
+  assert.strictEqual(normalEnter.defaultPrevented, true, 'normal Enter prevents default');
+  assert.strictEqual(normalEnter.immediatePropagationStopped, true, 'normal Enter stops immediate propagation');
+  assert.notStrictEqual(bv.phase('ask'), 'listening', 'normal Enter stops listening');
+  bv.cancel();
+});
+
+(async () => {
+  for (const { name, fn } of checks) {
+    try {
+      await fn();
+      console.log('PASS: ' + name);
+    } catch (e) {
+      failed++;
+      console.log('FAIL: ' + name);
+      console.log(e && e.stack ? e.stack : e);
+    }
+  }
+  if (failed) {
+    console.log(failed + ' ime_keydown_guards check(s) failed');
+    process.exit(1);
+  }
+  console.log('All ime_keydown_guards tests passed.');
+})();

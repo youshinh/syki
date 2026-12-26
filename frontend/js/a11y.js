@@ -745,6 +745,7 @@
   }
 
   function trapTab(doc, e) {
+    if (!e || isImeComposingKey(e)) return;
     if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
     const dialogs = openDialogs(doc);
     if (!dialogs.length) return;
