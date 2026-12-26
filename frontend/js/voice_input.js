@@ -70,6 +70,9 @@
       voiceRescuePillRegion: '文字起こし失敗の復元操作',
       voiceRescuePillTitle: '文字起こしに失敗しました',
       voiceRescueRetry: '再試行',
+      voiceRescueRetryAll: 'すべて再試行 ({count})',
+      voiceRescueQueueCount: '{current} / {total}',
+      voiceRescueQueueAnnounce: '文字起こし失敗が {count} 件あります',
       voiceRescueKeep: '音声保存',
       voiceRescueDiscard: '破棄'
     },
@@ -109,6 +112,9 @@
       voiceRescuePillRegion: 'Transcription recovery actions',
       voiceRescuePillTitle: 'Transcription failed',
       voiceRescueRetry: 'Retry',
+      voiceRescueRetryAll: 'Retry all ({count})',
+      voiceRescueQueueCount: '{current} of {total}',
+      voiceRescueQueueAnnounce: '{count} failed transcriptions in recovery queue',
       voiceRescueKeep: 'Save audio',
       voiceRescueDiscard: 'Discard'
     }
@@ -745,8 +751,13 @@
   let stopping = false;
   let aborting = false;
   let rescuePillEl = null;
+  let rescuePillHost = null;
   let rescuePillId = null;
+  let rescuePillLabelEl = null;
+  let rescuePillRetryBtnEl = null;
   let rescuePillA11y = null;
+  // Insertion-ordered map of queued failed segments: id -> { id, tabId, rescueAnchor, message, bridge }.
+  const rescueQueue = new Map();
   let mediaStreamRef = null;
   let mediaRecorder = null;
   let audioCtx = null;
@@ -900,9 +911,10 @@
     try { stateListener(recording); } catch (e) { /* a UI listener must never break recording */ }
   }
 
-  function announceVoice(bridge, key) {
-    if (global.A11y && typeof global.A11y.announce === 'function') {
-      try { global.A11y.announce(tr(bridge, key), 'polite'); } catch (e) { /* ignore */ }
+  function announceVoice(bridge, key, params) {
+    const a11y = global.A11y || (global.window && global.window.A11y);
+    if (a11y && typeof a11y.announce === 'function') {
+      try { a11y.announce(tr(bridge, key, params), 'polite'); } catch (e) { /* ignore */ }
     }
   }
 
@@ -1083,13 +1095,26 @@
     }
   }
 
-  function hideRescuePill(id) {
-    if (id && rescuePillId && id !== rescuePillId) return;
+  function frontRescueEntry() {
+    const iter = rescueQueue.values().next();
+    return iter.done ? null : iter.value;
+  }
+
+  function formatRescuePillLabel(bridge, entry, total) {
+    const base = (entry && entry.message) || tr(bridge, 'voiceRescuePillTitle');
+    if (total <= 1) return base;
+    return tr(bridge, 'voiceRescueQueueCount', { current: 1, total: total }) + ' — ' + base;
+  }
+
+  function unmountRescuePill(restoreFocus) {
     const ctrl = rescuePillA11y;
     const pill = rescuePillEl;
     rescuePillA11y = null;
     rescuePillEl = null;
+    rescuePillHost = null;
     rescuePillId = null;
+    rescuePillLabelEl = null;
+    rescuePillRetryBtnEl = null;
     if (pill && pill.parentNode) {
       pill.parentNode.removeChild(pill);
     }
@@ -1098,15 +1123,83 @@
       if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-rescue-pill');
     }
     if (ctrl) {
-      ctrl.restoreFocus();
+      if (restoreFocus !== false) ctrl.restoreFocus();
       ctrl.destroy();
+    }
+  }
+
+  function renderRescuePillInPlace() {
+    const front = frontRescueEntry();
+    if (!front || !rescuePillEl) return;
+    const total = rescueQueue.size;
+    const activeBridge = front.bridge || global.SykiBridge;
+    rescuePillId = front.id;
+    if (rescuePillLabelEl) {
+      rescuePillLabelEl.textContent = formatRescuePillLabel(activeBridge, front, total);
+    }
+    if (rescuePillRetryBtnEl) {
+      rescuePillRetryBtnEl.textContent = total > 1
+        ? tr(activeBridge, 'voiceRescueRetryAll', { count: total })
+        : tr(activeBridge, 'voiceRescueRetry');
+    }
+    const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
+    if (layout) {
+      if (typeof layout.recalculate === 'function') layout.recalculate();
+      else if (typeof layout.notifyOpen === 'function') layout.notifyOpen('voice-rescue-pill');
+    }
+  }
+
+  function hideRescuePill(id) {
+    if (!id) {
+      rescueQueue.clear();
+      unmountRescuePill(true);
+      return;
+    }
+    if (!rescueQueue.has(id)) {
+      if (rescuePillId && id !== rescuePillId) return;
+      if (!rescuePillEl) return;
+      if (rescueQueue.size === 0) unmountRescuePill(true);
+      return;
+    }
+    const prevCount = rescueQueue.size;
+    const removed = rescueQueue.get(id);
+    rescueQueue.delete(id);
+    if (rescueQueue.size === 0) {
+      unmountRescuePill(true);
+      return;
+    }
+    renderRescuePillInPlace();
+    if (rescueQueue.size >= 2 && rescueQueue.size !== prevCount) {
+      const front = frontRescueEntry();
+      announceVoice((front && front.bridge) || (removed && removed.bridge) || global.SykiBridge, 'voiceRescueQueueAnnounce', { count: rescueQueue.size });
     }
   }
 
   function showRescuePill(bridge, id, tabId, rescueAnchor, message) {
     const doc = global.document;
     if (!doc || !doc.body || typeof doc.createElement !== 'function') return false;
-    hideRescuePill();
+    if (rescuePillEl && (rescuePillHost !== doc.body || (rescuePillEl.parentNode && rescuePillEl.parentNode !== doc.body) || rescuePillEl.isConnected === false)) {
+      rescueQueue.clear();
+      unmountRescuePill(false);
+    }
+    const prevCount = rescueQueue.size;
+    const existing = rescueQueue.get(id);
+    rescueQueue.set(id, {
+      id: id,
+      tabId: tabId != null ? tabId : (existing ? existing.tabId : null),
+      rescueAnchor: rescueAnchor || (existing ? existing.rescueAnchor : ''),
+      message: message || (existing ? existing.message : ''),
+      bridge: bridge || (existing ? existing.bridge : null)
+    });
+
+    if (rescuePillEl && rescuePillHost === doc.body) {
+      renderRescuePillInPlace();
+      if (rescueQueue.size >= 2 && rescueQueue.size !== prevCount) {
+        announceVoice(bridge, 'voiceRescueQueueAnnounce', { count: rescueQueue.size });
+      }
+      return true;
+    }
+
     const pill = doc.createElement('div');
     pill.id = 'voice-rescue-pill';
     pill.className = 'voice-rescue-pill';
@@ -1116,7 +1209,6 @@
     }
     const label = doc.createElement('span');
     label.className = 'voice-rescue-pill-label';
-    label.textContent = message || tr(bridge, 'voiceRescuePillTitle');
 
     const actions = doc.createElement('div');
     actions.className = 'voice-rescue-pill-actions';
@@ -1136,22 +1228,40 @@
     };
 
     const btnRetry = makeBtn('btn-recovery-primary', tr(bridge, 'voiceRescueRetry'), () => {
-      hideRescuePill(id);
-      handleRescueAction({ action: 'retry', id: id }, rescueAnchor, tabId, bridge);
+      if (rescueQueue.size > 1) {
+        const snapshot = Array.from(rescueQueue.values());
+        hideRescuePill();
+        for (let i = 0; i < snapshot.length; i++) {
+          const item = snapshot[i];
+          handleRescueAction({ action: 'retry', id: item.id }, item.rescueAnchor, item.tabId, item.bridge || global.SykiBridge);
+        }
+        return;
+      }
+      const current = frontRescueEntry();
+      if (!current) { hideRescuePill(); return; }
+      hideRescuePill(current.id);
+      handleRescueAction({ action: 'retry', id: current.id }, current.rescueAnchor, current.tabId, current.bridge || global.SykiBridge);
     });
     const btnKeep = makeBtn('btn-recovery-secondary', tr(bridge, 'voiceRescueKeep'), () => {
-      hideRescuePill(id);
-      handleRescueAction({ action: 'keep', id: id }, rescueAnchor, tabId, bridge);
+      const current = frontRescueEntry();
+      if (!current) { hideRescuePill(); return; }
+      hideRescuePill(current.id);
+      handleRescueAction({ action: 'keep', id: current.id }, current.rescueAnchor, current.tabId, current.bridge || global.SykiBridge);
     });
     const btnDiscard = makeBtn('btn-recovery-secondary', tr(bridge, 'voiceRescueDiscard'), () => {
-      hideRescuePill(id);
-      handleRescueAction({ action: 'discard', id: id }, rescueAnchor, tabId, bridge);
+      const current = frontRescueEntry();
+      if (!current) { hideRescuePill(); return; }
+      hideRescuePill(current.id);
+      handleRescueAction({ action: 'discard', id: current.id }, current.rescueAnchor, current.tabId, current.bridge || global.SykiBridge);
     });
     const btnSettings = makeBtn('btn-recovery-secondary', tr(bridge, 'voiceOpenSettings'), () => {
-      if (bridge && typeof bridge.openVoiceSettings === 'function') bridge.openVoiceSettings();
+      const current = frontRescueEntry();
+      const activeBridge = (current && current.bridge) || global.SykiBridge;
+      if (activeBridge && typeof activeBridge.openVoiceSettings === 'function') activeBridge.openVoiceSettings();
     });
     const btnClose = makeBtn('btn-recovery-close', '✕', () => {
-      hideRescuePill(id);
+      const current = frontRescueEntry();
+      hideRescuePill(current ? current.id : undefined);
     });
     if (btnClose.setAttribute) btnClose.setAttribute('aria-label', tr(bridge, 'dialogClose'));
 
@@ -1168,13 +1278,25 @@
     }
     doc.body.appendChild(pill);
     rescuePillEl = pill;
-    rescuePillId = id;
+    rescuePillHost = doc.body;
+    rescuePillLabelEl = label;
+    rescuePillRetryBtnEl = btnRetry;
+    const front = frontRescueEntry();
+    rescuePillId = front ? front.id : id;
+    label.textContent = formatRescuePillLabel(bridge, front, rescueQueue.size);
+    btnRetry.textContent = rescueQueue.size > 1
+      ? tr(bridge, 'voiceRescueRetryAll', { count: rescueQueue.size })
+      : tr(bridge, 'voiceRescueRetry');
+
     const a11y = global.A11y || (global.window && global.window.A11y);
     if (a11y && typeof a11y.bindRecoverySurface === 'function') {
       rescuePillA11y = a11y.bindRecoverySurface(pill, {
         doc: doc,
         isOpen: () => !!(rescuePillEl && rescuePillEl.parentNode),
-        onClose: () => hideRescuePill(id)
+        onClose: () => {
+          const current = frontRescueEntry();
+          hideRescuePill(current ? current.id : undefined);
+        }
       });
       rescuePillA11y.rememberOpener();
     }
@@ -1188,6 +1310,9 @@
         });
       }
       if (typeof layout.notifyOpen === 'function') layout.notifyOpen('voice-rescue-pill');
+    }
+    if (rescueQueue.size >= 2 && rescueQueue.size !== prevCount) {
+      announceVoice(bridge, 'voiceRescueQueueAnnounce', { count: rescueQueue.size });
     }
     return true;
   }
