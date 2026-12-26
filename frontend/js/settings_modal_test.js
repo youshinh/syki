@@ -9,6 +9,7 @@ const {
   createSettingsControlHarness,
 } = require('../../tests/helpers/mock_dom.js');
 const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
 function makeTabElements() {
   return {
@@ -1526,5 +1527,164 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(applyCount, 3, 'applyLanguage still runs when nativeImeSwitch === false');
   }
 
-  console.log('settings_modal_test: 26 passed');
+  // 27. Fresh-profile Settings save preserves unset AI/autocomplete fields, vision Gemini default, and aiChoiceMade; explicit Ollama save configures AI
+  {
+    const FirstRun = require('./first_run.js');
+    const settingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8').replace(/\r\n/g, '\n');
+    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+    const saveFnSrc = extractFunctionSource(settingsSrc, 'async function saveSettingsFromModal()');
+    const isLlmConfiguredSrc = extractFunctionSource(appSrc, 'function isLlmConfigured(showToast)');
+
+    const makeFreshConfig = () => ({
+      text: { baseUrl: '', model: '', apiKey: '', systemPrompt: '' },
+      textFast: { baseUrl: '', model: '', apiKey: '', maxOutputChars: 0 },
+      textThinking: { baseUrl: '', model: '', apiKey: '', maxOutputChars: 0 },
+      cascade: { enabled: false },
+      autocomplete: { enabled: false, baseUrl: '', model: '', apiKey: '', maxTokens: 30 },
+      action: { intentRouter: true, baseUrl: '', model: 'gemini-decision-1', apiKey: '' },
+      vision: { baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-lite-latest', apiKey: '', prompt: '' },
+      voice: { realtime: { model: 'gemini-transcribe-1', apiStyle: 'auto' }, batch: { model: 'gemini-transcribe-1', apiStyle: 'auto' } },
+      cli: {},
+      image: { apiKey: '', model: 'gemini-3.1-flash-lite-image', aspectRatio: '16:9', resolution: '1024' },
+      scraps: { scrapDir: '~/Documents/syki-sok/scraps' },
+      shortcuts: { globalSummon: 'Alt+Space' },
+      general: {
+        language: 'en',
+        theme: 'olive',
+        aiChoiceMade: false,
+        inheritTextConnection: true,
+        restoreSession: true,
+        autoSave: true,
+        pasteImageOcr: false,
+      },
+    });
+
+    const runSaveWithHarness = async (config, mutateUi) => {
+      const { docEls, getOrCreateEl, modal } = makeAutoDocHarness(config);
+      let choiceStateCalls = [];
+      let persistentSaved = 0;
+      modal.open();
+      if (mutateUi) mutateUi(docEls, getOrCreateEl);
+
+      const S = {
+        config,
+        openedConfigSnapshot: JSON.parse(JSON.stringify(config)),
+        aiChoiceDismissedForSession: false,
+        appearancePreviewing: false,
+        diagramModelInstalled: false,
+        barVoice: null,
+      };
+      const runner = new Function(
+        'S', 'config', 'document', 'window', 'ensureSettingsModal', 'clampNumber',
+        'applyTabBarTop', 'applyTabDock', 'textToList', 'updateActionStatus',
+        'readAppearanceControls', 'syncInlineDiagramToggleUi', 'hideCursorAura',
+        'triggerCursorAuraDebounced', 'getPiiSettingsElements', 'setPredictStatus',
+        'applyTheme', 'applyLanguage', 'appearanceSignature', 'renderAutosaveStatus',
+        'renderImeStatus', 'refreshStatusAI', 'redrawAllMermaidPreviews',
+        'DEFAULT_SHORTCUTS', 'quickCaptureShortcutOf', 'updateShortcutLabels',
+        'setInlinePromptChoiceState', 'closeSettings', 'saveSessionDebounced',
+        'savePersistentConfig', 'showMessage', 't', 'syncGlobalShortcutsOnSave',
+        `const LLM_KEY_HOSTS = ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'];
+         ${saveFnSrc}
+         ${isLlmConfiguredSrc}
+         return { saveSettingsFromModal, isLlmConfigured };`
+      );
+      const doc = { getElementById: (id) => getOrCreateEl(id) };
+      const win = { FirstRun };
+      const { saveSettingsFromModal, isLlmConfigured } = runner(
+        S, config, doc, win, () => modal, (v, min, max, fallback) => {
+          const n = parseInt(String(v), 10);
+          return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+        },
+        () => {}, () => {}, () => [], () => {},
+        () => ({}), () => {}, () => {},
+        () => {}, () => ({}), () => {},
+        () => {}, () => {}, () => '', () => {},
+        () => {}, () => {}, () => {},
+        { globalSummon: 'Alt+Space' }, () => '', () => {},
+        (v) => { choiceStateCalls.push(v); }, () => modal.close(), () => {},
+        () => { persistentSaved++; return Promise.resolve(true); }, () => {}, (k) => k, () => {}
+      );
+      await saveSettingsFromModal();
+      return { docEls, S, choiceStateCalls, persistentSaved, isLlmConfigured };
+    };
+
+    // Case A: Fresh profile saving a language/theme change keeps AI/autocomplete empty, vision Gemini default, and aiChoiceMade false
+    const freshCfg = makeFreshConfig();
+    const resFresh = await runSaveWithHarness(freshCfg, (docEls, getOrCreateEl) => {
+      assert.strictEqual(docEls['cfg-base-url'].value, '', 'open() leaves cfg-base-url empty on fresh profile');
+      assert.strictEqual(docEls['cfg-model'].value, '', 'open() leaves cfg-model empty on fresh profile');
+      assert.strictEqual(docEls['cfg-api-key'].value, '', 'open() leaves cfg-api-key empty on fresh profile');
+      assert.strictEqual(docEls['cfg-auto-base-url'].value, '', 'open() leaves cfg-auto-base-url empty on fresh profile');
+      assert.strictEqual(docEls['cfg-auto-model'].value, '', 'open() leaves cfg-auto-model empty on fresh profile');
+      assert.strictEqual(docEls['cfg-inherit-to-all'].checked, true, 'open() checks cfg-inherit-to-all by default');
+      assert.strictEqual(docEls['cfg-vision-base-url'].value, 'https://generativelanguage.googleapis.com');
+      docEls['cfg-language'].value = 'ja';
+      getOrCreateEl('cfg-theme').value = 'dark';
+    });
+    assert.strictEqual(resFresh.persistentSaved, 1, 'config saved persistently');
+    assert.strictEqual(freshCfg.general.language, 'ja', 'non-AI language preference saved');
+    assert.strictEqual(freshCfg.general.theme, 'dark', 'non-AI theme preference saved');
+    assert.strictEqual(freshCfg.text.baseUrl, '', 'config.text.baseUrl stays empty');
+    assert.strictEqual(freshCfg.text.model, '', 'config.text.model stays empty');
+    assert.strictEqual(freshCfg.text.apiKey, '', 'config.text.apiKey stays empty');
+    assert.strictEqual(freshCfg.autocomplete.baseUrl, '', 'config.autocomplete.baseUrl stays empty');
+    assert.strictEqual(freshCfg.autocomplete.model, '', 'config.autocomplete.model stays empty');
+    assert.strictEqual(freshCfg.vision.baseUrl, 'https://generativelanguage.googleapis.com', 'config.vision.baseUrl retains Gemini default when text.baseUrl is empty');
+    assert.strictEqual(freshCfg.general.aiChoiceMade, false, 'config.general.aiChoiceMade remains false');
+    assert.strictEqual(resFresh.S.aiChoiceDismissedForSession, false, 'session choice dismissal remains false');
+    assert.deepStrictEqual(resFresh.choiceStateCalls, [], 'setInlinePromptChoiceState not called');
+    assert.strictEqual(FirstRun.isDefaultTextModel(freshCfg.text), true, 'FirstRun.isDefaultTextModel remains true');
+    assert.strictEqual(FirstRun.shouldOfferAiChoice(freshCfg.general, freshCfg.text), true, 'Ask Bar still offers one-time model chooser');
+    assert.strictEqual(resFresh.isLlmConfigured(false), false, 'isLlmConfigured remains false on unset text config');
+
+    // Case B: Explicitly setting Ollama endpoint and model sets aiChoiceMade=true and marks isLlmConfigured() ready
+    const ollamaCfg = makeFreshConfig();
+    const resOllama = await runSaveWithHarness(ollamaCfg, (docEls) => {
+      docEls['cfg-base-url'].value = 'http://localhost:11434';
+      docEls['cfg-model'].value = 'qwen2.5:latest';
+    });
+    assert.strictEqual(resOllama.persistentSaved, 1);
+    assert.strictEqual(ollamaCfg.text.baseUrl, 'http://localhost:11434', 'explicit Ollama baseUrl persisted');
+    assert.strictEqual(ollamaCfg.text.model, 'qwen2.5:latest', 'explicit Ollama model persisted');
+    assert.strictEqual(ollamaCfg.vision.baseUrl, 'http://localhost:11434', 'cfg-inherit-to-all copies non-empty text.baseUrl to vision.baseUrl');
+    assert.strictEqual(ollamaCfg.general.aiChoiceMade, true, 'explicit Ollama save marks aiChoiceMade true');
+    assert.strictEqual(resOllama.S.aiChoiceDismissedForSession, true);
+    assert.deepStrictEqual(resOllama.choiceStateCalls, [false]);
+    assert.strictEqual(FirstRun.shouldOfferAiChoice(ollamaCfg.general, ollamaCfg.text), false, 'chooser dismissed after explicit Ollama save');
+    assert.strictEqual(resOllama.isLlmConfigured(false), true, 'isLlmConfigured returns true for explicit Ollama config');
+
+    // Case C: Selecting Ollama from #cfg-text-provider continues populating explicit Ollama values
+    const provListeners = {};
+    const provSel = Object.assign(makeEl(), {
+      value: 'custom',
+      addEventListener: (ev, fn) => { (provListeners[ev] ||= []).push(fn); },
+    });
+    const baseInput = Object.assign(makeEl(), { value: '' });
+    const modelInput = Object.assign(makeEl(), { value: '' });
+    const provEls = {
+      'cfg-text-provider': provSel,
+      'cfg-base-url': baseInput,
+      'cfg-model': modelInput,
+    };
+    SykiSettingsModal.bindProviderAndModelControls({
+      document: { getElementById: (id) => provEls[id] || null, createElement: () => makeEl() },
+      window: {},
+      S: { config: makeFreshConfig() },
+      getPlatformCapabilities: () => ({}),
+      hasPersistedImeGuardianSetting: () => false,
+      t: (k) => k,
+      loadScript: () => Promise.resolve(),
+      borrowedApiKey: () => '',
+      showMessage: () => {},
+      syncCloudQuickPickChips: () => {},
+      applyLanguage: () => {},
+    });
+    provSel.value = 'ollama';
+    (provListeners.change || []).forEach((fn) => fn());
+    assert.strictEqual(baseInput.value, 'http://localhost:11434', 'selecting Ollama provider populates baseUrl');
+    assert.strictEqual(modelInput.value, 'gemma4:latest', 'selecting Ollama provider populates default Ollama model');
+  }
+
+  console.log('settings_modal_test: 27 passed');
 })();
