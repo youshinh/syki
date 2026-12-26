@@ -3772,19 +3772,23 @@
     }
   }
 
-  async function restoreFileTabFromDisk(entry) {
+  async function restoreFileTabFromDisk(entry, opts) {
+    const notifyMissing = !opts || opts.notifyMissing !== false;
+    const saveSession = !opts || opts.saveSession !== false;
     try {
       const res = await window.backend.readFileByPath(entry.path);
       if (res && res.content !== undefined) {
         const tab = createTab(res.title || entry.title, res.content, res.path || entry.path, res.encoding || entry.encoding);
         applyRestoredCursorPos(tab, entry.cursorPos);
-        saveSessionDebounced();
+        if (saveSession) saveSessionDebounced();
         return true;
       }
     } catch (_) {}
     dropRecentFileByPath(entry.path);
-    saveSessionDebounced();
-    showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+    if (saveSession) saveSessionDebounced();
+    if (notifyMissing) {
+      showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+    }
     return false;
   }
 
@@ -3801,7 +3805,7 @@
 
   async function reopenClosedTab() {
     if (!window.TabStrip || typeof window.TabStrip.popClosedTab !== 'function') return false;
-    let showedMissing = false;
+    const missingEntries = [];
     while (closedTabs.length > 0) {
       const popped = window.TabStrip.popClosedTab(closedTabs);
       closedTabs = popped.list;
@@ -3815,8 +3819,11 @@
           return true;
         }
         if (typeof window.backend?.readFileByPath === 'function') {
-          if (await restoreFileTabFromDisk(entry)) return true;
-          showedMissing = true;
+          if (await restoreFileTabFromDisk(entry, { notifyMissing: false, saveSession: false })) {
+            saveSessionDebounced();
+            return true;
+          }
+          missingEntries.push(entry);
           continue;
         }
       } else if (typeof entry.content === 'string') {
@@ -3827,8 +3834,13 @@
       }
     }
     saveSessionDebounced();
-    if (!showedMissing) {
+    if (missingEntries.length === 0) {
       showMessage(t('reopenClosedTabEmpty'), 2500);
+    } else if (missingEntries.length === 1) {
+      const entry = missingEntries[0];
+      showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+    } else {
+      showMessage(t('reopenClosedTabMissingMany', { count: missingEntries.length }), 4000, { important: true });
     }
     return false;
   }
