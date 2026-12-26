@@ -393,7 +393,7 @@
       // On macOS, holding Option composes 't' into '†' in e.key, so e.key checks
       // alone would never match; e.code stays the physical 'KeyT' regardless.
       document.addEventListener('keydown', (e) => {
-        if (e.altKey && (e.key === 't' || e.key === 'T' || e.code === 'KeyT')) {
+        if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 't' || e.key === 'T' || e.code === 'KeyT')) {
           e.preventDefault();
           togglePanel();
           return;
