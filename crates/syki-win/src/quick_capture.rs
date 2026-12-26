@@ -2,6 +2,7 @@
 //! Supports multi-image screen snapshots (`imgcap`), WASAPI mic voice input (`speech`),
 //! dark GDI surface (`#252526`), `WM_CTLCOLOREDIT`, and owner-drawn flat buttons.
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -15,22 +16,29 @@ use syki_core::rpc::RpcEvent;
 use syki_core::storage::atomic::write_atomic_bytes;
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore};
-use windows::core::{w, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{w, HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    FreeLibrary, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromPoint, RoundRect,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE,
-    DT_VCENTER, FF_SWISS, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
+    GetStockObject, InvalidateRect, MonitorFromPoint, RoundRect, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_PITCH, DIB_RGB_COLORS,
+    DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HBITMAP, HDC, HFONT, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    SRCCOPY, TRANSPARENT,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{
-    InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_IDISHWND,
-    TTF_SUBCLASS, TTM_ADDTOOLW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+    InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TASKDIALOGCONFIG,
+    TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TD_WARNING_ICON,
+    TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP,
+    TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::Ime::{
@@ -44,14 +52,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetDlgItem, GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowTextW, IsWindow, LoadCursorW, MessageBoxW, PostMessageW, RegisterClassW, SendMessageW,
     SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, CW_USEDEFAULT, GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, IDNO,
-    IDYES, LWA_ALPHA, MB_DEFBUTTON3, MB_ICONWARNING, MB_YESNOCANCEL, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
-    WM_DRAWITEM, WM_ERASEBKGND, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
-    WS_VISIBLE,
+    SetWindowTextW, ShowWindow, CW_USEDEFAULT, GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDCANCEL,
+    IDC_ARROW, IDNO, IDYES, LWA_ALPHA, MB_DEFBUTTON3, MB_ICONWARNING, MB_YESNOCANCEL,
+    MESSAGEBOX_RESULT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_SETFONT,
+    WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::assets_store;
@@ -66,6 +74,10 @@ const ID_BTN_CAPTURE: usize = 104;
 const ID_BTN_MIC: usize = 105;
 const ID_BTN_RETRY_AUDIO: usize = 106;
 const ID_BTN_DISCARD_AUDIO: usize = 107;
+const ID_BTN_REMOVE_SCREENSHOT: usize = 108;
+const ID_DISMISS_KEEP_DRAFT: i32 = 1001;
+const ID_DISMISS_DISCARD: i32 = 1002;
+const ID_DISMISS_CANCEL: i32 = IDCANCEL.0;
 const WM_APP_MIC_TRANSCRIBED: u32 = WM_APP + 1;
 const WM_APP_SAVE_COMPLETED: u32 = WM_APP + 2;
 
@@ -207,6 +219,91 @@ impl QuickCaptureLayout {
             bottom: self.btn_y + self.btn_size,
         }
     }
+
+    fn screenshot_chip_layout(&self, has_pending_audio: bool) -> ScreenshotChipLayout {
+        let hint_rc = self.hint_rect(has_pending_audio);
+        let inset_y = scale_dip(3, self.dpi);
+        let pad_x = scale_dip(4, self.dpi);
+        let pad_y = scale_dip(4, self.dpi);
+        let gap = scale_dip(6, self.dpi);
+        let remove_gap = scale_dip(4, self.dpi);
+        let chip_top = hint_rc.top + inset_y;
+        let chip_bottom = (hint_rc.bottom - inset_y).max(chip_top + 1);
+        let chip_h = (chip_bottom - chip_top).max(1);
+        let thumb_h = (chip_h - pad_y * 2).max(1);
+        let thumb_w = scale_dip(36, self.dpi).max(1);
+        let label_w = scale_dip(64, self.dpi).max(1);
+        let remove_size = scale_dip(24, self.dpi).min(chip_h).max(1);
+        let remove_y = chip_top + (chip_h - remove_size) / 2;
+
+        let desired_chip_w = pad_x + thumb_w + gap + label_w + remove_gap + remove_size + pad_x;
+        let max_chip_w = (hint_rc.right - hint_rc.left).max(0);
+        let chip_w = desired_chip_w.min(max_chip_w);
+        let chip_rect = RECT {
+            left: hint_rc.left,
+            top: chip_top,
+            right: hint_rc.left + chip_w,
+            bottom: chip_bottom,
+        };
+
+        let remove_right = (chip_rect.right - pad_x).max(chip_rect.left);
+        let remove_left = (remove_right - remove_size).max(chip_rect.left);
+        let remove_btn_rect = RECT {
+            left: remove_left,
+            top: remove_y,
+            right: remove_right,
+            bottom: remove_y + remove_size,
+        };
+
+        let thumb_left = (chip_rect.left + pad_x).min(remove_left);
+        let thumb_right = (thumb_left + thumb_w).min(remove_left);
+        let thumb_top = chip_rect.top + (chip_h - thumb_h) / 2;
+        let thumb_rect = RECT {
+            left: thumb_left,
+            top: thumb_top,
+            right: thumb_right,
+            bottom: thumb_top + thumb_h,
+        };
+
+        let label_left = (thumb_rect.right + gap).min(remove_left);
+        let label_right = (remove_left - remove_gap).max(label_left);
+        let label_rect = RECT {
+            left: label_left,
+            top: chip_rect.top,
+            right: label_right,
+            bottom: chip_rect.bottom,
+        };
+
+        let status_gap = scale_dip(10, self.dpi);
+        let remaining_left = (chip_rect.right + status_gap).min(hint_rc.right);
+        let remaining_hint_rect = RECT {
+            left: remaining_left,
+            top: hint_rc.top,
+            right: hint_rc.right,
+            bottom: hint_rc.bottom,
+        };
+
+        ScreenshotChipLayout {
+            chip_rect,
+            thumb_rect,
+            label_rect,
+            remove_btn_rect,
+            remaining_hint_rect,
+            corner_radius: scale_dip(10, self.dpi).max(2),
+            remove_corner_radius: scale_dip(6, self.dpi).max(2),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ScreenshotChipLayout {
+    chip_rect: RECT,
+    thumb_rect: RECT,
+    label_rect: RECT,
+    remove_btn_rect: RECT,
+    remaining_hint_rect: RECT,
+    corner_radius: i32,
+    remove_corner_radius: i32,
 }
 
 fn color_luma(bgr: u32) -> u32 {
@@ -572,14 +669,63 @@ fn audio_discarded_status_hint(locale: UiLocale) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DismissDialogStrings {
+    title: &'static str,
+    main_instruction: &'static str,
+    content: &'static str,
+    keep_draft_button: &'static str,
+    discard_button: &'static str,
+    cancel_button: &'static str,
+}
+
+fn dismiss_dialog_strings(locale: UiLocale) -> DismissDialogStrings {
+    match locale {
+        UiLocale::Ja => DismissDialogStrings {
+            title: quick_capture_window_title(UiLocale::Ja),
+            main_instruction: "未保存の下書きをどうしますか？",
+            content: "未保存のメモ・画像・録音があります。",
+            keep_draft_button: "下書きを保持",
+            discard_button: "破棄",
+            cancel_button: "キャンセル",
+        },
+        UiLocale::En => DismissDialogStrings {
+            title: quick_capture_window_title(UiLocale::En),
+            main_instruction: "Keep or discard unsaved draft?",
+            content: "You have unsaved notes, screenshots, or audio.",
+            keep_draft_button: "Keep draft",
+            discard_button: "Discard",
+            cancel_button: "Cancel",
+        },
+    }
+}
+
 fn dismiss_confirm_prompt_text(locale: UiLocale) -> &'static str {
     match locale {
         UiLocale::Ja => {
-            "未保存のメモ・画像・録音があります。\n\nはい: 下書きを破棄して閉じる\nいいえ: 下書きを保持して閉じる\nキャンセル: 編集を続ける"
+            "未保存のメモ・画像・録音があります。\n\nはい: 下書きを保持して閉じる\nいいえ: 下書きを破棄して閉じる\nキャンセル: 編集を続ける"
         }
         UiLocale::En => {
-            "You have unsaved notes, screenshots, or audio.\n\nYes: Discard draft and close\nNo: Keep draft for next open\nCancel: Stay open"
+            "You have unsaved notes, screenshots, or audio.\n\nYes: Keep draft for next open\nNo: Discard draft and close\nCancel: Stay open"
         }
+    }
+}
+
+fn map_task_dialog_dismiss_button(button_id: i32) -> DismissPromptChoice {
+    match button_id {
+        ID_DISMISS_KEEP_DRAFT => DismissPromptChoice::KeepDraftAndClose,
+        ID_DISMISS_DISCARD => DismissPromptChoice::DiscardAndClose,
+        _ => DismissPromptChoice::StayOpen,
+    }
+}
+
+fn map_fallback_messagebox_dismiss_result(res: MESSAGEBOX_RESULT) -> DismissPromptChoice {
+    if res == IDYES {
+        DismissPromptChoice::KeepDraftAndClose
+    } else if res == IDNO {
+        DismissPromptChoice::DiscardAndClose
+    } else {
+        DismissPromptChoice::StayOpen
     }
 }
 
@@ -597,6 +743,8 @@ fn quick_capture_button_label_w(id: usize, locale: UiLocale) -> PCWSTR {
         (ID_BTN_CANCEL, UiLocale::En) => w!("Cancel"),
         (ID_BTN_SAVE, UiLocale::Ja) => w!("保存"),
         (ID_BTN_SAVE, UiLocale::En) => w!("Save"),
+        (ID_BTN_REMOVE_SCREENSHOT, UiLocale::Ja) => w!("最新の画像を削除"),
+        (ID_BTN_REMOVE_SCREENSHOT, UiLocale::En) => w!("Remove latest screenshot"),
         _ => w!(""),
     }
 }
@@ -615,6 +763,8 @@ fn quick_capture_button_tooltip_w(id: usize, locale: UiLocale) -> PCWSTR {
         (ID_BTN_CANCEL, UiLocale::En) => w!("Cancel (Esc)"),
         (ID_BTN_SAVE, UiLocale::Ja) => w!("保存 (Ctrl+Enter)"),
         (ID_BTN_SAVE, UiLocale::En) => w!("Save (Ctrl+Enter)"),
+        (ID_BTN_REMOVE_SCREENSHOT, UiLocale::Ja) => w!("最新のスクリーンショットを削除"),
+        (ID_BTN_REMOVE_SCREENSHOT, UiLocale::En) => w!("Remove latest screenshot"),
         _ => w!(""),
     }
 }
@@ -895,6 +1045,265 @@ fn discard_staged_audio(
     removed
 }
 
+fn remove_latest_snapshot_and_sync_draft(
+    data_dir: &Path,
+    text: &str,
+    snapshots: &mut Vec<Vec<u8>>,
+    pending_wav_path: Option<&Path>,
+) -> bool {
+    if snapshots.pop().is_none() {
+        return false;
+    }
+    let valid_wav = pending_wav_path.filter(|p| p.is_file());
+    if !text.trim().is_empty() || !snapshots.is_empty() || valid_wav.is_some() {
+        let _ = stage_pending_draft(data_dir, text, snapshots, valid_wav);
+    } else {
+        clear_staged_draft(data_dir);
+    }
+    true
+}
+
+const MAX_THUMBNAIL_DECODE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_THUMBNAIL_SOURCE_DIM: u32 = 16_384;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DecodedThumbnailBgra {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CachedScreenshotThumbnail {
+    hbitmap: isize,
+    width: i32,
+    height: i32,
+}
+
+fn replace_cached_thumbnail(
+    slot: &mut Option<CachedScreenshotThumbnail>,
+    next: Option<CachedScreenshotThumbnail>,
+) -> Option<isize> {
+    let old = std::mem::replace(slot, next);
+    old.and_then(|thumb| {
+        if thumb.hbitmap != 0 && next.map(|n| n.hbitmap) != Some(thumb.hbitmap) {
+            Some(thumb.hbitmap)
+        } else {
+            None
+        }
+    })
+}
+
+fn compute_thumbnail_dimensions(
+    src_w: u32,
+    src_h: u32,
+    max_w: u32,
+    max_h: u32,
+) -> Option<(u32, u32)> {
+    if src_w == 0 || src_h == 0 || max_w == 0 || max_h == 0 {
+        return None;
+    }
+    if src_w <= max_w && src_h <= max_h {
+        return Some((src_w, src_h));
+    }
+    let lhs = u64::from(src_w) * u64::from(max_h);
+    let rhs = u64::from(max_w) * u64::from(src_h);
+    if lhs >= rhs {
+        let dst_w = max_w;
+        let dst_h = ((u64::from(src_h) * u64::from(max_w) + u64::from(src_w) / 2)
+            / u64::from(src_w))
+        .clamp(1, u64::from(max_h)) as u32;
+        Some((dst_w, dst_h))
+    } else {
+        let dst_h = max_h;
+        let dst_w = ((u64::from(src_w) * u64::from(max_h) + u64::from(src_h) / 2)
+            / u64::from(src_h))
+        .clamp(1, u64::from(max_w)) as u32;
+        Some((dst_w, dst_h))
+    }
+}
+
+fn sample_png_rgba(src: &[u8], color_type: png::ColorType, idx: usize) -> (u8, u8, u8, u8) {
+    match color_type {
+        png::ColorType::Rgba => {
+            let i = idx * 4;
+            (src[i], src[i + 1], src[i + 2], src[i + 3])
+        }
+        png::ColorType::Rgb => {
+            let i = idx * 3;
+            (src[i], src[i + 1], src[i + 2], 255)
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let i = idx * 2;
+            (src[i], src[i], src[i], src[i + 1])
+        }
+        png::ColorType::Grayscale => {
+            let v = src[idx];
+            (v, v, v, 255)
+        }
+        png::ColorType::Indexed => (0, 0, 0, 255),
+    }
+}
+
+fn decode_png_thumbnail_bgra(
+    png_bytes: &[u8],
+    max_w: u32,
+    max_h: u32,
+    bg_bgr: u32,
+) -> Option<DecodedThumbnailBgra> {
+    let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    if info.width == 0
+        || info.height == 0
+        || info.width > MAX_THUMBNAIL_SOURCE_DIM
+        || info.height > MAX_THUMBNAIL_SOURCE_DIM
+    {
+        return None;
+    }
+    let output_size = reader.output_buffer_size();
+    if output_size == 0 || output_size > MAX_THUMBNAIL_DECODE_BYTES {
+        return None;
+    }
+    let mut buf = vec![0u8; output_size];
+    let frame = reader.next_frame(&mut buf).ok()?;
+    let src_w = frame.width;
+    let src_h = frame.height;
+    let (dst_w, dst_h) = compute_thumbnail_dimensions(src_w, src_h, max_w, max_h)?;
+    let src = &buf[..frame.buffer_size()];
+    let expected_channels = match frame.color_type {
+        png::ColorType::Rgba => 4usize,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::Indexed => return None,
+    };
+    let expected_len = (src_w as usize)
+        .checked_mul(src_h as usize)?
+        .checked_mul(expected_channels)?;
+    if src.len() < expected_len {
+        return None;
+    }
+
+    let bg_r = bg_bgr & 0xFF;
+    let bg_g = (bg_bgr >> 8) & 0xFF;
+    let bg_b = (bg_bgr >> 16) & 0xFF;
+
+    let mut pixels = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    for dy in 0..dst_h {
+        let y0 = ((u64::from(dy) * u64::from(src_h)) / u64::from(dst_h)) as u32;
+        let y1 = (((u64::from(dy + 1) * u64::from(src_h)) / u64::from(dst_h)) as u32)
+            .max(y0 + 1)
+            .min(src_h);
+        let step_y = ((y1 - y0) / 4).max(1);
+        for dx in 0..dst_w {
+            let x0 = ((u64::from(dx) * u64::from(src_w)) / u64::from(dst_w)) as u32;
+            let x1 = (((u64::from(dx + 1) * u64::from(src_w)) / u64::from(dst_w)) as u32)
+                .max(x0 + 1)
+                .min(src_w);
+            let step_x = ((x1 - x0) / 4).max(1);
+
+            let mut sum_r = 0u64;
+            let mut sum_g = 0u64;
+            let mut sum_b = 0u64;
+            let mut count = 0u64;
+
+            let mut sy = y0;
+            while sy < y1 {
+                let row_off = (sy as usize) * (src_w as usize);
+                let mut sx = x0;
+                while sx < x1 {
+                    let (r, g, b, a) =
+                        sample_png_rgba(src, frame.color_type, row_off + sx as usize);
+                    let alpha = u32::from(a);
+                    let inv_a = 255 - alpha;
+                    let cr = (u32::from(r) * alpha + bg_r * inv_a) / 255;
+                    let cg = (u32::from(g) * alpha + bg_g * inv_a) / 255;
+                    let cb = (u32::from(b) * alpha + bg_b * inv_a) / 255;
+                    sum_r += u64::from(cr);
+                    sum_g += u64::from(cg);
+                    sum_b += u64::from(cb);
+                    count += 1;
+                    sx += step_x;
+                }
+                sy += step_y;
+            }
+
+            let out_idx = ((dy as usize) * (dst_w as usize) + (dx as usize)) * 4;
+            if let (Some(b), Some(g), Some(r)) = (
+                sum_b.checked_div(count),
+                sum_g.checked_div(count),
+                sum_r.checked_div(count),
+            ) {
+                pixels[out_idx] = b.min(255) as u8;
+                pixels[out_idx + 1] = g.min(255) as u8;
+                pixels[out_idx + 2] = r.min(255) as u8;
+                pixels[out_idx + 3] = 255;
+            }
+        }
+    }
+
+    Some(DecodedThumbnailBgra {
+        width: dst_w,
+        height: dst_h,
+        pixels,
+    })
+}
+
+unsafe fn create_thumbnail_hbitmap(
+    png_bytes: &[u8],
+    layout: &QuickCaptureLayout,
+    bg_bgr: u32,
+) -> Option<CachedScreenshotThumbnail> {
+    let chip = layout.screenshot_chip_layout(false);
+    let max_w = (chip.thumb_rect.right - chip.thumb_rect.left - 2).max(1) as u32;
+    let max_h = (chip.thumb_rect.bottom - chip.thumb_rect.top - 2).max(1) as u32;
+    let decoded = decode_png_thumbnail_bgra(png_bytes, max_w, max_h, bg_bgr)?;
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: decoded.width as i32,
+            biHeight: -(decoded.height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let hbitmap: HBITMAP = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+    if hbitmap.is_invalid() || bits.is_null() {
+        if !hbitmap.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(hbitmap.0));
+        }
+        return None;
+    }
+
+    std::ptr::copy_nonoverlapping(
+        decoded.pixels.as_ptr(),
+        bits as *mut u8,
+        decoded.pixels.len(),
+    );
+
+    Some(CachedScreenshotThumbnail {
+        hbitmap: hbitmap.0 as isize,
+        width: decoded.width as i32,
+        height: decoded.height as i32,
+    })
+}
+
+unsafe fn delete_hbitmap_if_nonzero(handle: Option<isize>) {
+    if let Some(raw) = handle {
+        if raw != 0 {
+            let _ = DeleteObject(HGDIOBJ(raw as *mut _));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct QcTheme {
     is_dark: bool,
@@ -1152,27 +1561,36 @@ fn apply_dismiss_outcome(
 }
 
 unsafe fn sync_quick_capture_controls(hwnd: HWND) {
-    let (is_saving, is_transcribing, is_recording, has_pending_audio, has_direct_save) =
-        if let Ok(guard) = ACTIVE_CTX.lock() {
-            if let Some(ctx) = guard.as_ref() {
-                let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
-                let has_pending_audio = ctx.pending_wav_path.as_ref().is_some_and(|p| p.is_file());
-                let has_direct_save =
-                    has_direct_save_content(&body, &ctx.snapshots, ctx.mic.is_some());
-                (
-                    ctx.saving || ctx.pending_save_after_transcribe,
-                    ctx.transcribing,
-                    ctx.mic.is_some(),
-                    has_pending_audio,
-                    has_direct_save,
-                )
-            } else {
-                (false, false, false, false, false)
-            }
+    let (
+        is_saving,
+        is_transcribing,
+        is_recording,
+        has_pending_audio,
+        has_direct_save,
+        has_snapshots,
+        dpi,
+    ) = if let Ok(guard) = ACTIVE_CTX.lock() {
+        if let Some(ctx) = guard.as_ref() {
+            let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
+            let has_pending_audio = ctx.pending_wav_path.as_ref().is_some_and(|p| p.is_file());
+            let has_direct_save = has_direct_save_content(&body, &ctx.snapshots, ctx.mic.is_some());
+            (
+                ctx.saving || ctx.pending_save_after_transcribe,
+                ctx.transcribing,
+                ctx.mic.is_some(),
+                has_pending_audio,
+                has_direct_save,
+                !ctx.snapshots.is_empty(),
+                ctx.dpi,
+            )
         } else {
-            (false, false, false, false, false)
-        };
+            (false, false, false, false, false, false, BASE_DPI)
+        }
+    } else {
+        (false, false, false, false, false, false, BASE_DPI)
+    };
 
+    let layout = QuickCaptureLayout::for_dpi(dpi);
     let save_enabled = !is_saving && (!has_pending_audio || has_direct_save);
     if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_SAVE as i32) {
         let _ = EnableWindow(btn, save_enabled);
@@ -1192,15 +1610,33 @@ unsafe fn sync_quick_capture_controls(hwnd: HWND) {
             let _ = InvalidateRect(Some(btn), None, true);
         }
     }
+    if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_REMOVE_SCREENSHOT as i32) {
+        let chip = layout.screenshot_chip_layout(has_pending_audio);
+        let remove_rc = chip.remove_btn_rect;
+        let _ = SetWindowPos(
+            btn,
+            None,
+            remove_rc.left,
+            remove_rc.top,
+            (remove_rc.right - remove_rc.left).max(1),
+            (remove_rc.bottom - remove_rc.top).max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let _ = ShowWindow(btn, if has_snapshots { SW_SHOW } else { SW_HIDE });
+        let _ = EnableWindow(btn, has_snapshots && !is_saving);
+        let _ = InvalidateRect(Some(btn), None, true);
+    }
     let _ = InvalidateRect(Some(hwnd), None, false);
 }
 
 unsafe fn hide_quick_capture_popup_with_mode(hwnd: HWND, clear_draft: bool) {
     let mut dismiss_payload: Option<(PathBuf, StagedDraft)> = None;
+    let mut old_thumb: Option<isize> = None;
     if let Ok(mut guard) = ACTIVE_CTX.lock() {
         if let Some(ctx) = guard.as_mut() {
             let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
             let snapshots = std::mem::take(&mut ctx.snapshots);
+            old_thumb = replace_cached_thumbnail(&mut ctx.thumbnail, None);
             let pending_wav = ctx.pending_wav_path.take();
             dismiss_payload = Some((
                 ctx.data_dir.clone(),
@@ -1216,6 +1652,7 @@ unsafe fn hide_quick_capture_popup_with_mode(hwnd: HWND, clear_draft: bool) {
             let _ = SetWindowTextW(HWND(ctx.edit_hwnd as *mut _), w!(""));
         }
     }
+    delete_hbitmap_if_nonzero(old_thumb);
     if let Some((dir, draft)) = dismiss_payload {
         let outcome = if clear_draft {
             DismissOutcome::DiscardAndClose
@@ -1238,6 +1675,102 @@ unsafe fn hide_quick_capture_popup_with_mode(hwnd: HWND, clear_draft: bool) {
 
 unsafe fn hide_quick_capture_popup(hwnd: HWND) {
     hide_quick_capture_popup_with_mode(hwnd, true);
+}
+
+type TaskDialogIndirectFn = unsafe extern "system" fn(
+    *const TASKDIALOGCONFIG,
+    *mut i32,
+    *mut i32,
+    *mut windows_core::BOOL,
+) -> HRESULT;
+
+unsafe fn show_dismiss_task_dialog(
+    hwnd: HWND,
+    locale: UiLocale,
+) -> Result<DismissPromptChoice, ()> {
+    let mut loaded_module = None;
+    let hmod = match GetModuleHandleW(w!("comctl32.dll")) {
+        Ok(m) => m,
+        Err(_) => {
+            let m = LoadLibraryW(w!("comctl32.dll")).map_err(|_| ())?;
+            loaded_module = Some(m);
+            m
+        }
+    };
+    let _lib_guard = PaintGuard::new(move || {
+        if let Some(m) = loaded_module {
+            let _ = FreeLibrary(m);
+        }
+    });
+
+    let proc_addr = GetProcAddress(hmod, PCSTR(c"TaskDialogIndirect".as_ptr().cast())).ok_or(())?;
+    let task_dialog_indirect: TaskDialogIndirectFn = std::mem::transmute(proc_addr);
+
+    let strings = dismiss_dialog_strings(locale);
+    let title = HSTRING::from(strings.title);
+    let main_instruction = HSTRING::from(strings.main_instruction);
+    let content = HSTRING::from(strings.content);
+    let keep_label = HSTRING::from(strings.keep_draft_button);
+    let discard_label = HSTRING::from(strings.discard_button);
+    let cancel_label = HSTRING::from(strings.cancel_button);
+
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: ID_DISMISS_KEEP_DRAFT,
+            pszButtonText: PCWSTR(keep_label.as_ptr()),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: ID_DISMISS_DISCARD,
+            pszButtonText: PCWSTR(discard_label.as_ptr()),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: ID_DISMISS_CANCEL,
+            pszButtonText: PCWSTR(cancel_label.as_ptr()),
+        },
+    ];
+
+    let config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: hwnd,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
+        pszWindowTitle: PCWSTR(title.as_ptr()),
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: PCWSTR(main_instruction.as_ptr()),
+        pszContent: PCWSTR(content.as_ptr()),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: ID_DISMISS_CANCEL,
+        ..Default::default()
+    };
+
+    let mut pressed_button: i32 = ID_DISMISS_CANCEL;
+    let hr = task_dialog_indirect(
+        &config,
+        &mut pressed_button,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    );
+    if hr.is_err() {
+        return Err(());
+    }
+    Ok(map_task_dialog_dismiss_button(pressed_button))
+}
+
+unsafe fn show_dismiss_confirm_dialog(hwnd: HWND, locale: UiLocale) -> DismissPromptChoice {
+    if let Ok(choice) = show_dismiss_task_dialog(hwnd, locale) {
+        return choice;
+    }
+    let title = HSTRING::from(quick_capture_window_title(locale));
+    let body = HSTRING::from(dismiss_confirm_prompt_text(locale));
+    let res = MessageBoxW(
+        Some(hwnd),
+        &body,
+        &title,
+        MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3,
+    );
+    map_fallback_messagebox_dismiss_result(res)
 }
 
 unsafe fn request_dismiss_quick_capture_popup(hwnd: HWND) {
@@ -1266,23 +1799,8 @@ unsafe fn request_dismiss_quick_capture_popup(hwnd: HWND) {
         (false, UiLocale::En)
     };
 
-    let outcome = resolve_dismiss_request(has_unsaved, || {
-        let title = HSTRING::from(quick_capture_window_title(locale));
-        let body = HSTRING::from(dismiss_confirm_prompt_text(locale));
-        let res = MessageBoxW(
-            Some(hwnd),
-            &body,
-            &title,
-            MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3,
-        );
-        if res == IDYES {
-            DismissPromptChoice::DiscardAndClose
-        } else if res == IDNO {
-            DismissPromptChoice::KeepDraftAndClose
-        } else {
-            DismissPromptChoice::StayOpen
-        }
-    });
+    let outcome =
+        resolve_dismiss_request(has_unsaved, || show_dismiss_confirm_dialog(hwnd, locale));
 
     match outcome {
         DismissOutcome::DiscardAndClose => hide_quick_capture_popup_with_mode(hwnd, true),
@@ -1315,6 +1833,7 @@ struct QuickCaptureContext {
     dpi: u32,
     theme: QcTheme,
     snapshots: Vec<Vec<u8>>,
+    thumbnail: Option<CachedScreenshotThumbnail>,
     mic: Option<MicCaptureState>,
     status_hint: String,
     status_hint_is_error: bool,
@@ -2603,12 +3122,14 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
 
     let layout = QuickCaptureLayout::for_dpi(dpi);
     let is_disabled = disabled || (is_saving && id != ID_BTN_CANCEL);
+    let is_inline_remove = id == ID_BTN_REMOVE_SCREENSHOT;
 
     let (glyph, badge, is_save, active_rec) = match id {
         ID_BTN_SAVE => ("\u{E724}", String::new(), true, false),
         ID_BTN_CANCEL => ("\u{E711}", String::new(), false, false),
         ID_BTN_RETRY_AUDIO => ("\u{E72C}", String::new(), false, false),
         ID_BTN_DISCARD_AUDIO => ("\u{E74D}", String::new(), false, false),
+        ID_BTN_REMOVE_SCREENSHOT => ("\u{E711}", String::new(), false, false),
         ID_BTN_CAPTURE => (
             "\u{E722}",
             if snap_cnt > 0 {
@@ -2644,11 +3165,17 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
         theme.btn
     };
     let border_col = if is_disabled {
-        theme.border
+        if is_inline_remove {
+            theme.btn
+        } else {
+            theme.border
+        }
     } else if is_save {
         theme.btn_save
     } else if active_rec {
         theme.btn_rec
+    } else if is_inline_remove && !pressed {
+        theme.btn
     } else {
         theme.border
     };
@@ -2658,11 +3185,28 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
         theme.text_on_save
     } else if active_rec {
         0x00FF_FFFF
+    } else if is_inline_remove {
+        if pressed {
+            theme.text
+        } else {
+            theme.hint
+        }
     } else {
         theme.text
     };
 
-    let bg_brush = CreateSolidBrush(COLORREF(theme.bg));
+    let corner_radius = if is_inline_remove {
+        layout.screenshot_chip_layout(false).remove_corner_radius
+    } else {
+        layout.btn_corner_radius
+    };
+
+    let bg_fill = if is_inline_remove {
+        theme.btn
+    } else {
+        theme.bg
+    };
+    let bg_brush = CreateSolidBrush(COLORREF(bg_fill));
     FillRect(dis.hdc, &dis.rc_item, bg_brush);
     let _ = DeleteObject(HGDIOBJ(bg_brush.0));
 
@@ -2676,8 +3220,8 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
         dis.rc_item.top,
         dis.rc_item.right,
         dis.rc_item.bottom,
-        layout.btn_corner_radius,
-        layout.btn_corner_radius,
+        corner_radius,
+        corner_radius,
     );
     SelectObject(dis.hdc, old_b);
     SelectObject(dis.hdc, old_p);
@@ -2688,7 +3232,7 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
         let (outer_col, inner_col) = focus_ring_colors(&theme, fill_col, is_save || active_rec);
         let ring_w = layout.focus_ring_width;
         let inset = (ring_w + 1) / 2;
-        let outer_radius = (layout.btn_corner_radius - ring_w).max(2);
+        let outer_radius = (corner_radius - ring_w).max(2);
         let focus_pen = CreatePen(PS_SOLID, ring_w, COLORREF(outer_col));
         let old_fb = SelectObject(dis.hdc, GetStockObject(NULL_BRUSH));
         let old_fp = SelectObject(dis.hdc, HGDIOBJ(focus_pen.0));
@@ -2781,20 +3325,35 @@ impl<F: FnOnce()> Drop for PaintGuard<F> {
     }
 }
 
+struct PaintStateSnapshot {
+    theme: QcTheme,
+    hint: String,
+    hint_is_error: bool,
+    hint_font: isize,
+    has_pending_audio: bool,
+    dpi: u32,
+    snapshot_count: usize,
+    thumbnail: Option<CachedScreenshotThumbnail>,
+    locale: UiLocale,
+}
+
 fn snapshot_paint_state(
     active_ctx: &Mutex<Option<Box<QuickCaptureContext>>>,
-) -> Option<(QcTheme, String, bool, isize, bool, u32)> {
+) -> Option<PaintStateSnapshot> {
     let guard = active_ctx.lock().ok()?;
     let ctx = guard.as_ref()?;
     let has_pending_audio = ctx.pending_wav_path.as_ref().is_some_and(|p| p.is_file());
-    Some((
-        ctx.theme,
-        ctx.status_hint.clone(),
-        ctx.status_hint_is_error,
-        ctx.hint_font,
+    Some(PaintStateSnapshot {
+        theme: ctx.theme,
+        hint: ctx.status_hint.clone(),
+        hint_is_error: ctx.status_hint_is_error,
+        hint_font: ctx.hint_font,
         has_pending_audio,
-        ctx.dpi,
-    ))
+        dpi: ctx.dpi,
+        snapshot_count: ctx.snapshots.len(),
+        thumbnail: ctx.thumbnail,
+        locale: load_qc_locale(&ctx.data_dir),
+    })
 }
 
 fn claim_popup_destroy_ownership(popup_hwnd: &AtomicIsize, hwnd_raw: isize) -> bool {
@@ -2872,12 +3431,11 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
 
-            let Some((theme, hint, hint_is_error, hint_font, has_pending_audio, dpi)) =
-                snapshot_paint_state(&ACTIVE_CTX)
-            else {
+            let Some(paint) = snapshot_paint_state(&ACTIVE_CTX) else {
                 return LRESULT(0);
             };
-            let layout = QuickCaptureLayout::for_dpi(dpi);
+            let theme = paint.theme;
+            let layout = QuickCaptureLayout::for_dpi(paint.dpi);
 
             let bg = CreateSolidBrush(COLORREF(theme.bg));
             FillRect(hdc, &rc, bg);
@@ -2899,9 +3457,105 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             SelectObject(hdc, old_p);
             let _ = DeleteObject(HGDIOBJ(border_pen.0));
 
-            if !hint.is_empty() {
+            let mut hint_rc = layout.hint_rect(paint.has_pending_audio);
+            let mut draw_hint_text = !paint.hint.is_empty();
+
+            if paint.snapshot_count > 0 {
+                let chip = layout.screenshot_chip_layout(paint.has_pending_audio);
+                let chip_brush = CreateSolidBrush(COLORREF(theme.btn));
+                let chip_pen = CreatePen(PS_SOLID, 1, COLORREF(theme.border));
+                let old_cb = SelectObject(hdc, HGDIOBJ(chip_brush.0));
+                let old_cp = SelectObject(hdc, HGDIOBJ(chip_pen.0));
+                let _ = RoundRect(
+                    hdc,
+                    chip.chip_rect.left,
+                    chip.chip_rect.top,
+                    chip.chip_rect.right,
+                    chip.chip_rect.bottom,
+                    chip.corner_radius,
+                    chip.corner_radius,
+                );
+                SelectObject(hdc, old_cb);
+                SelectObject(hdc, old_cp);
+                let _ = DeleteObject(HGDIOBJ(chip_brush.0));
+                let _ = DeleteObject(HGDIOBJ(chip_pen.0));
+
+                let thumb_bg = CreateSolidBrush(COLORREF(theme.field));
+                let thumb_pen = CreatePen(PS_SOLID, 1, COLORREF(theme.border));
+                let old_tb = SelectObject(hdc, HGDIOBJ(thumb_bg.0));
+                let old_tp = SelectObject(hdc, HGDIOBJ(thumb_pen.0));
+                let thumb_radius = scale_dip(4, paint.dpi).max(2);
+                let _ = RoundRect(
+                    hdc,
+                    chip.thumb_rect.left,
+                    chip.thumb_rect.top,
+                    chip.thumb_rect.right,
+                    chip.thumb_rect.bottom,
+                    thumb_radius,
+                    thumb_radius,
+                );
+                SelectObject(hdc, old_tb);
+                SelectObject(hdc, old_tp);
+                let _ = DeleteObject(HGDIOBJ(thumb_bg.0));
+                let _ = DeleteObject(HGDIOBJ(thumb_pen.0));
+
+                if let Some(thumb) = paint.thumbnail {
+                    if thumb.hbitmap != 0 && thumb.width > 0 && thumb.height > 0 {
+                        let inner_w = (chip.thumb_rect.right - chip.thumb_rect.left - 2).max(0);
+                        let inner_h = (chip.thumb_rect.bottom - chip.thumb_rect.top - 2).max(0);
+                        let draw_w = thumb.width.min(inner_w);
+                        let draw_h = thumb.height.min(inner_h);
+                        if draw_w > 0 && draw_h > 0 {
+                            let dst_x = chip.thumb_rect.left + 1 + (inner_w - draw_w) / 2;
+                            let dst_y = chip.thumb_rect.top + 1 + (inner_h - draw_h) / 2;
+                            let mem_dc = CreateCompatibleDC(Some(hdc));
+                            if !mem_dc.is_invalid() {
+                                let old_bmp =
+                                    SelectObject(mem_dc, HGDIOBJ(thumb.hbitmap as *mut _));
+                                let _ = BitBlt(
+                                    hdc,
+                                    dst_x,
+                                    dst_y,
+                                    draw_w,
+                                    draw_h,
+                                    Some(mem_dc),
+                                    0,
+                                    0,
+                                    SRCCOPY,
+                                );
+                                SelectObject(mem_dc, old_bmp);
+                                let _ = DeleteDC(mem_dc);
+                            }
+                        }
+                    }
+                }
+
+                let count_label = captured_images_status_hint(paint.locale, paint.snapshot_count);
                 SetBkMode(hdc, TRANSPARENT);
-                let hint_color = if hint_is_error {
+                SetTextColor(hdc, COLORREF(theme.text));
+                if paint.hint_font != 0 {
+                    SelectObject(hdc, HGDIOBJ(paint.hint_font as *mut _));
+                }
+                let mut label_rc = chip.label_rect;
+                if label_rc.right > label_rc.left {
+                    let mut label_w: Vec<u16> = count_label.encode_utf16().collect();
+                    let _ = DrawTextW(
+                        hdc,
+                        &mut label_w,
+                        &mut label_rc,
+                        DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
+
+                hint_rc = chip.remaining_hint_rect;
+                if !paint.hint_is_error && paint.hint == count_label {
+                    draw_hint_text = false;
+                }
+            }
+
+            if draw_hint_text && hint_rc.right > hint_rc.left {
+                SetBkMode(hdc, TRANSPARENT);
+                let hint_color = if paint.hint_is_error {
                     if theme.is_dark {
                         0x0073_8FE5 // #e58f73 muted warm coral-amber
                     } else {
@@ -2911,11 +3565,10 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     theme.hint
                 };
                 SetTextColor(hdc, COLORREF(hint_color));
-                if hint_font != 0 {
-                    SelectObject(hdc, HGDIOBJ(hint_font as *mut _));
+                if paint.hint_font != 0 {
+                    SelectObject(hdc, HGDIOBJ(paint.hint_font as *mut _));
                 }
-                let mut hint_rc = layout.hint_rect(has_pending_audio);
-                let mut hint_w: Vec<u16> = hint.encode_utf16().collect();
+                let mut hint_w: Vec<u16> = paint.hint.encode_utf16().collect();
                 let _ = DrawTextW(
                     hdc,
                     &mut hint_w,
@@ -3056,19 +3709,97 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 if let Ok(Some(png)) =
                     imgcap::capture_region_interactive_with_accent_and_locale(accent_bgr, locale)
                 {
+                    let (dpi, thumb_bg) = ACTIVE_CTX
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|c| (c.dpi, c.theme.field)))
+                        .unwrap_or((BASE_DPI, 0x0021_2320));
+                    let layout = QuickCaptureLayout::for_dpi(dpi);
+                    let next_thumb = create_thumbnail_hbitmap(&png, &layout, thumb_bg);
+                    let mut old_thumb: Option<isize> = None;
+                    let mut installed = false;
                     if let Ok(mut guard) = ACTIVE_CTX.lock() {
                         if let Some(ctx) = guard.as_mut() {
                             ctx.snapshots.push(png);
+                            old_thumb = replace_cached_thumbnail(&mut ctx.thumbnail, next_thumb);
+                            installed = true;
                             let locale = load_qc_locale(&ctx.data_dir);
                             ctx.status_hint =
                                 captured_images_status_hint(locale, ctx.snapshots.len());
                             ctx.status_hint_is_error = false;
                         }
                     }
+                    if !installed {
+                        delete_hbitmap_if_nonzero(next_thumb.map(|t| t.hbitmap));
+                    }
+                    delete_hbitmap_if_nonzero(old_thumb);
                 }
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
                 sync_quick_capture_controls(hwnd);
+                return LRESULT(0);
+            } else if cmd_id == ID_BTN_REMOVE_SCREENSHOT && (notify == BN_CLICKED || l_param.0 == 0)
+            {
+                let mut next_png_for_thumb: Option<(Vec<u8>, u32, u32)> = None;
+                let mut old_thumb: Option<isize> = None;
+                let mut focus_edit: Option<HWND> = None;
+                if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                    if let Some(ctx) = guard.as_mut() {
+                        if ctx.saving || ctx.pending_save_after_transcribe {
+                            return LRESULT(0);
+                        }
+                        let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
+                        let locale = load_qc_locale(&ctx.data_dir);
+                        let pending_wav = ctx.pending_wav_path.clone();
+                        if remove_latest_snapshot_and_sync_draft(
+                            &ctx.data_dir,
+                            &body,
+                            &mut ctx.snapshots,
+                            pending_wav.as_deref(),
+                        ) {
+                            if let Some(latest_png) = ctx.snapshots.last() {
+                                next_png_for_thumb =
+                                    Some((latest_png.clone(), ctx.dpi, ctx.theme.field));
+                            } else {
+                                old_thumb = replace_cached_thumbnail(&mut ctx.thumbnail, None);
+                                focus_edit = Some(HWND(ctx.edit_hwnd as *mut _));
+                            }
+                            let busy_audio = ctx.mic.is_some() || ctx.transcribing;
+                            if !busy_audio && !ctx.status_hint_is_error {
+                                if ctx.snapshots.is_empty() {
+                                    ctx.status_hint.clear();
+                                } else {
+                                    ctx.status_hint =
+                                        captured_images_status_hint(locale, ctx.snapshots.len());
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((png, dpi, thumb_bg)) = next_png_for_thumb {
+                    let layout = QuickCaptureLayout::for_dpi(dpi);
+                    let next_thumb = create_thumbnail_hbitmap(&png, &layout, thumb_bg);
+                    let mut installed = false;
+                    if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                        if let Some(ctx) = guard.as_mut() {
+                            if !ctx.snapshots.is_empty() {
+                                old_thumb =
+                                    replace_cached_thumbnail(&mut ctx.thumbnail, next_thumb);
+                                installed = true;
+                            }
+                        }
+                    }
+                    if !installed {
+                        delete_hbitmap_if_nonzero(next_thumb.map(|t| t.hbitmap));
+                    }
+                }
+                delete_hbitmap_if_nonzero(old_thumb);
+                sync_quick_capture_controls(hwnd);
+                if let Some(eh) = focus_edit {
+                    if !eh.is_invalid() {
+                        let _ = SetFocus(Some(eh));
+                    }
+                }
                 return LRESULT(0);
             } else if cmd_id == ID_BTN_MIC && (notify == BN_CLICKED || l_param.0 == 0) {
                 let mut should_start_mic: Option<(PathBuf, UiLocale)> = None;
@@ -3536,6 +4267,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     if ctx.icon_font != 0 {
                         let _ = DeleteObject(HGDIOBJ(ctx.icon_font as *mut _));
                     }
+                    delete_hbitmap_if_nonzero(replace_cached_thumbnail(&mut ctx.thumbnail, None));
                     if ctx.tooltip_hwnd != 0 {
                         let tt = HWND(ctx.tooltip_hwnd as *mut _);
                         if IsWindow(Some(tt)).as_bool() {
@@ -3574,14 +4306,24 @@ unsafe fn apply_quick_capture_dpi_layout(hwnd: HWND, new_dpi: u32, origin: Optio
     let dpi = normalize_dpi(new_dpi);
     let layout = QuickCaptureLayout::for_dpi(dpi);
 
-    let edit_hwnd = if let Ok(guard) = ACTIVE_CTX.lock() {
-        guard.as_ref().map(|ctx| HWND(ctx.edit_hwnd as *mut _))
+    let (edit_hwnd, has_pending_audio, latest_png_and_bg) = if let Ok(guard) = ACTIVE_CTX.lock() {
+        guard
+            .as_ref()
+            .map(|ctx| {
+                let has_pending_audio = ctx.pending_wav_path.as_ref().is_some_and(|p| p.is_file());
+                let latest = ctx
+                    .snapshots
+                    .last()
+                    .map(|png| (png.clone(), ctx.theme.field));
+                (HWND(ctx.edit_hwnd as *mut _), has_pending_audio, latest)
+            })
+            .unwrap_or((HWND::default(), false, None))
     } else {
-        None
+        (HWND::default(), false, None)
     };
-    let Some(edit_hwnd) = edit_hwnd else {
+    if edit_hwnd.is_invalid() {
         return;
-    };
+    }
 
     if let Some((x, y)) = origin {
         let _ = SetWindowPos(
@@ -3630,6 +4372,20 @@ unsafe fn apply_quick_capture_dpi_layout(hwnd: HWND, new_dpi: u32, origin: Optio
             );
         }
     }
+    if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_REMOVE_SCREENSHOT as i32) {
+        let remove_rc = layout
+            .screenshot_chip_layout(has_pending_audio)
+            .remove_btn_rect;
+        let _ = SetWindowPos(
+            btn,
+            None,
+            remove_rc.left,
+            remove_rc.top,
+            (remove_rc.right - remove_rc.left).max(1),
+            (remove_rc.bottom - remove_rc.top).max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 
     let new_font = create_ui_font(layout.font_height, w!("Segoe UI"));
     let new_hint_font = create_ui_font(layout.hint_font_height, w!("Segoe UI"));
@@ -3656,6 +4412,11 @@ unsafe fn apply_quick_capture_dpi_layout(hwnd: HWND, new_dpi: u32, origin: Optio
         new_icon_font.0 as isize
     };
 
+    let rebuilt_thumb = latest_png_and_bg
+        .as_ref()
+        .and_then(|(png, bg)| create_thumbnail_hbitmap(png, &layout, *bg));
+
+    let mut old_thumb: Option<isize> = None;
     let old_fonts = if let Ok(mut guard) = ACTIVE_CTX.lock() {
         if let Some(ctx) = guard.as_mut() {
             ctx.dpi = dpi;
@@ -3663,6 +4424,9 @@ unsafe fn apply_quick_capture_dpi_layout(hwnd: HWND, new_dpi: u32, origin: Optio
             ctx.font = new_font_raw;
             ctx.hint_font = new_hint_font_raw;
             ctx.icon_font = new_icon_font_raw;
+            if rebuilt_thumb.is_some() {
+                old_thumb = replace_cached_thumbnail(&mut ctx.thumbnail, rebuilt_thumb);
+            }
             Some(old)
         } else {
             None
@@ -3672,6 +4436,7 @@ unsafe fn apply_quick_capture_dpi_layout(hwnd: HWND, new_dpi: u32, origin: Optio
     };
 
     let Some((old_font, old_hint_font, old_icon_font)) = old_fonts else {
+        delete_hbitmap_if_nonzero(rebuilt_thumb.map(|t| t.hbitmap));
         if new_font_raw != 0 {
             let _ = DeleteObject(HGDIOBJ(new_font_raw as *mut _));
         }
@@ -3683,6 +4448,7 @@ unsafe fn apply_quick_capture_dpi_layout(hwnd: HWND, new_dpi: u32, origin: Optio
         }
         return;
     };
+    delete_hbitmap_if_nonzero(old_thumb);
 
     if !edit_hwnd.is_invalid() {
         let _ = SendMessageW(
@@ -3702,6 +4468,15 @@ unsafe fn apply_quick_capture_dpi_layout(hwnd: HWND, new_dpi: u32, origin: Optio
             );
             let _ = InvalidateRect(Some(btn), None, true);
         }
+    }
+    if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_REMOVE_SCREENSHOT as i32) {
+        let _ = SendMessageW(
+            btn,
+            WM_SETFONT,
+            Some(WPARAM(font_handle.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        let _ = InvalidateRect(Some(btn), None, true);
     }
 
     if old_font != 0 && old_font != new_font_raw {
@@ -3756,6 +4531,7 @@ unsafe fn sync_button_labels_and_tooltips(hwnd: HWND, tooltip: HWND, locale: UiL
         ID_BTN_MIC,
         ID_BTN_CANCEL,
         ID_BTN_SAVE,
+        ID_BTN_REMOVE_SCREENSHOT,
     ] {
         if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
             let _ = SetWindowTextW(btn, quick_capture_button_label_w(id, locale));
@@ -3888,6 +4664,7 @@ unsafe fn invalidate_quick_capture_surfaces(hwnd: HWND, edit_hwnd: Option<HWND>)
         ID_BTN_MIC,
         ID_BTN_RETRY_AUDIO,
         ID_BTN_DISCARD_AUDIO,
+        ID_BTN_REMOVE_SCREENSHOT,
     ] {
         if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
             let _ = InvalidateRect(Some(btn), None, true);
@@ -3920,6 +4697,8 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
             None
         };
         let mut stale_brushes: Vec<isize> = Vec::with_capacity(2);
+        let mut old_thumb: Option<isize> = None;
+        let mut restored_thumb_png: Option<Vec<u8>> = None;
         let (edit_hwnd, tooltip_hwnd, prev_dpi, theme_changed) =
             if let Ok(mut guard) = ACTIVE_CTX.lock() {
                 if let Some(ctx) = guard.as_mut() {
@@ -3935,11 +4714,13 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
                     ctx.data_dir = data_dir;
                     ctx.event_sender = event_sender;
                     ctx.reset_active_operations();
+                    old_thumb = replace_cached_thumbnail(&mut ctx.thumbnail, None);
                     let eh = HWND(ctx.edit_hwnd as *mut _);
                     let tt = HWND(ctx.tooltip_hwnd as *mut _);
                     if let Some(draft) = restored {
                         let snap_count = draft.snapshots.len();
                         let has_wav = draft.wav_path.is_some();
+                        restored_thumb_png = draft.snapshots.last().cloned();
                         ctx.snapshots = draft.snapshots;
                         ctx.pending_wav_path = draft.wav_path;
                         ctx.status_hint = draft_restored_status_hint(locale, snap_count, has_wav);
@@ -3965,6 +4746,7 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
                 (None, HWND::default(), BASE_DPI, false)
             };
         unsafe {
+            delete_hbitmap_if_nonzero(old_thumb);
             for old_brush in stale_brushes {
                 let _ = DeleteObject(HGDIOBJ(old_brush as *mut _));
             }
@@ -4010,6 +4792,24 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
                     0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+            }
+
+            if let Some(png) = restored_thumb_png {
+                let thumb = create_thumbnail_hbitmap(&png, &target_layout, new_theme.field);
+                let mut replaced_old: Option<isize> = None;
+                let mut installed = false;
+                if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                    if let Some(ctx) = guard.as_mut() {
+                        if !ctx.snapshots.is_empty() {
+                            replaced_old = replace_cached_thumbnail(&mut ctx.thumbnail, thumb);
+                            installed = true;
+                        }
+                    }
+                }
+                if !installed {
+                    delete_hbitmap_if_nonzero(thumb.map(|t| t.hbitmap));
+                }
+                delete_hbitmap_if_nonzero(replaced_old);
             }
 
             if theme_changed {
@@ -4161,7 +4961,7 @@ fn create_quick_capture_window(
             None,
         )
         .unwrap_or_default();
-        let mut ctrls = [edit_hwnd; 7];
+        let mut ctrls = [edit_hwnd; 8];
         for (idx, (id, btn_x, initially_visible)) in layout.button_specs().into_iter().enumerate() {
             let mut style = WS_CHILD.0 | WS_TABSTOP.0 | BS_OWNERDRAW;
             if initially_visible {
@@ -4191,6 +4991,30 @@ fn create_quick_capture_window(
                 false,
             );
         }
+        let remove_rc = layout.screenshot_chip_layout(false).remove_btn_rect;
+        let remove_btn = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("BUTTON"),
+            quick_capture_button_label_w(ID_BTN_REMOVE_SCREENSHOT, locale),
+            WINDOW_STYLE(WS_CHILD.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
+            remove_rc.left,
+            remove_rc.top,
+            (remove_rc.right - remove_rc.left).max(1),
+            (remove_rc.bottom - remove_rc.top).max(1),
+            Some(hwnd),
+            Some(HMENU(ID_BTN_REMOVE_SCREENSHOT as *mut _)),
+            None,
+            None,
+        )
+        .unwrap_or_default();
+        ctrls[7] = remove_btn;
+        register_button_tooltip(
+            hwnd,
+            tooltip_hwnd,
+            remove_btn,
+            quick_capture_button_tooltip_w(ID_BTN_REMOVE_SCREENSHOT, locale),
+            false,
+        );
 
         let hfont = create_ui_font(layout.font_height, w!("Segoe UI"));
         let hint_font = create_ui_font(layout.hint_font_height, w!("Segoe UI"));
@@ -4239,6 +5063,10 @@ fn create_quick_capture_window(
             (Vec::new(), None, String::new())
         };
 
+        let init_thumbnail = init_snapshots
+            .last()
+            .and_then(|png| create_thumbnail_hbitmap(png, &layout, theme.field));
+
         if let Ok(mut guard) = ACTIVE_CTX.lock() {
             *guard = Some(Box::new(QuickCaptureContext {
                 data_dir,
@@ -4266,6 +5094,7 @@ fn create_quick_capture_window(
                 dpi,
                 theme,
                 snapshots: init_snapshots,
+                thumbnail: init_thumbnail,
                 mic: None,
                 status_hint: init_status_hint,
                 status_hint_is_error: false,
@@ -5624,6 +6453,7 @@ mod tests {
             dpi: BASE_DPI,
             theme: load_qc_theme(Path::new("")),
             snapshots: Vec::new(),
+            thumbnail: None,
             mic: None,
             status_hint: String::new(),
             status_hint_is_error: false,
@@ -7356,6 +8186,261 @@ mod tests {
             assert_eq!(live_handles.len(), 2);
             assert!(live_handles.contains(&bg_brush));
             assert!(live_handles.contains(&field_brush));
+        }
+    }
+
+    #[test]
+    fn dismiss_dialog_strings_and_button_mapping_cover_en_ja_and_safe_fallback() {
+        let en = dismiss_dialog_strings(UiLocale::En);
+        assert_eq!(en.title, "Quick Capture");
+        assert_eq!(en.keep_draft_button, "Keep draft");
+        assert_eq!(en.discard_button, "Discard");
+        assert_eq!(en.cancel_button, "Cancel");
+        assert!(!en.main_instruction.is_empty());
+        assert!(!en.content.is_empty());
+
+        let ja = dismiss_dialog_strings(UiLocale::Ja);
+        assert_eq!(ja.title, "クイックキャプチャ");
+        assert_eq!(ja.keep_draft_button, "下書きを保持");
+        assert_eq!(ja.discard_button, "破棄");
+        assert_eq!(ja.cancel_button, "キャンセル");
+        assert!(!ja.main_instruction.is_empty());
+        assert!(!ja.content.is_empty());
+
+        // TaskDialogIndirect custom button IDs map explicitly, with Cancel/unknown staying open.
+        assert_eq!(
+            map_task_dialog_dismiss_button(ID_DISMISS_KEEP_DRAFT),
+            DismissPromptChoice::KeepDraftAndClose
+        );
+        assert_eq!(
+            map_task_dialog_dismiss_button(ID_DISMISS_DISCARD),
+            DismissPromptChoice::DiscardAndClose
+        );
+        assert_eq!(
+            map_task_dialog_dismiss_button(ID_DISMISS_CANCEL),
+            DismissPromptChoice::StayOpen
+        );
+        assert_eq!(
+            map_task_dialog_dismiss_button(0),
+            DismissPromptChoice::StayOpen
+        );
+        assert_eq!(
+            map_task_dialog_dismiss_button(9999),
+            DismissPromptChoice::StayOpen
+        );
+
+        // Fallback MessageBoxW is inverted so Yes safely keeps the draft and No discards.
+        assert_eq!(
+            map_fallback_messagebox_dismiss_result(IDYES),
+            DismissPromptChoice::KeepDraftAndClose
+        );
+        assert_eq!(
+            map_fallback_messagebox_dismiss_result(IDNO),
+            DismissPromptChoice::DiscardAndClose
+        );
+        assert_eq!(
+            map_fallback_messagebox_dismiss_result(IDCANCEL),
+            DismissPromptChoice::StayOpen
+        );
+        assert!(dismiss_confirm_prompt_text(UiLocale::En).contains("Yes: Keep draft"));
+        assert!(dismiss_confirm_prompt_text(UiLocale::En).contains("No: Discard draft"));
+        assert!(dismiss_confirm_prompt_text(UiLocale::Ja).contains("はい: 下書きを保持"));
+        assert!(dismiss_confirm_prompt_text(UiLocale::Ja).contains("いいえ: 下書きを破棄"));
+    }
+
+    #[test]
+    fn screenshot_chip_layout_scales_within_hint_rect_across_dpis() {
+        let mut prev_chip_w = 0;
+        let mut prev_remove_w = 0;
+        for dpi in [96_u32, 144, 192] {
+            let layout = QuickCaptureLayout::for_dpi(dpi);
+            for has_pending_audio in [false, true] {
+                let hint = layout.hint_rect(has_pending_audio);
+                let chip = layout.screenshot_chip_layout(has_pending_audio);
+
+                assert!(chip.chip_rect.left >= hint.left);
+                assert!(chip.chip_rect.right <= hint.right);
+                assert!(chip.chip_rect.top >= hint.top);
+                assert!(chip.chip_rect.bottom <= hint.bottom);
+
+                assert!(chip.thumb_rect.left >= chip.chip_rect.left);
+                assert!(chip.thumb_rect.right > chip.thumb_rect.left);
+                assert!(chip.thumb_rect.bottom > chip.thumb_rect.top);
+
+                assert!(chip.label_rect.left >= chip.thumb_rect.right);
+                assert!(chip.label_rect.right > chip.label_rect.left);
+
+                assert!(chip.remove_btn_rect.left >= chip.label_rect.right);
+                assert!(chip.remove_btn_rect.right <= chip.chip_rect.right);
+                assert!(chip.remove_btn_rect.right > chip.remove_btn_rect.left);
+                assert!(chip.remove_btn_rect.bottom > chip.remove_btn_rect.top);
+
+                assert!(chip.remaining_hint_rect.left >= chip.chip_rect.right);
+                assert!(chip.remaining_hint_rect.right <= hint.right);
+            }
+            let chip_default = layout.screenshot_chip_layout(false);
+            let chip_w = chip_default.chip_rect.right - chip_default.chip_rect.left;
+            let remove_w = chip_default.remove_btn_rect.right - chip_default.remove_btn_rect.left;
+            assert!(chip_w > prev_chip_w);
+            assert!(remove_w > prev_remove_w);
+            prev_chip_w = chip_w;
+            prev_remove_w = remove_w;
+        }
+    }
+
+    fn encode_test_png(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, width, height);
+            encoder.set_color(color);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            writer.write_image_data(data).expect("png data");
+        }
+        out
+    }
+
+    #[test]
+    fn decode_png_thumbnail_bgra_downscales_and_handles_formats() {
+        assert_eq!(compute_thumbnail_dimensions(0, 100, 34, 22), None);
+        assert_eq!(
+            compute_thumbnail_dimensions(160, 80, 34, 22),
+            Some((34, 17))
+        );
+        assert_eq!(compute_thumbnail_dimensions(40, 120, 34, 22), Some((7, 22)));
+        assert_eq!(compute_thumbnail_dimensions(12, 10, 34, 22), Some((12, 10)));
+
+        // Landscape RGBA image (160x80 solid red #FF2040 -> BGRA [0x40, 0x20, 0xFF, 0xFF]).
+        let rgba_pixels = [0xFF, 0x20, 0x40, 0xFF].repeat(160 * 80);
+        let rgba_png = encode_test_png(160, 80, png::ColorType::Rgba, &rgba_pixels);
+        let thumb = decode_png_thumbnail_bgra(&rgba_png, 34, 22, 0x0010_1010)
+            .expect("decode landscape rgba");
+        assert_eq!((thumb.width, thumb.height), (34, 17));
+        assert_eq!(thumb.pixels.len(), 34 * 17 * 4);
+        assert_eq!(&thumb.pixels[0..4], &[0x40, 0x20, 0xFF, 0xFF]);
+
+        // Portrait RGB image (40x120 solid green #10C030).
+        let rgb_pixels = [0x10, 0xC0, 0x30].repeat(40 * 120);
+        let rgb_png = encode_test_png(40, 120, png::ColorType::Rgb, &rgb_pixels);
+        let thumb_rgb =
+            decode_png_thumbnail_bgra(&rgb_png, 34, 22, 0).expect("decode portrait rgb");
+        assert_eq!((thumb_rgb.width, thumb_rgb.height), (7, 22));
+        assert_eq!(&thumb_rgb.pixels[0..4], &[0x30, 0xC0, 0x10, 0xFF]);
+
+        // Grayscale small image (8x6) stays unscaled.
+        let gray_pixels = [0x80].repeat(8 * 6);
+        let gray_png = encode_test_png(8, 6, png::ColorType::Grayscale, &gray_pixels);
+        let thumb_gray = decode_png_thumbnail_bgra(&gray_png, 34, 22, 0).expect("decode grayscale");
+        assert_eq!((thumb_gray.width, thumb_gray.height), (8, 6));
+        assert_eq!(&thumb_gray.pixels[0..4], &[0x80, 0x80, 0x80, 0xFF]);
+
+        // Transparent pixel composites cleanly against bg_bgr (R=0x20, G=0x40, B=0x60).
+        let trans_pixels = [0x00, 0x00, 0x00, 0x00].repeat(4 * 4);
+        let trans_png = encode_test_png(4, 4, png::ColorType::Rgba, &trans_pixels);
+        let thumb_trans =
+            decode_png_thumbnail_bgra(&trans_png, 34, 22, 0x0060_4020).expect("decode transparent");
+        assert_eq!(&thumb_trans.pixels[0..4], &[0x60, 0x40, 0x20, 0xFF]);
+
+        // Corrupted/empty input returns None.
+        assert_eq!(decode_png_thumbnail_bgra(b"not-a-png", 34, 22, 0), None);
+        assert_eq!(decode_png_thumbnail_bgra(&[], 34, 22, 0), None);
+    }
+
+    #[test]
+    fn replace_cached_thumbnail_returns_replaced_handles_without_leaks() {
+        let mut slot: Option<CachedScreenshotThumbnail> = None;
+        let t1 = CachedScreenshotThumbnail {
+            hbitmap: 101,
+            width: 32,
+            height: 20,
+        };
+        let t2 = CachedScreenshotThumbnail {
+            hbitmap: 202,
+            width: 30,
+            height: 22,
+        };
+
+        assert_eq!(replace_cached_thumbnail(&mut slot, Some(t1)), None);
+        assert_eq!(slot, Some(t1));
+        assert_eq!(replace_cached_thumbnail(&mut slot, Some(t1)), None);
+        assert_eq!(replace_cached_thumbnail(&mut slot, Some(t2)), Some(101));
+        assert_eq!(slot, Some(t2));
+        assert_eq!(replace_cached_thumbnail(&mut slot, None), Some(202));
+        assert_eq!(slot, None);
+        assert_eq!(replace_cached_thumbnail(&mut slot, None), None);
+    }
+
+    #[test]
+    fn remove_latest_snapshot_and_sync_draft_preserves_text_and_audio_and_clears_when_empty() {
+        let dir = std::env::temp_dir().join(format!(
+            "syki-qc-remove-snap-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let wav = dir.join("staged-audio.wav");
+        std::fs::write(&wav, b"RIFF-test-wav").unwrap();
+        let snap1 = b"png-1".to_vec();
+        let snap2 = b"png-2".to_vec();
+        let mut snapshots = vec![snap1.clone(), snap2.clone()];
+
+        // Removing latest snapshot preserves earlier snapshot, editor text, and staged WAV.
+        assert!(remove_latest_snapshot_and_sync_draft(
+            &dir,
+            "keep my note",
+            &mut snapshots,
+            Some(&wav),
+        ));
+        assert_eq!(snapshots, vec![snap1.clone()]);
+        let restored = load_staged_draft(&dir)
+            .unwrap()
+            .expect("draft with remaining text, snapshot, and audio must stay staged");
+        assert_eq!(restored.text, "keep my note");
+        assert_eq!(restored.snapshots, vec![snap1]);
+        assert_eq!(restored.wav_path, Some(wav.clone()));
+        assert!(wav.is_file());
+
+        // Removing last snapshot when no text or audio remain clears the staged draft.
+        assert!(remove_latest_snapshot_and_sync_draft(
+            &dir,
+            "   ",
+            &mut snapshots,
+            None,
+        ));
+        assert!(snapshots.is_empty());
+        assert!(!has_staged_draft(&dir));
+        assert_eq!(load_staged_draft(&dir).unwrap(), None);
+
+        // Removing when already empty is a no-op returning false.
+        assert!(!remove_latest_snapshot_and_sync_draft(
+            &dir,
+            "",
+            &mut snapshots,
+            None,
+        ));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remove_screenshot_button_has_localized_labels_and_tooltips() {
+        for locale in [UiLocale::En, UiLocale::Ja] {
+            let label = unsafe {
+                quick_capture_button_label_w(ID_BTN_REMOVE_SCREENSHOT, locale)
+                    .to_string()
+                    .unwrap()
+            };
+            let tip = unsafe {
+                quick_capture_button_tooltip_w(ID_BTN_REMOVE_SCREENSHOT, locale)
+                    .to_string()
+                    .unwrap()
+            };
+            assert!(!label.is_empty());
+            assert!(!tip.is_empty());
         }
     }
 }
