@@ -1909,8 +1909,8 @@
       const validation = settingsCtrl.validateForm();
       if (!validation.valid) return;
     }
-    S.config.text.baseUrl = document.getElementById('cfg-base-url').value.trim() || 'http://localhost:11434';
-    S.config.text.model = document.getElementById('cfg-model').value.trim() || 'qwen2.5:latest';
+    S.config.text.baseUrl = document.getElementById('cfg-base-url').value.trim();
+    S.config.text.model = document.getElementById('cfg-model').value.trim();
     S.config.text.apiKey = document.getElementById('cfg-api-key').value.trim();
     S.config.text.systemPrompt = document.getElementById('cfg-system-prompt').value.trim();
     const readPositiveOrZero = (id) => {
@@ -1945,8 +1945,8 @@
     }
 
     S.config.autocomplete.enabled = document.getElementById('cfg-auto-enabled').checked;
-    S.config.autocomplete.baseUrl = document.getElementById('cfg-auto-base-url').value.trim() || 'http://localhost:11434';
-    S.config.autocomplete.model = document.getElementById('cfg-auto-model').value.trim() || 'qwen2.5:latest';
+    S.config.autocomplete.baseUrl = document.getElementById('cfg-auto-base-url').value.trim();
+    S.config.autocomplete.model = document.getElementById('cfg-auto-model').value.trim();
     S.config.autocomplete.apiKey = document.getElementById('cfg-auto-api-key').value.trim();
     const saveAutoTokensEl = document.getElementById('cfg-auto-tokens');
     if (saveAutoTokensEl) {
@@ -1972,7 +1972,7 @@
     if (saveInheritEl) {
       S.config.general.inheritTextConnection = saveInheritEl.checked;
       if (saveInheritEl.checked) {
-        if (!S.config.vision.baseUrl || S.config.vision.baseUrl === 'https://generativelanguage.googleapis.com') {
+        if (S.config.text.baseUrl && (!S.config.vision.baseUrl || S.config.vision.baseUrl === 'https://generativelanguage.googleapis.com')) {
           S.config.vision.baseUrl = S.config.text.baseUrl;
         }
         if (!S.config.vision.apiKey && S.config.text.apiKey) {
