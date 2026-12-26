@@ -164,12 +164,12 @@ steps:
     'ci.yml must declare merge_group trigger for GitHub Merge Queue support'
   );
   const concurrencyMatch =
-    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ \(github\.event_name == 'pull_request' && github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'push' && github\.sha\) \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ ([^\r\n]+) \}\}/m.exec(
+    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ \(github\.event_name == 'pull_request' && github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'push' && format\('\{0\}-\{1\}', github\.ref, github\.sha\)\) \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ ([^\r\n]+) \}\}/m.exec(
       ci
     );
   assert.ok(
     concurrencyMatch,
-    'ci.yml must define event-aware workflow-level concurrency isolating pushes per commit and cancelling superseded PR runs only'
+    'ci.yml must define event-aware workflow-level concurrency isolating pushes per ref and commit and cancelling superseded PR runs only'
   );
   assert.equal(
     concurrencyMatch[1].trim(),
