@@ -59,7 +59,7 @@ export default {
     await s.waitFor("document.querySelectorAll('#scraps-search-results .scraps-match-item').length > 0");
     assert.deepEqual(await errorLines(), []);
     assert.equal((await asked(s, 'searchScrapsSemantic')).length, meaningCalls);
-    assert.equal(await s.ev("document.getElementById('scraps-search-input').placeholder"), await phrase(s, 'scrapsSearchPlaceholder'));
+    assert.equal(await s.ev("document.getElementById('scraps-search-input').placeholder"), await phrase(s, 'scrapsSearchPlaceholderFolder'));
     assert.equal(await s.ev("document.getElementById('btn-scraps-deep')"), null);
 
     t.step('a failure with a long, multi-line message is still one line of text');

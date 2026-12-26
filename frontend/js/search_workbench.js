@@ -150,20 +150,47 @@
       });
     }
 
+    function scopePlaceholderKey(scope) {
+      if (scope === 'folder') return 'scrapsSearchPlaceholderFolder';
+      if (scope === 'all') return 'scrapsSearchPlaceholderAll';
+      return 'scrapsSearchPlaceholder';
+    }
+
+    function scopeSearchingKey(scope) {
+      if (scope === 'folder') return 'scrapsSearchSearchingFolder';
+      if (scope === 'all') return 'scrapsSearchSearchingAll';
+      return 'scrapsSearchSearching';
+    }
+
+    function syncScrapsSearchPlaceholder() {
+      if (!scrapsSearchInput) return;
+      if (scrapsMeaningMode()) {
+        scrapsSearchInput.placeholder = t('scrapsSearchPlaceholderMeaning');
+        return;
+      }
+      scrapsSearchInput.placeholder = formatScrapsSearchPlaceholder
+        ? formatScrapsSearchPlaceholder(scrapsSearchScope)
+        : t(scopePlaceholderKey(scrapsSearchScope));
+    }
+
     function paintScrapsSearchScope() {
-      if (typeof document === 'undefined') return;
-      const bar = document.getElementById('scraps-search-scope');
-      if (!bar) return;
-      const hasWorkspace = !!currentWorkspaceRoot();
-      bar.classList.toggle('hidden', !hasWorkspace);
-      if (!hasWorkspace) return;
-      [['scraps-scope-folder', 'folder'], ['scraps-scope-scraps', 'scraps'], ['scraps-scope-all', 'all']].forEach(([id, scope]) => {
-        const btn = document.getElementById(id);
-        if (!btn) return;
-        const active = scrapsSearchScope === scope;
-        btn.classList.toggle('active', active);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
+      if (typeof document !== 'undefined') {
+        const bar = document.getElementById('scraps-search-scope');
+        if (bar) {
+          const hasWorkspace = !!currentWorkspaceRoot();
+          bar.classList.toggle('hidden', !hasWorkspace);
+          if (hasWorkspace) {
+            [['scraps-scope-folder', 'folder'], ['scraps-scope-scraps', 'scraps'], ['scraps-scope-all', 'all']].forEach(([id, scope]) => {
+              const btn = document.getElementById(id);
+              if (!btn) return;
+              const active = scrapsSearchScope === scope;
+              btn.classList.toggle('active', active);
+              btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            });
+          }
+        }
+      }
+      syncScrapsSearchPlaceholder();
     }
 
     function setScrapsSearchScope(scope, opts) {
@@ -246,7 +273,7 @@
       if (scrapsSearchResults && scrapsSearchFlattened.length === 0) {
         scrapsSearchResultEls = [];
         clearScrapsExtras();
-        scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t('scrapsSearchSearching') || 'Searching...')}</div>`;
+        scrapsSearchResults.innerHTML = `<div class="scraps-search-empty">${escapeHtml(t(scopeSearchingKey(scrapsSearchScope)) || 'Searching...')}</div>`;
         if (scrapsCombobox) scrapsCombobox.syncOptions(-1, { expanded: false, announce: false });
       }
       const handleErr = (err) => {
@@ -495,7 +522,11 @@
       if (scrapsSearchFlattened.length === 0) {
         const q = scrapsSearchInput ? scrapsSearchInput.value.trim() : '';
         // With a filter chosen the list is empty because of it: say so (the key is the filter module's decision)
-        const emptyKey = window.ScrapsFilter ? window.ScrapsFilter.emptyMessageKey(scrapsSearchFilterSent, !!q) : q ? 'scrapsSearchNoResults' : 'scrapsSearchEmpty';
+        const emptyKey = window.ScrapsFilter
+          ? window.ScrapsFilter.emptyMessageKey(scrapsSearchFilterSent, !!q, scrapsSearchScope)
+          : (q
+            ? (scrapsSearchScope === 'folder' ? 'scrapsSearchNoResultsFolder' : scrapsSearchScope === 'all' ? 'scrapsSearchNoResultsAll' : 'scrapsSearchNoResults')
+            : (scrapsSearchScope === 'folder' ? 'scrapsSearchEmptyFolder' : scrapsSearchScope === 'all' ? 'scrapsSearchEmptyAll' : 'scrapsSearchEmpty'));
         setScrapsNotes(noteTexts);
         setScrapsMore(false);
         scrapsSearchResults.innerHTML = `<div class="scraps-search-empty" role="presentation">${escapeHtml(t(emptyKey))}</div>`;
@@ -812,13 +843,7 @@
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
-      if (scrapsSearchInput) {
-        scrapsSearchInput.placeholder = meaning
-          ? t('scrapsSearchPlaceholderMeaning')
-          : (formatScrapsSearchPlaceholder
-            ? formatScrapsSearchPlaceholder()
-            : t('scrapsSearchPlaceholder'));
-      }
+      syncScrapsSearchPlaceholder();
       const hint = document.getElementById('scraps-search-hint');
       if (hint) hint.textContent = meaning ? t('scrapsSearchHintMeaning', { mod: mod }) : t('scrapsSearchHint');
     }

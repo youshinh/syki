@@ -1656,6 +1656,139 @@ test('jumpToScrap read failures report showScrapReadError with { important: true
   }
 });
 
+test('search modal copy tracks active scope in exact mode and preserves meaning mode copy', async () => {
+  const ScrapsFilter = require('./scraps_filter.js');
+  const { deps } = makeDeps();
+  let workspaceRoot = '/workspace/notes';
+  let semanticEnabled = true;
+  const formattedScopes = [];
+  deps.getWorkspaceRootPath = () => workspaceRoot;
+  deps.getConfig = () => ({ semantic: { enabled: semanticEnabled }, general: {} });
+  deps.formatScrapsSearchPlaceholder = (scope) => {
+    formattedScopes.push(scope);
+    if (scope === 'folder') return 'scrapsSearchPlaceholderFolder';
+    if (scope === 'all') return 'scrapsSearchPlaceholderAll';
+    return 'scrapsSearchPlaceholder';
+  };
+
+  const { modal, input, results } = makeSearchUiDom();
+  input.placeholder = '';
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+
+  const scopeBar = { classList: createMockClassList(['hidden']) };
+  const btnFolder = makeToggleBtn('scraps-scope-folder');
+  const btnScraps = makeToggleBtn('scraps-scope-scraps');
+  const btnAll = makeToggleBtn('scraps-scope-all');
+  const modeBar = {
+    classList: createMockClassList(['hidden']),
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+  };
+  const btnExact = makeToggleBtn('scraps-mode-exact');
+  const btnMeaning = makeToggleBtn('scraps-mode-meaning');
+  const hint = { textContent: '' };
+
+  const byId = {
+    'scraps-search-scope': scopeBar,
+    'scraps-scope-folder': btnFolder,
+    'scraps-scope-scraps': btnScraps,
+    'scraps-scope-all': btnAll,
+    'scraps-search-mode': modeBar,
+    'scraps-mode-exact': btnExact,
+    'scraps-mode-meaning': btnMeaning,
+    'scraps-search-hint': hint
+  };
+
+  let resolveExact = null;
+  let resolveSemantic = null;
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.document = { getElementById: (id) => byId[id] || null };
+  global.window = Object.assign({}, prevWin || {}, {
+    ScrapsFilter,
+    backend: {
+      getScrapDir: () => Promise.resolve('/scraps'),
+      searchScraps: () => new Promise((r) => { resolveExact = r; }),
+      searchScrapsSemantic: () => new Promise((r) => { resolveSemantic = r; })
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+
+    // 1. Opening with a workspace folder defaults to folder scope copy
+    wb.open();
+    assert.strictEqual(wb.getScope(), 'folder');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholderFolder');
+    assert.ok(results.innerHTML.includes('scrapsSearchEmptyFolder'), `expected folder empty copy, got: ${results.innerHTML}`);
+
+    // 2. Switching scopes with empty query updates placeholder and empty copy
+    wb.setScope('scraps');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholder');
+    assert.ok(results.innerHTML.includes('scrapsSearchEmpty<'));
+
+    wb.setScope('all');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholderAll');
+    assert.ok(results.innerHTML.includes('scrapsSearchEmptyAll'));
+
+    // 3. Searching with a query shows scope-specific searching & no-results copy
+    input.value = 'missing-term';
+    wb.setScope('folder');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholderFolder');
+    assert.ok(results.innerHTML.includes('scrapsSearchSearchingFolder'), `expected folder searching copy, got: ${results.innerHTML}`);
+    resolveExact([]);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(results.innerHTML.includes('scrapsSearchNoResultsFolder'), `expected folder no-results copy, got: ${results.innerHTML}`);
+
+    wb.setScope('all');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholderAll');
+    assert.ok(results.innerHTML.includes('scrapsSearchSearchingAll'), `expected all searching copy, got: ${results.innerHTML}`);
+    resolveExact([]);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(results.innerHTML.includes('scrapsSearchNoResultsAll'), `expected all no-results copy, got: ${results.innerHTML}`);
+
+    wb.setScope('scraps');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholder');
+    assert.ok(results.innerHTML.includes('scrapsSearchSearching<'), `expected scraps searching copy, got: ${results.innerHTML}`);
+    resolveExact([]);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(results.innerHTML.includes('scrapsSearchNoResults<'), `expected scraps no-results copy, got: ${results.innerHTML}`);
+
+    // 4. Meaning mode keeps scrapsSearchPlaceholderMeaning and scrapsSearchBusy across scope switches
+    wb.setMode('meaning');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholderMeaning');
+    assert.ok(results.innerHTML.includes('scrapsSearchBusy'), `expected meaning busy copy, got: ${results.innerHTML}`);
+    wb.setScope('folder');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholderMeaning');
+    assert.ok(results.innerHTML.includes('scrapsSearchBusy'), `expected meaning busy copy after folder switch, got: ${results.innerHTML}`);
+    wb.setScope('all');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholderMeaning');
+    assert.ok(results.innerHTML.includes('scrapsSearchBusy'), `expected meaning busy copy after all switch, got: ${results.innerHTML}`);
+    resolveSemantic({ results: [] });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(results.innerHTML.includes('scrapsSearchNoResultsAll'), `expected scope no-results copy in meaning mode, got: ${results.innerHTML}`);
+
+    // 5. Switching back to exact mode restores active scope's placeholder
+    wb.setMode('exact');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholderAll');
+    resolveExact([]);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 6. Closing workspace reverts to scraps scope copy on reopen
+    workspaceRoot = '';
+    wb.open();
+    assert.strictEqual(wb.getScope(), 'scraps');
+    assert.strictEqual(input.placeholder, 'scrapsSearchPlaceholder');
+    assert.ok(results.innerHTML.includes('scrapsSearchEmpty<'));
+    assert.ok(formattedScopes.includes('folder') && formattedScopes.includes('all') && formattedScopes.includes('scraps'));
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

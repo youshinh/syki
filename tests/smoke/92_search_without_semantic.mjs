@@ -15,7 +15,7 @@ export default {
       assert.equal(await visible(s, 'scraps-search-mode'), false, `${why}: no Exact / Meaning switch`);
       assert.equal(await visible(s, 'btn-scraps-deep'), false, `${why}: no Deep search button`);
       assert.equal(await visible(s, 'scraps-search-status'), false, `${why}: no status line`);
-      assert.equal(await placeholder(), await phrase(s, 'scrapsSearchPlaceholder'), `${why}: the usual placeholder`);
+      assert.equal(await placeholder(), await phrase(s, 'scrapsSearchPlaceholderFolder'), `${why}: the usual placeholder`);
       assert.equal(await hint(), await phrase(s, 'scrapsSearchHint'), `${why}: the usual hint`);
     };
 
@@ -58,7 +58,7 @@ export default {
     assert.equal(await s.ev("document.getElementById('scraps-mode-exact').getAttribute('aria-pressed')"), 'true');
     assert.equal(await s.ev("document.getElementById('scraps-mode-meaning').getAttribute('aria-pressed')"), 'false');
     assert.equal(await visible(s, 'btn-scraps-deep'), false, 'no Deep search button without a meaning list');
-    assert.equal(await placeholder(), await phrase(s, 'scrapsSearchPlaceholder'));
+    assert.equal(await placeholder(), await phrase(s, 'scrapsSearchPlaceholderFolder'));
 
     t.step('Meaning chosen, then the setting turned off: the panel is the plain one again and searches by words');
     await click(s, 'scraps-mode-meaning');
