@@ -133,6 +133,43 @@ export default {
     assert.equal(await s.ev("document.getElementById('print-error-detail').textContent"), await phrase(s, 'printFailed', { message: 'the engine said no' }));
     assert.equal(await s.ev("document.querySelectorAll('#print-stage iframe.print-embed').length"), 0);
     assert.equal(await s.ev("document.getElementById('print-save').disabled"), true);
+
+    t.step('compact viewports keep #print-error inside #print-stage with vertical scrolling when collapsed or expanded');
+    try {
+      for (const vp of [{ width: 640, height: 480 }, { width: 640, height: 400 }, { width: 760, height: 480 }]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: false });
+        for (const expanded of [false, true]) {
+          const metrics = await s.ev(`(function () {
+            var details = document.getElementById('print-error-details');
+            details.open = ${expanded};
+            var stage = document.getElementById('print-stage');
+            var panel = document.getElementById('print-error');
+            panel.scrollTop = 0;
+            var sr = stage.getBoundingClientRect();
+            var pr = panel.getBoundingClientRect();
+            var cs = getComputedStyle(panel);
+            return {
+              overflowY: cs.overflowY,
+              tabIndex: panel.tabIndex,
+              stageTop: sr.top, stageBottom: sr.bottom, stageLeft: sr.left, stageRight: sr.right,
+              panelTop: pr.top, panelBottom: pr.bottom, panelLeft: pr.left, panelRight: pr.right,
+              scrollHeight: panel.scrollHeight, clientHeight: panel.clientHeight
+            };
+          })()`);
+          const tag = `${vp.width}x${vp.height} (details ${expanded ? 'expanded' : 'collapsed'})`;
+          assert.equal(metrics.overflowY, 'auto', `#print-error uses overflow-y: auto at ${tag}`);
+          assert.equal(metrics.tabIndex, 0, `#print-error is keyboard focusable at ${tag}`);
+          assert.ok(metrics.panelTop >= metrics.stageTop - 0.5, `#print-error top (${metrics.panelTop}) stays inside #print-stage top (${metrics.stageTop}) at ${tag}`);
+          assert.ok(metrics.panelBottom <= metrics.stageBottom + 0.5, `#print-error bottom (${metrics.panelBottom}) stays inside #print-stage bottom (${metrics.stageBottom}) at ${tag}`);
+          assert.ok(metrics.panelLeft >= metrics.stageLeft - 0.5, `#print-error left (${metrics.panelLeft}) stays inside #print-stage left (${metrics.stageLeft}) at ${tag}`);
+          assert.ok(metrics.panelRight <= metrics.stageRight + 0.5, `#print-error right (${metrics.panelRight}) stays inside #print-stage right (${metrics.stageRight}) at ${tag}`);
+        }
+      }
+      await s.ev("document.getElementById('print-error-details').open = false; 1");
+    } finally {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: s.viewport.w, height: s.viewport.h, deviceScaleFactor: 1, mobile: false });
+    }
+
     await s.ev("window.__docshot.print.reject = ''; 1");
     await click(s, 'print-retry');
     await s.waitFor(ready, { timeout: 10000 });

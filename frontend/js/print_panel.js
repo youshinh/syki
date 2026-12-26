@@ -223,6 +223,7 @@
         }
       }
       els.error.classList.remove('hidden');
+      els.error.scrollTop = 0;
     }
 
     function removeEmbed() {
