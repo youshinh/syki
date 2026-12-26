@@ -200,6 +200,9 @@
     mermaidUnsupportedDiagram: "Unsupported Mermaid diagram type ({type}): not included in Syki's offline bundle.",
     previewLargeNotice: "Showing the first {shown} of {total} characters to keep scrolling and typing responsive.",
     previewRenderFullBtn: "Render full preview",
+    previewImageBlocked: "Image blocked for security",
+    previewImageUnsavedRelative: "Save note to preview relative image",
+    previewImageLoadFailed: "Image could not be loaded",
 
     // Status Bar
     lineCol: "Ln {line}, Col {col}",

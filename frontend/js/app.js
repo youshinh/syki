@@ -6676,18 +6676,46 @@
 
         try {
           const imgs = root.querySelectorAll('img');
-          if (imgs.length > 0) imageDrawRoots.push(root);
+          let hasActiveImage = false;
           imgs.forEach(img => {
+            const rawSrc = img.getAttribute('src');
+            const altText = img.getAttribute('alt') || '';
+            const detailText = window.PreviewImages.formatFallbackDetail(rawSrc, altText);
+            if (!rawSrc || !String(rawSrc).trim()) {
+              window.PreviewImages.replacePreviewImageWithFallback(img, t('previewImageLoadFailed'), detailText, 'load-failed');
+              return;
+            }
             // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
             // "Application Support", non-ASCII file names) so /api/image gets the real path.
-            const fullPath = window.PreviewImages.resolveLocalImagePath(img.getAttribute('src'), noteDir);
-            if (fullPath === null) return;
-            // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
-            if (fullPath === '') { img.removeAttribute('src'); return; }
+            const fullPath = window.PreviewImages.resolveLocalImagePath(rawSrc, noteDir);
+            if (fullPath === '') {
+              window.PreviewImages.replacePreviewImageWithFallback(img, t('previewImageBlocked'), detailText, 'blocked');
+              return;
+            }
+            if (fullPath === null) {
+              window.PreviewImages.bindPreviewImageLoadError(img, t('previewImageLoadFailed'), detailText);
+              if (img.dataset.previewImageFailed !== '1') hasActiveImage = true;
+              return;
+            }
+            if (window.PreviewImages.isUnsavedRelativeImagePath(rawSrc, noteDir)) {
+              window.PreviewImages.replacePreviewImageWithFallback(img, t('previewImageUnsavedRelative'), detailText, 'unsaved-relative');
+              return;
+            }
+            const triggerLoadError = window.PreviewImages.bindPreviewImageLoadError(
+              img,
+              t('previewImageLoadFailed'),
+              detailText,
+              { checkImmediate: false }
+            );
             img.dataset.localImagePath = fullPath;
             if (noteDir) img.dataset.noteDir = noteDir;
             img.src = '/api/image?path=' + encodeURIComponent(fullPath);
+            if (img.complete && img.naturalWidth === 0 && typeof triggerLoadError === 'function') {
+              triggerLoadError();
+            }
+            if (img.dataset.previewImageFailed !== '1') hasActiveImage = true;
           });
+          if (hasActiveImage) imageDrawRoots.push(root);
         } catch (e) {
           console.warn('Failed to resolve local preview images:', e);
         }
