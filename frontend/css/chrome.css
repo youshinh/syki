@@ -22,6 +22,7 @@
   --ov-live-bottom: var(--ov-bottom);
   --ov-top-banner-h: 0px;
   --ov-voice-banner-h: 0px;
+  --ov-find-bar-h: 0px;
   --ov-inset-top: var(--ov-top);
   --ov-inset-bottom: var(--ov-bottom);
   --pad-x: 14px;
