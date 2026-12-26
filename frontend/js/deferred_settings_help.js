@@ -2571,6 +2571,8 @@
     try {
       const caches = await be.listVoiceCaches();
       if (!Array.isArray(caches) || !caches.length) return;
+      const pending = caches.filter((c) => c && c.kept !== true);
+      if (!pending.length) return;
 
       await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
       const byId = (id) => document.getElementById(id);
@@ -2586,7 +2588,7 @@
       const btnClose = byId('btn-voice-recovery-close');
       if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
 
-      let activeItems = caches.slice();
+      let activeItems = pending.slice();
       let running = false;
       let cancelRequested = false;
 
