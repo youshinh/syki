@@ -1149,6 +1149,7 @@
     tabCtxReopenClosed: "Reopen Closed Tab",
     reopenClosedTabEmpty: "No closed tabs to reopen.",
     reopenClosedTabMissing: "Could not reopen {title}: file was moved or deleted.",
+    reopenClosedTabMissingMany: "Could not reopen {count} closed tabs: files were moved or deleted.",
     tabCtxClose: "Close Tab",
     tabCtxCloseOthers: "Close Other Tabs",
     tabCtxCloseBelow: "Close Tabs Below",

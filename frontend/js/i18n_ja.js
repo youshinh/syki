@@ -1150,6 +1150,7 @@
     tabCtxReopenClosed: "閉じたタブを再度開く",
     reopenClosedTabEmpty: "再度開ける閉じたタブはありません。",
     reopenClosedTabMissing: "{title} を開けませんでした（ファイルが移動または削除されています）。",
+    reopenClosedTabMissingMany: "{count}件の閉じたタブを開けませんでした（ファイルが移動または削除されています）。",
     tabCtxClose: "このタブを閉じる",
     tabCtxCloseOthers: "他のタブをすべて閉じる",
     tabCtxCloseBelow: "下側のタブをすべて閉じる",
