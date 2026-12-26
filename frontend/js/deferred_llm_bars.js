@@ -635,33 +635,97 @@
     };
   }
 
+  function openAiSetupFromNotice() {
+    if (typeof aiChoiceNeeded === 'function' && aiChoiceNeeded() && typeof openInlinePromptBar === 'function') {
+      if (S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden') && !isCliFilterRunning && !isAiCliGenerating && typeof closeCliFilterBar === 'function') {
+        closeCliFilterBar();
+      }
+      openInlinePromptBar();
+      return;
+    }
+    if (typeof openAiModelsSettings === 'function') {
+      openAiModelsSettings('text');
+    }
+  }
+
+  function showAiSetupRequiredToast() {
+    showMessage(t('askLlmNotConfigured'), 6000, {
+      important: true,
+      action: {
+        label: t('askSetupButton'),
+        onClick: () => openAiSetupFromNotice()
+      }
+    });
+  }
+
+  async function ensureAiReadyAndConsented(opts) {
+    const o = opts || {};
+    const cfg = (o.modelCfg && typeof o.modelCfg === 'object') ? o.modelCfg : ((S.config && S.config.text) || {});
+    if (typeof isLlmConfigured === 'function' && !isLlmConfigured(false, cfg)) {
+      if (!o.silent) showAiSetupRequiredToast();
+      return { ok: false, reason: 'unconfigured' };
+    }
+    if (!window.LlmError && typeof ensureFeature === 'function') {
+      await ensureFeature('ai');
+    }
+    if (typeof needsCloudConsent === 'function' && needsCloudConsent(cfg)) {
+      const dest = typeof askDestination === 'function' ? askDestination(cfg) : null;
+      const allowed = typeof customConfirm === 'function'
+        ? await customConfirm(t('askConsentText', { host: dest ? dest.host : '' }), { okLabel: t('askConsentAllow'), safeDefault: true })
+        : false;
+      if (!allowed) {
+        if (typeof o.onConsentDeclined === 'function') o.onConsentDeclined();
+        return { ok: false, reason: 'consent_declined' };
+      }
+      if (dest && dest.kind === 'cloud') {
+        await rememberCloudConsent(dest.consentKey);
+        if (typeof renderCloudConsentRow === 'function') renderCloudConsentRow();
+      }
+    }
+    return { ok: true, reason: '' };
+  }
+
   function dispatchProtectedQueryLLM(reqId, promptPayload, llmCfg) {
     const cfg = llmCfg || (S.config && S.config.text) || {};
-    preparePromptWithPiiMaskAsync(promptPayload, cfg).then((piiRes) => {
-      if (piiRes && piiRes.cancelled) {
-        window.__onLLMResult(
-          reqId,
-          '',
-          piiRes.failClosed ? (piiRes.error || t('errCodePiiInferenceFailed')) : t('piiSendCancelled'),
-          { suppressToast: Boolean(piiRes.alreadyNotified) }
-        );
+    const preflightPromise = typeof ensureAiReadyAndConsented === 'function'
+      ? ensureAiReadyAndConsented({ modelCfg: cfg })
+      : Promise.resolve({ ok: true, reason: '' });
+    preflightPromise.then((preflight) => {
+      if (!preflight || !preflight.ok) {
+        const reason = preflight && preflight.reason === 'unconfigured'
+          ? t('askLlmNotConfigured')
+          : t('piiSendCancelled');
+        window.__onLLMResult(reqId, '', reason, { suppressToast: true });
         return;
       }
-      const reqInfo = S.pendingLLMRequests.get(reqId);
-      if (!reqInfo) return;
-      if (piiRes && piiRes.mappings) reqInfo.piiMappings = piiRes.mappings;
-      if (piiRes && piiRes.piiSummary) reqInfo.piiSummary = piiRes.piiSummary;
-      const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
-      if (!(window.backend && typeof window.backend.queryLLMAsync === 'function')) {
-        window.__onLLMResult(reqId, '', t('aiBackendUnavailable'));
-        return;
-      }
-      Promise.resolve(window.backend.queryLLMAsync(reqId, finalPrompt, JSON.stringify(cfg))).catch((err) => {
-        window.__onLLMResult(reqId, '', goErr(err || 'queryLLMAsync failed'));
+      return preparePromptWithPiiMaskAsync(promptPayload, cfg).then((piiRes) => {
+        if (piiRes && piiRes.cancelled) {
+          window.__onLLMResult(
+            reqId,
+            '',
+            piiRes.failClosed ? (piiRes.error || t('errCodePiiInferenceFailed')) : t('piiSendCancelled'),
+            { suppressToast: Boolean(piiRes.alreadyNotified) }
+          );
+          return;
+        }
+        const reqInfo = S.pendingLLMRequests.get(reqId);
+        if (!reqInfo) return;
+        if (piiRes && piiRes.mappings) reqInfo.piiMappings = piiRes.mappings;
+        if (piiRes && piiRes.piiSummary) reqInfo.piiSummary = piiRes.piiSummary;
+        const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
+        if (!(window.backend && typeof window.backend.queryLLMAsync === 'function')) {
+          window.__onLLMResult(reqId, '', t('aiBackendUnavailable'));
+          return;
+        }
+        Promise.resolve(window.backend.queryLLMAsync(reqId, finalPrompt, JSON.stringify(cfg))).catch((err) => {
+          window.__onLLMResult(reqId, '', goErr(err || 'queryLLMAsync failed'));
+        });
+      }).catch((err) => {
+        const notice = showPiiFailClosedNotice(err);
+        window.__onLLMResult(reqId, '', notice.reason, { suppressToast: true });
       });
     }).catch((err) => {
-      const notice = showPiiFailClosedNotice(err);
-      window.__onLLMResult(reqId, '', notice.reason, { suppressToast: true });
+      window.__onLLMResult(reqId, '', goErr(err || 'AI preflight failed'), { suppressToast: true });
     });
   }
 
@@ -3013,11 +3077,15 @@
       showMessage(t('aiCorrectionNoText'), 3000);
       return;
     }
-    const reqId = genReqId('correct_');
-    const anchorId = `[${uniqueAnchorLabel(curTab.id, t('aiCorrectingAnchor'))}]`;
     const span = trimmedSpan(editor.value, start, end);
     const originalText = editor.value.substring(span.start, span.end);
     if (holdsWaitingAnchor(curTab.id, originalText)) { showMessage(t('rewriteOverWaiting'), 5000); return; }
+    if (typeof ensureAiReadyAndConsented === 'function') {
+      const preflight = await ensureAiReadyAndConsented({ modelCfg: S.config && S.config.text });
+      if (!preflight || !preflight.ok) return;
+    }
+    const reqId = genReqId('correct_');
+    const anchorId = `[${uniqueAnchorLabel(curTab.id, t('aiCorrectingAnchor'))}]`;
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
     insertTransientLlmAnchor(editor, curTab, span.start, span.end, anchorId);
     registerPendingLLMRequest(reqId, {
@@ -3573,36 +3641,38 @@
       return;
     }
 
+    const textCfg = (S.config && S.config.text) || {};
+    const cliCfg = (S.config && S.config.cli) || {};
+    const cliBaseUrl = String(cliCfg.baseUrl || '').trim() || String(textCfg.baseUrl || '').trim();
+    const cliModel = String(cliCfg.model || '').trim() || String(textCfg.model || '').trim();
+    const cliProvider = String(cliCfg.provider || '').trim() || (String(cliCfg.baseUrl || '').trim() ? '' : String(textCfg.provider || '').trim());
+    const effectiveCliConfig = {
+      baseUrl: cliBaseUrl,
+      model: cliModel,
+      apiKey: String(cliCfg.apiKey || '').trim() || borrowedApiKey(cliBaseUrl, [{ baseUrl: textCfg.baseUrl || '', apiKey: textCfg.apiKey }]),
+      systemPrompt: cliCfg.systemPrompt || ''
+    };
+    if (cliProvider) effectiveCliConfig.provider = cliProvider;
+
+    if (typeof isLlmConfigured === 'function' && !isLlmConfigured(false, effectiveCliConfig)) {
+      if (typeof ensureAiReadyAndConsented === 'function') {
+        await ensureAiReadyAndConsented({ modelCfg: effectiveCliConfig });
+      }
+      return;
+    }
+
     isAiCliGenerating = true;
     updateCliFilterBarModeUI();
 
-    const textCfg = S.config.text || {};
-    const cliBaseUrl = (S.config.cli && S.config.cli.baseUrl) || textCfg.baseUrl || 'http://localhost:11434';
-    const effectiveCliConfig = {
-      baseUrl: cliBaseUrl,
-      model: (S.config.cli && S.config.cli.model) || textCfg.model || 'qwen2.5:latest',
-      apiKey: (S.config.cli && S.config.cli.apiKey) || borrowedApiKey(cliBaseUrl, [{ baseUrl: textCfg.baseUrl || 'http://localhost:11434', apiKey: textCfg.apiKey }]),
-      systemPrompt: (S.config.cli && S.config.cli.systemPrompt) || ''
-    };
-
     try {
-    if (!window.LlmError && typeof ensureFeature === 'function') {
-      await ensureFeature('ai');
-    }
-
-    if (typeof needsCloudConsent === 'function' && needsCloudConsent(effectiveCliConfig)) {
-      const dest = askDestination(effectiveCliConfig);
-      const allowed = typeof customConfirm === 'function'
-        ? await customConfirm(t('askConsentText', { host: dest ? dest.host : '' }), { okLabel: t('askConsentAllow'), safeDefault: true })
-        : false;
-      if (!allowed) {
-        if (S.cliFilterInput) S.cliFilterInput.focus();
-        return;
-      }
-      if (dest && dest.kind === 'cloud') {
-        await rememberCloudConsent(dest.consentKey);
-        if (typeof renderCloudConsentRow === 'function') renderCloudConsentRow();
-      }
+    if (typeof ensureAiReadyAndConsented === 'function') {
+      const preflight = await ensureAiReadyAndConsented({
+        modelCfg: effectiveCliConfig,
+        onConsentDeclined: () => {
+          if (S.cliFilterInput) S.cliFilterInput.focus();
+        }
+      });
+      if (!preflight || !preflight.ok) return;
     }
 
     if (S.cliFilterInput) S.cliFilterInput.disabled = true;
@@ -4035,7 +4105,7 @@
   });
 
   return {
-      finishLlmTask, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, refreshCliSnippetsDatalist, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
+      finishLlmTask, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, ensureAiReadyAndConsented, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, refreshCliSnippetsDatalist, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
     };
   }
 

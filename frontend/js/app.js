@@ -8492,12 +8492,16 @@
   // and fail-closed PII checks remain accurate before /__boot_deferred.js loads.
   const LLM_KEY_HOSTS = ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'];
 
-  function isLlmConfigured(showToast) {
-    const cfg = (config && config.text) || {};
+  function isLlmConfigured(showToast, modelCfg) {
+    const cfg = (modelCfg && typeof modelCfg === 'object') ? modelCfg : ((config && config.text) || {});
+    const provider = String(cfg.provider || '').trim().toLowerCase();
     const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
     const model = String(cfg.model || '').trim();
-    let ok = !!baseUrl && !!model;
-    if (ok && !String(cfg.apiKey || '').trim()) {
+    const isBuiltInLocal =
+      provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision' ||
+      baseUrl.startsWith('syki-lite://') || baseUrl.startsWith('syki-diagram://') || baseUrl.startsWith('syki-ghost://') || baseUrl.startsWith('syki-decision://');
+    let ok = isBuiltInLocal ? (!!baseUrl || !!model) : (!!baseUrl && !!model);
+    if (ok && !isBuiltInLocal && !String(cfg.apiKey || '').trim()) {
       ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
     }
     if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500, { important: true });
@@ -8568,6 +8572,7 @@
   }
   function invalidateLocalAiCapabilitiesCache() { _llmMod()?.invalidateLocalAiCapabilitiesCache(); }
   async function resolveRoutedTextModelAsync(...a) { return _callLlmAsync('resolveRoutedTextModelAsync', a); }
+  async function ensureAiReadyAndConsented(...a) { return _callLlmAsync('ensureAiReadyAndConsented', a); }
   function dispatchProtectedQueryLLM(...a) { return _callLlmAsync('dispatchProtectedQueryLLM', a); }
   async function startLlmTask(opts) { return _callLlmAsync('startLlmTask', [opts]); }
   function cancelLlmTask(reqId, opts) { return _llmMod()?.cancelLlmTask(reqId, opts) ?? false; }
@@ -11685,6 +11690,10 @@
       await checkDiagramModelInstalled();
     }
     const useSykiDiagram = wantsSykiDiagram && diagramModelInstalled === true;
+    if (!useSykiDiagram && typeof ensureAiReadyAndConsented === 'function') {
+      const preflight = await ensureAiReadyAndConsented({ modelCfg: config && config.text });
+      if (!preflight || !preflight.ok) return;
+    }
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
     const diagramPlan = useSykiDiagram
       ? window.SykiDiagram.buildExecutionPlan({
@@ -11950,6 +11959,11 @@
     }
     const infoPromptMod = window.InfographicPrompt;
     if (!infoPromptMod) return;
+
+    if (typeof ensureAiReadyAndConsented === 'function') {
+      const preflight = await ensureAiReadyAndConsented({ modelCfg: config && config.text });
+      if (!preflight || !preflight.ok) return;
+    }
 
     const reqId = genReqId('imgprompt_');
     const anchorId = `[${t('extractingPromptAnchor')}]`;
@@ -15654,48 +15668,57 @@
     const curTab = getTab(activeTabId);
     if (!curTab || !editorEl) return;
 
-    const reqId = genReqId('pty_sum_');
-    const baseLabel = t('summarizingTerminalAnchor') || 'Summarizing terminal output...';
-    const anchorId = `[${uniqueAnchorLabel(curTab.id, baseLabel)}]`;
+    const runSummary = () => {
+      const reqId = genReqId('pty_sum_');
+      const baseLabel = t('summarizingTerminalAnchor') || 'Summarizing terminal output...';
+      const anchorId = `[${uniqueAnchorLabel(curTab.id, baseLabel)}]`;
 
-    const start = editorEl.selectionStart || 0;
-    const end = editorEl.selectionEnd || 0;
-    const prefix = start > 0 && editorEl.value[start - 1] !== '\n' ? '\n\n' : '';
-    insertCancellableLLMAnchor({
-      reqId,
-      anchorId,
-      tab: curTab,
-      selectionStart: start,
-      selectionEnd: end,
-      prefix,
-      targetEditor: editorEl
-    });
-
-    const lang = (config && config.general && config.general.language) || 'ja';
-    const clipped = cleaned.length > 12000 ? cleaned.slice(-12000) : cleaned;
-    const isJa = lang === 'ja';
-    const promptPayload = isJa
-      ? `以下のターミナル出力を読み、要点を簡潔なMarkdown箇条書きで要約してください。\n- 結論と件数（成功/失敗/スキップ等）\n- エラーや警告がある場合は最優先でファイル名と原因を明記\n- 次のアクション（必要なら1〜2行）\n冗長なパス列挙や前置きは省き、ノートにそのまま貼れるMarkdownのみを出力してください。\n\n\`\`\`\n${clipped}\n\`\`\``
-      : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
-
-    if (window.backend?.queryLLMAsync) {
-      resolveRoutedTextModelAsync({
-        inputText: clipped,
-        instruction: 'summarize terminal output',
-        opKind: 'summary',
-        promptPayload
-      }).then((routed) => {
-        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
-      }).catch(() => {
-        dispatchProtectedQueryLLM(reqId, promptPayload, (config && config.text) || {});
+      const start = editorEl.selectionStart || 0;
+      const end = editorEl.selectionEnd || 0;
+      const prefix = start > 0 && editorEl.value[start - 1] !== '\n' ? '\n\n' : '';
+      insertCancellableLLMAnchor({
+        reqId,
+        anchorId,
+        tab: curTab,
+        selectionStart: start,
+        selectionEnd: end,
+        prefix,
+        targetEditor: editorEl
       });
-    } else {
-      setTimeout(() => {
-        const lines = clipped.split(/\r?\n/).filter((l) => l.trim()).slice(-6);
-        const fallback = '### Terminal Summary\n' + lines.map((l) => `- ${l.trim()}`).join('\n');
-        window.__onLLMResult(reqId, fallback, '');
-      }, 200);
+
+      const lang = (config && config.general && config.general.language) || 'ja';
+      const clipped = cleaned.length > 12000 ? cleaned.slice(-12000) : cleaned;
+      const isJa = lang === 'ja';
+      const promptPayload = isJa
+        ? `以下のターミナル出力を読み、要点を簡潔なMarkdown箇条書きで要約してください。\n- 結論と件数（成功/失敗/スキップ等）\n- エラーや警告がある場合は最優先でファイル名と原因を明記\n- 次のアクション（必要なら1〜2行）\n冗長なパス列挙や前置きは省き、ノートにそのまま貼れるMarkdownのみを出力してください。\n\n\`\`\`\n${clipped}\n\`\`\``
+        : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
+
+      if (window.backend?.queryLLMAsync) {
+        resolveRoutedTextModelAsync({
+          inputText: clipped,
+          instruction: 'summarize terminal output',
+          opKind: 'summary',
+          promptPayload
+        }).then((routed) => {
+          dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
+        }).catch(() => {
+          dispatchProtectedQueryLLM(reqId, promptPayload, (config && config.text) || {});
+        });
+      } else {
+        setTimeout(() => {
+          const lines = clipped.split(/\r?\n/).filter((l) => l.trim()).slice(-6);
+          const fallback = '### Terminal Summary\n' + lines.map((l) => `- ${l.trim()}`).join('\n');
+          window.__onLLMResult(reqId, fallback, '');
+        }, 200);
+      }
+    };
+
+    if (typeof ensureAiReadyAndConsented === 'function') {
+      return ensureAiReadyAndConsented({ modelCfg: config && config.text }).then((preflight) => {
+        if (preflight && preflight.ok) runSummary();
+      });
     }
+    runSummary();
   }
 
   function ensureAgentBridge() {

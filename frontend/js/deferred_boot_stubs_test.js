@@ -1139,7 +1139,7 @@ async function testPreLoadAiStatusBootstrapAndFallback() {
 
   const preLoadCode = [
     llmKeyHostsMatch[0],
-    extractFunc(appSrc, 'function isLlmConfigured(showToast)'),
+    extractFunc(appSrc, 'function isLlmConfigured(showToast, modelCfg)'),
     extractFunc(appSrc, 'function isCloudEndpoint(cfg)'),
     extractFunc(appSrc, 'function getActivePiiMaskConfig()'),
     extractFunc(appSrc, 'function _llmMod()'),

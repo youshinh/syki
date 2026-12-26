@@ -54,6 +54,10 @@ const fnCloudConsentGiven = extractFunctionSource(llmBarsSrc, 'function cloudCon
 const fnCloudConsentHosts = extractFunctionSource(llmBarsSrc, 'function cloudConsentHosts(');
 const fnRememberCloudConsent = extractFunctionSource(llmBarsSrc, 'function rememberCloudConsent(');
 const fnNeedsCloudConsent = extractFunctionSource(llmBarsSrc, 'function needsCloudConsent(');
+const fnIsLlmConfigured = extractFunctionSource(appSrc, 'function isLlmConfigured(');
+const fnOpenAiSetupFromNotice = extractFunctionSource(llmBarsSrc, 'function openAiSetupFromNotice(');
+const fnShowAiSetupRequiredToast = extractFunctionSource(llmBarsSrc, 'function showAiSetupRequiredToast(');
+const fnEnsureAiReadyAndConsented = extractFunctionSource(llmBarsSrc, 'async function ensureAiReadyAndConsented(');
 const fnGenerateAiCliCommand = extractFunctionSource(llmBarsSrc, 'async function generateAiCliCommand(');
 const fnExecuteCliFilter = extractFunctionSource(llmBarsSrc, 'async function executeCliFilter(');
 
@@ -99,6 +103,7 @@ function createCliSandbox(opts = {}) {
 
   const sandbox = {
     SYKI_DIAGRAM_COMPILE_ERROR_PREFIX: '__SYKI_DIAGRAM_COMPILE_ERROR__:',
+    LLM_KEY_HOSTS: ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'],
     config,
     isAiCliMode: Boolean(opts.isAiCliMode),
     isAiCliGenerating: false,
@@ -203,6 +208,10 @@ function createCliSandbox(opts = {}) {
     fnCloudConsentHosts,
     fnRememberCloudConsent,
     fnNeedsCloudConsent,
+    fnIsLlmConfigured,
+    fnOpenAiSetupFromNotice,
+    fnShowAiSetupRequiredToast,
+    fnEnsureAiReadyAndConsented,
     fnGenerateAiCliCommand,
     fnExecuteCliFilter,
   ].join('\n'), sandbox);
