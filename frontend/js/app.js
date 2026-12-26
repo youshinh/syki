@@ -122,6 +122,11 @@
       apiKey: '',
       maxOutputChars: 0
     },
+    cascade: {
+      enabled: false,
+      fastEndpoint: '',
+      strongEndpoint: ''
+    },
     autocomplete: {
       enabled: false,
       baseUrl: '',
@@ -18573,7 +18578,7 @@
   // Settings Export/Import (ConfigPack) removed for syki.
 
   const MANAGED_CONFIG_SECTIONS = new Set([
-    'text', 'textFast', 'textThinking', 'autocomplete', 'vision', 'voice',
+    'text', 'textFast', 'textThinking', 'cascade', 'autocomplete', 'vision', 'voice',
     'cli', 'image', 'scraps', 'semantic', 'action', 'appearance', 'general', 'shortcuts'
   ]);
   const API_KEY_CONFIG_SECTIONS = [
@@ -18757,6 +18762,10 @@
           if (!config.textThinking) config.textThinking = {};
           Object.assign(config.textThinking, parsed.textThinking);
         }
+        if (parsed.cascade && typeof parsed.cascade === 'object' && !Array.isArray(parsed.cascade)) {
+          if (!config.cascade) config.cascade = {};
+          Object.assign(config.cascade, parsed.cascade);
+        }
         if (parsed.autocomplete) Object.assign(config.autocomplete, parsed.autocomplete);
         if (parsed.vision) Object.assign(config.vision, parsed.vision);
         if (parsed.voice) Object.assign(config.voice, parsed.voice);
@@ -18823,6 +18832,10 @@
           if (fileConfig.textThinking) {
             if (!config.textThinking) config.textThinking = {};
             Object.assign(config.textThinking, fileConfig.textThinking);
+          }
+          if (fileConfig.cascade && typeof fileConfig.cascade === 'object' && !Array.isArray(fileConfig.cascade)) {
+            if (!config.cascade) config.cascade = {};
+            Object.assign(config.cascade, fileConfig.cascade);
           }
           if (fileConfig.autocomplete) Object.assign(config.autocomplete, fileConfig.autocomplete);
           if (fileConfig.vision) Object.assign(config.vision, fileConfig.vision);

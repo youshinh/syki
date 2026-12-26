@@ -627,8 +627,544 @@
     };
   }
 
+  const CASCADE_FAST_MODEL_ID = 'syki-lite-v8-mini';
+  const CASCADE_STRONG_MODEL_ID = 'syki-lite-v8.2';
+
+  function getCascadeModelReadiness(st) {
+    const status = st || {};
+    const fastInstalled = Boolean(status.v8MiniInstalled);
+    const strongInstalled = Boolean(status.v8_2Installed);
+    const runtimeInstalled = Boolean(status.runtimeInstalled);
+    const missingModels = [];
+    if (!fastInstalled) missingModels.push(CASCADE_FAST_MODEL_ID);
+    if (!strongInstalled) missingModels.push(CASCADE_STRONG_MODEL_ID);
+    if (missingModels.length === 0 && !runtimeInstalled) {
+      missingModels.push(CASCADE_STRONG_MODEL_ID);
+    }
+    const ready = fastInstalled && strongInstalled && runtimeInstalled;
+    return {
+      fastInstalled,
+      strongInstalled,
+      runtimeInstalled,
+      missingModels,
+      bothModelsInstalled: fastInstalled && strongInstalled,
+      ready,
+    };
+  }
+
+  function createCascadeModelController(spec, deps) {
+    const cfg = spec || {};
+    const d = deps || {};
+    const ids = cfg.elements || {};
+    const reqIdPrefix = cfg.reqIdPrefix || 'cascade_';
+    const nextStepDelayMs = typeof cfg.nextStepDelayMs === 'number' ? cfg.nextStepDelayMs : 80;
+
+    const state = {
+      downloading: false,
+      activeReqId: '',
+      queue: [],
+      queueIndex: 0,
+      stepPct: 0,
+      overallPct: 0,
+      lastStatus: null,
+      nextTimer: null,
+      hfToken: '',
+    };
+
+    function getDoc() {
+      if (typeof d.getDocument === 'function') return d.getDocument();
+      if (d.doc) return d.doc;
+      return typeof document !== 'undefined' ? document : null;
+    }
+
+    function getEl(id) {
+      if (!id) return null;
+      if (typeof d.getElementById === 'function') return d.getElementById(id);
+      const doc = getDoc();
+      return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
+    }
+
+    function getElements() {
+      return {
+        box: getEl(ids.box),
+        toggleEl: getEl(ids.toggle),
+        fastStatusEl: getEl(ids.fastStatus),
+        strongStatusEl: getEl(ids.strongStatus),
+        missingGuideEl: getEl(ids.missingGuide),
+        dlStatusEl: getEl(ids.dlStatus),
+        progEl: getEl(ids.progress),
+        installBtn: getEl(ids.installBtn),
+        cancelBtn: getEl(ids.cancelBtn),
+        feedbackEl: getEl(ids.feedback),
+      };
+    }
+
+    function getBackend() {
+      if (typeof d.getBackend === 'function') return d.getBackend();
+      if (d.backend) return d.backend;
+      return global && global.backend ? global.backend : null;
+    }
+
+    function getModelLifecycle() {
+      if (typeof d.getModelLifecycle === 'function') return d.getModelLifecycle();
+      if (d.modelLifecycle) return d.modelLifecycle;
+      return global && global.ModelLifecycle ? global.ModelLifecycle : null;
+    }
+
+    function tr(key, params) {
+      if (typeof d.t === 'function') return d.t(key, params);
+      return defaultTranslate(key, params);
+    }
+
+    function setVisible(el, visible) {
+      if (!el) return;
+      if (el.classList && typeof el.classList.toggle === 'function') {
+        el.classList.toggle('hidden', !visible);
+      } else {
+        el.hidden = !visible;
+      }
+    }
+
+    function formatError(err) {
+      if (typeof d.formatError === 'function') return d.formatError(err);
+      const raw = err && err.message ? err.message : String(err || 'unknown error');
+      return { message: raw, detail: '' };
+    }
+
+    function clearFeedback() {
+      if (!ids.feedback) return;
+      if (typeof d.clearFeedback === 'function') {
+        d.clearFeedback(ids.feedback);
+        return;
+      }
+      const el = getEl(ids.feedback);
+      if (!el) return;
+      const ml = getModelLifecycle();
+      if (ml && typeof ml.clearContainer === 'function') {
+        ml.clearContainer(el);
+      } else {
+        el.textContent = '';
+        setVisible(el, false);
+      }
+    }
+
+    function renderFeedbackError(err, onRetry, retryLabel) {
+      if (typeof d.renderFeedbackError === 'function') {
+        return d.renderFeedbackError(ids.feedback, err, onRetry, retryLabel);
+      }
+      const el = getEl(ids.feedback);
+      const formatted = formatError(err);
+      let rendered = false;
+      const ml = getModelLifecycle();
+      if (el && ml && typeof ml.renderInlineError === 'function') {
+        const els = getElements();
+        rendered = Boolean(ml.renderInlineError(el, {
+          message: formatted.message,
+          detail: formatted.detail,
+          onRetry: onRetry,
+          retryLabel: retryLabel,
+          fallbackFocusEl: () => [els.cancelBtn, els.installBtn, els.toggleEl].filter(Boolean),
+          t: tr,
+          doc: getDoc() || undefined,
+        }));
+      }
+      return Object.assign({}, formatted, { rendered });
+    }
+
+    function isOtherDownloadActive(st) {
+      if (typeof cfg.isOtherDownloading === 'function' && cfg.isOtherDownloading()) {
+        return true;
+      }
+      return Boolean(!state.downloading && st && st.installing);
+    }
+
+    function setBadgeState(el, installed) {
+      if (!el) return;
+      el.textContent = tr(installed ? 'cascadeModelInstalled' : 'cascadeModelMissing');
+      if (el.classList && typeof el.classList.toggle === 'function') {
+        el.classList.toggle('is-installed', Boolean(installed));
+        el.classList.toggle('is-missing', !installed);
+      }
+    }
+
+    function getInstallButtonLabel(readiness) {
+      if (!readiness.fastInstalled && !readiness.strongInstalled) {
+        return tr('cascadeDownloadMissingBothBtn');
+      }
+      if (!readiness.fastInstalled) {
+        return tr('cascadeDownloadMissingFastBtn');
+      }
+      if (!readiness.strongInstalled) {
+        return tr('cascadeDownloadMissingStrongBtn');
+      }
+      return tr('cascadeDownloadRuntimeBtn');
+    }
+
+    function getModelDisplayName(modelId) {
+      return modelId === CASCADE_FAST_MODEL_ID ? '2B (v8-mini)' : '4B (v8.2)';
+    }
+
+    function updateGuide(elsArg) {
+      const els = elsArg || getElements();
+      if (!els.missingGuideEl) return;
+      const readiness = state.lastStatus ? getCascadeModelReadiness(state.lastStatus) : null;
+      const toggleOn = Boolean(els.toggleEl && els.toggleEl.checked);
+      const showGuide = Boolean(toggleOn && readiness && !readiness.ready && !state.downloading);
+      if (showGuide) {
+        els.missingGuideEl.textContent = readiness.bothModelsInstalled && !readiness.runtimeInstalled
+          ? tr('cascadeRuntimeMissing')
+          : tr('cascadeMissingBothGuide');
+      }
+      setVisible(els.missingGuideEl, showGuide);
+    }
+
+    function syncStatus(st, opts) {
+      const preserveDlStatus = Boolean(opts && opts.preserveDlStatus);
+      state.lastStatus = st || null;
+      const els = getElements();
+      const readiness = getCascadeModelReadiness(st);
+
+      setBadgeState(els.fastStatusEl, readiness.fastInstalled);
+      setBadgeState(els.strongStatusEl, readiness.strongInstalled);
+
+      const otherBusy = isOtherDownloadActive(st);
+      if (state.downloading) {
+        if (els.installBtn) {
+          setVisible(els.installBtn, false);
+          els.installBtn.disabled = true;
+        }
+        setVisible(els.cancelBtn, true);
+        if (els.progEl) {
+          setVisible(els.progEl, true);
+          els.progEl.value = state.overallPct;
+        }
+        if (els.dlStatusEl) setVisible(els.dlStatusEl, true);
+      } else {
+        setVisible(els.cancelBtn, false);
+        if (els.progEl) {
+          setVisible(els.progEl, false);
+          els.progEl.value = 0;
+        }
+        if (els.installBtn) {
+          const needDownload = !readiness.ready;
+          els.installBtn.textContent = getInstallButtonLabel(readiness);
+          setVisible(els.installBtn, needDownload);
+          els.installBtn.disabled = otherBusy;
+        }
+        if (els.dlStatusEl && !preserveDlStatus) {
+          if (otherBusy) {
+            els.dlStatusEl.textContent = tr('cascadeDownloadOtherBusy');
+            setVisible(els.dlStatusEl, true);
+          } else {
+            els.dlStatusEl.textContent = '';
+            setVisible(els.dlStatusEl, false);
+          }
+        }
+      }
+
+      updateGuide(els);
+      return readiness;
+    }
+
+    async function refresh(opts) {
+      const preserveDlStatus = Boolean(opts && opts.preserveDlStatus);
+      if (opts && opts.status) {
+        return syncStatus(opts.status, { preserveDlStatus });
+      }
+      const backend = getBackend();
+      if (!backend || typeof backend.getLiteStatus !== 'function') {
+        const els = getElements();
+        setVisible(els.installBtn, false);
+        setVisible(els.cancelBtn, false);
+        setVisible(els.progEl, false);
+        return null;
+      }
+      try {
+        const st = await backend.getLiteStatus();
+        return syncStatus(st, { preserveDlStatus });
+      } catch (err) {
+        const els = getElements();
+        const formatted = renderFeedbackError(err, () => refresh());
+        if (!formatted.rendered && els.dlStatusEl) {
+          els.dlStatusEl.textContent = tr('modelStatusFailed', { err: formatted.message });
+          setVisible(els.dlStatusEl, true);
+        }
+        return null;
+      }
+    }
+
+    function clearNextTimer() {
+      if (state.nextTimer !== null) {
+        clearTimeout(state.nextTimer);
+        state.nextTimer = null;
+      }
+    }
+
+    function finishDownloadState() {
+      clearNextTimer();
+      state.downloading = false;
+      state.activeReqId = '';
+      state.queue = [];
+      state.queueIndex = 0;
+      state.stepPct = 0;
+      state.overallPct = 0;
+      if (typeof cfg.onDownloadingChanged === 'function') {
+        cfg.onDownloadingChanged(false);
+      }
+    }
+
+    async function startStep(index) {
+      const backend = getBackend();
+      if (!backend || typeof backend.installLiteAsync !== 'function') {
+        finishDownloadState();
+        return;
+      }
+      const modelId = state.queue[index];
+      if (!modelId) {
+        finishDownloadState();
+        return;
+      }
+
+      state.queueIndex = index;
+      state.stepPct = 0;
+      const totalSteps = state.queue.length || 1;
+      state.overallPct = Math.round((index * 100) / totalSteps);
+
+      const nowFn = typeof d.now === 'function' ? d.now : () => Date.now();
+      const reqId = `${reqIdPrefix}${nowFn()}_${index}`;
+      state.activeReqId = reqId;
+
+      const els = getElements();
+      if (els.installBtn) {
+        setVisible(els.installBtn, false);
+        els.installBtn.disabled = true;
+      }
+      setVisible(els.cancelBtn, true);
+      if (els.progEl) {
+        setVisible(els.progEl, true);
+        els.progEl.value = state.overallPct;
+      }
+      if (els.dlStatusEl) {
+        els.dlStatusEl.textContent = tr('cascadeDownloadPreparing', {
+          step: index + 1,
+          total: totalSteps,
+          model: getModelDisplayName(modelId),
+        });
+        setVisible(els.dlStatusEl, true);
+      }
+      updateGuide(els);
+
+      try {
+        await backend.installLiteAsync(reqId, modelId, state.hfToken);
+      } catch (err) {
+        finishDownloadState();
+        const formatted = renderFeedbackError(
+          err,
+          () => startInstallMissing(),
+          tr('modelRetryInstallBtn')
+        );
+        if (!formatted.rendered && els.dlStatusEl) {
+          els.dlStatusEl.textContent = tr('modelInstallFailed', { err: formatted.message });
+          setVisible(els.dlStatusEl, true);
+        }
+        await refresh({ preserveDlStatus: !formatted.rendered });
+        if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+      }
+    }
+
+    async function startInstallMissing() {
+      const backend = getBackend();
+      if (!backend || typeof backend.installLiteAsync !== 'function' || state.downloading) return;
+      if (isOtherDownloadActive(state.lastStatus)) return;
+
+      clearFeedback();
+      let st = state.lastStatus;
+      if (!st && typeof backend.getLiteStatus === 'function') {
+        try {
+          st = await backend.getLiteStatus();
+          state.lastStatus = st;
+        } catch (err) {
+          renderFeedbackError(err, () => startInstallMissing(), tr('modelRetryInstallBtn'));
+          return;
+        }
+      }
+      const readiness = getCascadeModelReadiness(st);
+      if (readiness.ready || readiness.missingModels.length === 0) {
+        syncStatus(st);
+        return;
+      }
+
+      state.downloading = true;
+      state.queue = readiness.missingModels.slice();
+      state.queueIndex = 0;
+      state.stepPct = 0;
+      state.overallPct = 0;
+      state.hfToken = typeof cfg.getHfToken === 'function' ? String(cfg.getHfToken() || '') : '';
+      if (typeof cfg.onDownloadingChanged === 'function') {
+        cfg.onDownloadingChanged(true);
+      }
+      if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+
+      await startStep(0);
+    }
+
+    async function cancelInstall() {
+      clearNextTimer();
+      try {
+        const backend = getBackend();
+        if (backend && typeof backend.cancelLiteInstall === 'function') {
+          await backend.cancelLiteInstall();
+        }
+      } catch (err) {
+        renderFeedbackError(err);
+      }
+    }
+
+    async function onInstallEvent(reqId, stage, evState, done, total, message) {
+      const reqStr = String(reqId || '');
+      if (!state.downloading) return;
+      if (state.activeReqId && reqStr && reqStr !== state.activeReqId) return;
+
+      const els = getElements();
+      const totalSteps = state.queue.length || 1;
+      const currentModelId = state.queue[state.queueIndex] || CASCADE_STRONG_MODEL_ID;
+
+      if (evState === 'progress') {
+        const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
+        state.stepPct = pct;
+        state.overallPct = Math.min(100, Math.round(((state.queueIndex * 100) + pct) / totalSteps));
+        if (els.progEl) {
+          setVisible(els.progEl, true);
+          els.progEl.value = state.overallPct;
+        }
+        const stageKey = stage === 'runtime'
+          ? 'localStageRuntime'
+          : (stage === 'metadata' ? 'localStageMetadata' : 'localStageModel');
+        if (els.dlStatusEl) {
+          els.dlStatusEl.textContent = tr('cascadeDownloadProgress', {
+            step: state.queueIndex + 1,
+            total: totalSteps,
+            model: getModelDisplayName(currentModelId),
+            stage: tr(stageKey),
+            pct,
+            done: formatBytes(done),
+            totalBytes: formatBytes(total),
+          });
+          setVisible(els.dlStatusEl, true);
+        }
+        return;
+      }
+
+      if (evState === 'completed') {
+        const nextIndex = state.queueIndex + 1;
+        if (nextIndex < state.queue.length) {
+          // Update optimistic badge for the just-completed model while advancing to the next step.
+          const patched = Object.assign({}, state.lastStatus || {}, { runtimeInstalled: true });
+          if (currentModelId === CASCADE_FAST_MODEL_ID) patched.v8MiniInstalled = true;
+          if (currentModelId === CASCADE_STRONG_MODEL_ID) patched.v8_2Installed = true;
+          state.lastStatus = patched;
+          setBadgeState(els.fastStatusEl, Boolean(patched.v8MiniInstalled));
+          setBadgeState(els.strongStatusEl, Boolean(patched.v8_2Installed));
+
+          const runNext = () => {
+            state.nextTimer = null;
+            if (!state.downloading) return;
+            startStep(nextIndex);
+          };
+          if (typeof d.scheduleNext === 'function') {
+            d.scheduleNext(runNext);
+          } else if (nextStepDelayMs > 0) {
+            state.nextTimer = setTimeout(runNext, nextStepDelayMs);
+          } else {
+            runNext();
+          }
+          return;
+        }
+
+        finishDownloadState();
+        clearFeedback();
+        if (typeof d.invalidateCapabilities === 'function') d.invalidateCapabilities();
+        if (typeof d.showMessage === 'function') {
+          d.showMessage(tr('cascadeDownloadAllDone'), 3500);
+        }
+        await refresh();
+        if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+        return;
+      }
+
+      if (evState === 'canceled') {
+        finishDownloadState();
+        clearFeedback();
+        if (els.dlStatusEl) {
+          els.dlStatusEl.textContent = tr('localDownloadCanceled');
+          setVisible(els.dlStatusEl, true);
+        }
+        await refresh({ preserveDlStatus: true });
+        if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+        return;
+      }
+
+      // Error / unknown terminal state
+      finishDownloadState();
+      const formatted = renderFeedbackError(
+        message || 'unknown error',
+        () => startInstallMissing(),
+        tr('modelRetryInstallBtn')
+      );
+      if (!formatted.rendered && els.dlStatusEl) {
+        els.dlStatusEl.textContent = tr('modelInstallFailed', { err: formatted.message });
+        setVisible(els.dlStatusEl, true);
+      }
+      await refresh({ preserveDlStatus: !formatted.rendered });
+      if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+    }
+
+    function bindButtons() {
+      const els = getElements();
+      if (els.installBtn) {
+        els.installBtn.onclick = () => { startInstallMissing(); };
+      }
+      if (els.cancelBtn) {
+        els.cancelBtn.onclick = () => { cancelInstall(); };
+      }
+      if (els.toggleEl && typeof els.toggleEl.addEventListener === 'function') {
+        els.toggleEl.addEventListener('change', () => {
+          updateGuide();
+          if (els.toggleEl.checked && !state.lastStatus) {
+            refresh();
+          }
+        });
+      }
+    }
+
+    function getState() {
+      return {
+        downloading: state.downloading,
+        activeReqId: state.activeReqId,
+        queue: state.queue.slice(),
+        queueIndex: state.queueIndex,
+        stepPct: state.stepPct,
+        overallPct: state.overallPct,
+        lastStatus: state.lastStatus,
+      };
+    }
+
+    return {
+      refresh,
+      syncStatus,
+      updateGuide,
+      startInstallMissing,
+      cancelInstall,
+      onInstallEvent,
+      bindButtons,
+      getState,
+    };
+  }
+
   const api = {
     createLocalModelController,
+    createCascadeModelController,
+    getCascadeModelReadiness,
     formatBytes,
   };
 

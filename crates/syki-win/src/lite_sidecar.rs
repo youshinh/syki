@@ -119,6 +119,15 @@ static DIAGRAM_SIDECAR: LlamaSidecar = LlamaSidecar::new(SidecarConfig {
     poll_interval_ms: 80,
     creation_flags: CREATE_NO_WINDOW,
 });
+static CASCADE_FAST_SIDECAR: LlamaSidecar = LlamaSidecar::new(SidecarConfig {
+    label: "syki-lite-fast",
+    endpoint_suffix: "/v1",
+    idle_sleep_secs: LITE_IDLE_SLEEP_SECS,
+    health_poll_timeout_ms: HEALTH_POLL_TIMEOUT_MS,
+    health_request_timeout_ms: 800,
+    poll_interval_ms: 80,
+    creation_flags: CREATE_NO_WINDOW,
+});
 
 fn is_diagram_model(model: &str, model_path: &Path) -> bool {
     model.trim().to_ascii_lowercase().contains("diagram")
@@ -360,15 +369,98 @@ pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<Sideca
     })
 }
 
-/// Explicitly stops both the `syki-lite` and `syki-diagram` sidecars if active.
+/// Active dual-port endpoints and RAII leases for 2B -> 4B cascade execution.
+pub struct CascadeSidecarEndpoints {
+    pub fast_url: String,
+    pub strong_url: String,
+    pub _fast_lease: SidecarLease,
+    pub _strong_lease: SidecarLease,
+}
+
+/// Returns true when both required managed cascade models (2B `v8-mini` and 4B `v8.2`)
+/// and the managed `llama-server` runtime are installed.
+pub fn has_cascade_lite_models(data_dir: Option<&Path>) -> bool {
+    let fast_ok = resolve_lite_model_path("syki-lite-v8-mini", data_dir)
+        .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_MINI_MODEL_FILE));
+    let strong_ok = resolve_lite_model_path("syki-lite-v8.2", data_dir)
+        .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_2_MODEL_FILE));
+    fast_ok && strong_ok && resolve_lite_runtime_path(data_dir).is_some()
+}
+
+/// Starts both the 2B (`v8-mini`) fast sidecar and 4B (`v8.2`) strong sidecar on separate ports.
+pub fn ensure_cascade_lite_servers(
+    fast_model: &str,
+    strong_model: &str,
+    data_dir: Option<&Path>,
+) -> Result<CascadeSidecarEndpoints, String> {
+    let fast_name = if fast_model.trim().is_empty() {
+        "syki-lite-v8-mini"
+    } else {
+        fast_model.trim()
+    };
+    let strong_name = if strong_model.trim().is_empty() {
+        "syki-lite-v8.2"
+    } else {
+        strong_model.trim()
+    };
+    let fast_path = resolve_lite_model_path(fast_name, data_dir)
+        .ok_or_else(|| format!("syki-lite 2B GGUF model not found for '{fast_name}'."))?;
+    let strong_path = resolve_lite_model_path(strong_name, data_dir)
+        .ok_or_else(|| format!("syki-lite 4B GGUF model not found for '{strong_name}'."))?;
+    if fast_path == strong_path {
+        return Err(
+            "Both 2B (v8-mini) and 4B (v8.2) GGUF models are required for cascade mode."
+                .to_string(),
+        );
+    }
+    let runtime_path = resolve_lite_runtime_path(data_dir).ok_or_else(|| {
+        "llama-server.exe not found. Enable syki-decision/syki-ghost once or place llama-server.exe in <data_dir>/runtime.".to_string()
+    })?;
+
+    let fast_lease = CASCADE_FAST_SIDECAR.ensure_running(fast_path, |model_path, port| {
+        let opts = lite_server_command_options(model_path);
+        Ok(build_llama_server_command(
+            &runtime_path,
+            model_path,
+            port,
+            &opts,
+        ))
+    })?;
+    let strong_lease = LITE_SIDECAR.ensure_running(strong_path, |model_path, port| {
+        let opts = lite_server_command_options(model_path);
+        Ok(build_llama_server_command(
+            &runtime_path,
+            model_path,
+            port,
+            &opts,
+        ))
+    })?;
+
+    Ok(CascadeSidecarEndpoints {
+        fast_url: format!(
+            "{}/chat/completions",
+            fast_lease.url().trim_end_matches('/')
+        ),
+        strong_url: format!(
+            "{}/chat/completions",
+            strong_lease.url().trim_end_matches('/')
+        ),
+        _fast_lease: fast_lease,
+        _strong_lease: strong_lease,
+    })
+}
+
+/// Explicitly stops all managed `syki-lite`, `syki-lite-fast`, and `syki-diagram` sidecars if active.
 pub fn stop_lite_server() {
     LITE_SIDECAR.stop();
+    CASCADE_FAST_SIDECAR.stop();
     DIAGRAM_SIDECAR.stop();
 }
 
-/// Non-blocking, lease-safe idle reclamation for both `syki-lite` and `syki-diagram` on tray hide and detach.
+/// Non-blocking, lease-safe idle reclamation for all managed lite/diagram sidecars on tray hide and detach.
 pub fn reap_lite_server_if_idle_async() {
     let _ = LITE_SIDECAR.reap_if_idle_async();
+    let _ = CASCADE_FAST_SIDECAR.reap_if_idle_async();
     let _ = DIAGRAM_SIDECAR.reap_if_idle_async();
 }
 
@@ -1376,6 +1468,48 @@ mod tests {
     }
 
     #[test]
+    fn cascade_fast_and_strong_use_separate_sidecar_slots() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let _serial = test_serial_lock();
+        stop_lite_server();
+        let _cleanup = StopOnDrop;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-lite-cascade-slots-{nanos}"));
+        let data_dir = root.join("data");
+        let models_dir = data_dir.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::write(models_dir.join(LITE_V8_MINI_MODEL_FILE), b"fast-2b").unwrap();
+        std::fs::write(models_dir.join(LITE_V8_2_MODEL_FILE), b"strong-4b").unwrap();
+
+        let fast_path = resolve_lite_model_path("syki-lite-v8-mini", Some(&data_dir)).unwrap();
+        let strong_path = resolve_lite_model_path("syki-lite-v8.2", Some(&data_dir)).unwrap();
+
+        let fast_lease = CASCADE_FAST_SIDECAR
+            .ensure_running_with(fast_path, |_, _| spawn_dummy_child(), |_, _, _| Ok(()))
+            .expect("fast 2B startup should succeed");
+        let strong_lease = LITE_SIDECAR
+            .ensure_running_with(strong_path, |_, _| spawn_dummy_child(), |_, _, _| Ok(()))
+            .expect("strong 4B startup should succeed");
+
+        assert_ne!(fast_lease.url(), strong_lease.url());
+        assert!(CASCADE_FAST_SIDECAR.status().0);
+        assert!(LITE_SIDECAR.status().0);
+
+        stop_lite_server();
+        assert_eq!(CASCADE_FAST_SIDECAR.status(), (false, 0));
+        assert_eq!(LITE_SIDECAR.status(), (false, 0));
+
+        drop(strong_lease);
+        drop(fast_lease);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn uninstalling_other_features_preserves_shared_runtime_until_last_model_removed() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1536,5 +1670,30 @@ mod tests {
         drop(diagram_lease);
         reap_lite_server_if_idle_async();
         assert_eq!(DIAGRAM_SIDECAR.status(), (false, 0));
+    }
+
+    #[test]
+    fn ensure_cascade_lite_servers_rejects_identical_fast_and_strong_model_paths() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-cascade-same-path-{nanos}"));
+        let models_dir = root.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        let only_4b = models_dir.join(LITE_V8_2_MODEL_FILE);
+        std::fs::write(&only_4b, b"dummy-4b").unwrap();
+
+        let only_4b_str = only_4b.to_string_lossy().to_string();
+        let err = match ensure_cascade_lite_servers(&only_4b_str, &only_4b_str, Some(&root)) {
+            Ok(_) => panic!("identical fast and strong model paths must be rejected"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("Both 2B (v8-mini) and 4B (v8.2)"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

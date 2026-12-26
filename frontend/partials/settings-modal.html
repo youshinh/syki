@@ -378,9 +378,35 @@
                 <details class="ai-override-box">
                   <summary><span data-i18n="tierLimitsSummary">詳細設定（文字数上限）</span></summary>
                   <div class="ai-override-body">
-                    <div class="form-group" style="margin-bottom: 0;">
+                    <div class="form-group">
                       <label for="cfg-text-max-output" data-i18n="textMaxOutputLabel">最大出力文字数 (0 = 既定 1000):</label>
                       <input type="number" id="cfg-text-max-output" min="0" max="32000" placeholder="0 = 1000" data-i18n-placeholder="textMaxOutputPlaceholder">
+                    </div>
+                    <div class="form-group inline-group" style="margin-bottom: 0;">
+                      <label>
+                        <input type="checkbox" id="cfg-cascade-enabled"> <span data-i18n="cascadeEnabledLabel">2B/4B カスケードを有効化（VRAM 12GB 以上 または CPU 環境・RAM 16GB 以上推奨・2B と 4B の 2 モデルを使用・既定 OFF）</span>
+                      </label>
+                    </div>
+                    <div id="cascade-models-box" class="cascade-models-box">
+                      <small class="cascade-models-hint" data-i18n="cascadeEnabledHint">高速 2B (v8-mini / 約 1.3 GB) と高精度 4B (v8.2 / 約 2.7 GB) の 2 モデルを併用します（合計 約 4.0 GB・既定 OFF）。</small>
+                      <div class="cascade-model-list" id="cascade-model-list">
+                        <div class="cascade-model-row" id="cascade-model-row-fast">
+                          <span class="cascade-model-name" data-i18n="cascadeFastModelLabel">高速 2B (syki-lite v8-mini / 約 1.3 GB)</span>
+                          <span class="cascade-model-badge" id="cascade-fast-status" data-i18n="localCheckingStatus">確認中...</span>
+                        </div>
+                        <div class="cascade-model-row" id="cascade-model-row-strong">
+                          <span class="cascade-model-name" data-i18n="cascadeStrongModelLabel">高精度 4B (syki-lite v8.2 / 約 2.7 GB)</span>
+                          <span class="cascade-model-badge" id="cascade-strong-status" data-i18n="localCheckingStatus">確認中...</span>
+                        </div>
+                      </div>
+                      <div id="cascade-missing-guide" class="cascade-missing-guide hidden" role="status" aria-live="polite" data-i18n="cascadeMissingBothGuide">2B と 4B の両方が必要です（不足分をここからダウンロードできます）。揃うまでは単一モデルで安全に動作します。</div>
+                      <div id="cascade-dl-status" class="cascade-dl-status hidden" role="status" aria-live="polite"></div>
+                      <progress id="cascade-dl-progress" class="hidden" max="100" value="0" aria-label="2B/4B cascade model download progress" data-i18n-aria-label="cascadeProgressLabel" aria-describedby="cascade-dl-status" style="width:100%; height:6px;"></progress>
+                      <div class="cascade-dl-actions">
+                        <button type="button" id="btn-cascade-install-missing" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="cascadeDownloadMissingBothBtn">不足モデルをダウンロード（2B + 4B）</button>
+                        <button type="button" id="btn-cascade-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">キャンセル</button>
+                      </div>
+                      <div id="cascade-local-feedback" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
                     </div>
                   </div>
                 </details>

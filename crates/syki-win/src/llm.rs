@@ -289,6 +289,14 @@ where
     Some(ResolvedVisionOcrConfig { cfg, prompt })
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CascadeLlmConfig {
+    pub enabled: bool,
+    pub fast_endpoint: String,
+    pub strong_endpoint: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmConfig {
@@ -310,6 +318,8 @@ pub struct LlmConfig {
     pub two_stage_json: Option<bool>,
     #[serde(default)]
     pub json_schema: Option<Value>,
+    #[serde(default)]
+    pub cascade: Option<CascadeLlmConfig>,
 }
 
 pub fn default_action_plan_schema() -> Value {
@@ -925,6 +935,67 @@ pub fn query_llm_sync_with_timeout(
     query_llm_sync_with_data_dir(prompt, cfg, timeout, None, None)
 }
 
+fn build_cascade_constraints(cfg: &LlmConfig) -> Vec<syki_core::constraint_verify::Constraint> {
+    if cfg.json_schema.is_some() || cfg.two_stage_json == Some(true) {
+        vec![syki_core::constraint_verify::Constraint::JsonValid]
+    } else {
+        Vec::new()
+    }
+}
+
+fn has_explicit_cascade_endpoints(cascade: &CascadeLlmConfig) -> bool {
+    !cascade.fast_endpoint.trim().is_empty() && !cascade.strong_endpoint.trim().is_empty()
+}
+
+fn should_route_via_cascade(cascade: &CascadeLlmConfig, has_local_cascade_models: bool) -> bool {
+    cascade.enabled && (has_explicit_cascade_endpoints(cascade) || has_local_cascade_models)
+}
+
+fn query_llm_via_cascade(
+    prompt: &str,
+    cfg: &LlmConfig,
+    cascade: &CascadeLlmConfig,
+    timeout: Duration,
+    data_dir: Option<&std::path::Path>,
+) -> Result<String, String> {
+    let (_endpoints_guard, fast_endpoint, strong_endpoint) =
+        if has_explicit_cascade_endpoints(cascade) {
+            (
+                None,
+                resolve_openai_chat_url(cascade.fast_endpoint.trim()),
+                resolve_openai_chat_url(cascade.strong_endpoint.trim()),
+            )
+        } else {
+            let endpoints = crate::lite_sidecar::ensure_cascade_lite_servers(
+                "syki-lite-v8-mini",
+                "syki-lite-v8.2",
+                data_dir,
+            )?;
+            let fast = endpoints.fast_url.clone();
+            let strong = endpoints.strong_url.clone();
+            (Some(endpoints), fast, strong)
+        };
+
+    let constraints = build_cascade_constraints(cfg);
+    let backend = crate::cascade_router::HttpCascadeBackend::new(timeout);
+    let router_cfg = crate::cascade_router::CascadeConfig {
+        fast_endpoint,
+        strong_endpoint,
+        enabled: true,
+    };
+    let max_tokens = cfg.max_tokens.unwrap_or(1024) as usize;
+    let mut sink = |_ev: crate::cascade_router::CascadeEvent<'_>| {};
+    let res = crate::cascade_router::execute_cascade(
+        &router_cfg,
+        &backend,
+        prompt,
+        &constraints,
+        max_tokens,
+        &mut sink,
+    )?;
+    Ok(res.text)
+}
+
 /// Sends a text prompt to the configured LLM endpoint with an optional `data_dir`
 /// for resolving managed `syki-lite://local` sidecar models and an optional `cancel_flag`.
 pub fn query_llm_sync_with_data_dir(
@@ -936,6 +1007,17 @@ pub fn query_llm_sync_with_data_dir(
 ) -> Result<String, String> {
     if is_cancelled(cancel_flag) {
         return Err("cancelled".to_string());
+    }
+
+    if let Some(cascade_cfg) = cfg.cascade.as_ref().filter(|c| c.enabled) {
+        let local_ready = has_explicit_cascade_endpoints(cascade_cfg)
+            || crate::lite_sidecar::has_cascade_lite_models(data_dir);
+        if should_route_via_cascade(cascade_cfg, local_ready) {
+            return query_llm_via_cascade(prompt, cfg, cascade_cfg, timeout, data_dir);
+        }
+        // Safe runtime fallback: when cascade is enabled without explicit endpoints and
+        // either the 2B or 4B managed local model is not yet installed, fall through to
+        // the configured single-model path instead of failing silently or hard-erroring.
     }
 
     let endpoint = resolve_llm_endpoint(cfg, data_dir)?;
@@ -4564,5 +4646,50 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn llm_config_cascade_defaults_to_disabled_and_parses_opt_in() {
+        let plain = LlmConfig::from_json_str(r#"{"model":"syki-lite-v8.2"}"#);
+        assert!(plain.cascade.is_none());
+        assert!(build_cascade_constraints(&plain).is_empty());
+
+        let enabled = LlmConfig::from_json_str(
+            r#"{
+                "model":"syki-lite-v8.2",
+                "twoStageJson":true,
+                "cascade":{"enabled":true,"fastEndpoint":"http://127.0.0.1:8081/v1","strongEndpoint":"http://127.0.0.1:8082/v1"}
+            }"#,
+        );
+        let c = enabled.cascade.as_ref().expect("cascade config");
+        assert!(c.enabled);
+        assert_eq!(c.fast_endpoint, "http://127.0.0.1:8081/v1");
+        assert_eq!(c.strong_endpoint, "http://127.0.0.1:8082/v1");
+        assert_eq!(build_cascade_constraints(&enabled).len(), 1);
+    }
+
+    #[test]
+    fn cascade_routing_falls_back_when_local_models_missing_and_no_explicit_endpoints() {
+        let managed_enabled = CascadeLlmConfig {
+            enabled: true,
+            fast_endpoint: String::new(),
+            strong_endpoint: String::new(),
+        };
+        assert!(!should_route_via_cascade(&managed_enabled, false));
+        assert!(should_route_via_cascade(&managed_enabled, true));
+
+        let explicit_enabled = CascadeLlmConfig {
+            enabled: true,
+            fast_endpoint: "http://127.0.0.1:8081/v1".to_string(),
+            strong_endpoint: "http://127.0.0.1:8082/v1".to_string(),
+        };
+        assert!(should_route_via_cascade(&explicit_enabled, false));
+
+        let disabled = CascadeLlmConfig {
+            enabled: false,
+            fast_endpoint: "http://127.0.0.1:8081/v1".to_string(),
+            strong_endpoint: "http://127.0.0.1:8082/v1".to_string(),
+        };
+        assert!(!should_route_via_cascade(&disabled, true));
     }
 }

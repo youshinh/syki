@@ -359,6 +359,13 @@ pub fn resolve_config_with_defaults(raw_json: &str, hints: &AutoDetectHints) -> 
         set_default_if_missing(whisper, "threads", serde_json::json!(0));
     }
 
+    {
+        let cascade = ensure_object(&mut root, "cascade");
+        set_default_if_missing(cascade, "enabled", serde_json::json!(false));
+        set_default_if_missing(cascade, "fastEndpoint", serde_json::json!(""));
+        set_default_if_missing(cascade, "strongEndpoint", serde_json::json!(""));
+    }
+
     if hints.llm_base_url.is_some() || hints.llm_model.is_some() {
         let text = ensure_object(&mut root, "text");
         if let Some(url) = &hints.llm_base_url {
@@ -526,6 +533,7 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         | "cfBridge"
         | "gitSync"
         | "semantic"
+        | "cascade"
         | "appearance"
         | "general.cloudConsent"
         | "general.toolbarLayout"
@@ -539,6 +547,9 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
 
         "semantic.enabled" => Some(Bool),
         "semantic.model" | "semantic.baseUrl" | "semantic.apiKey" => Some(String),
+
+        "cascade.enabled" => Some(Bool),
+        "cascade.fastEndpoint" | "cascade.strongEndpoint" => Some(String),
 
         "appearance.look" | "appearance.accent" | "appearance.font" => Some(String),
         "appearance.fontSize" => Some(Number),
@@ -900,6 +911,10 @@ mod tests {
         assert_eq!(resolved["voice"]["realtime"]["apiStyle"], "auto");
         assert_eq!(resolved["voice"]["batch"]["apiStyle"], "auto");
         assert_eq!(resolved["whisper"]["threads"], 0);
+
+        assert_eq!(resolved["cascade"]["enabled"], false);
+        assert_eq!(resolved["cascade"]["fastEndpoint"], "");
+        assert_eq!(resolved["cascade"]["strongEndpoint"], "");
 
         assert_eq!(resolved["text"]["baseUrl"], "http://127.0.0.1:11434");
         assert_eq!(resolved["text"]["model"], "qwen3:latest");
@@ -1378,5 +1393,34 @@ mod tests {
                 & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn cascade_config_defaults_and_key_validation_preserve_backward_compat() {
+        let legacy = r#"{"general":{"language":"ja"},"text":{"model":"syki-lite-v8.2"}}"#;
+        let resolved = resolve_config_with_defaults(legacy, &AutoDetectHints::default());
+        assert_eq!(resolved["general"]["language"], "ja");
+        assert_eq!(resolved["text"]["model"], "syki-lite-v8.2");
+        assert_eq!(resolved["cascade"]["enabled"], false);
+        assert_eq!(resolved["cascade"]["fastEndpoint"], "");
+        assert_eq!(resolved["cascade"]["strongEndpoint"], "");
+
+        let mut root = resolved;
+        set_config_value(&mut root, "cascade.enabled", serde_json::json!(true)).unwrap();
+        set_config_value(
+            &mut root,
+            "cascade.fastEndpoint",
+            serde_json::json!("http://127.0.0.1:8081/v1"),
+        )
+        .unwrap();
+        assert_eq!(
+            get_config_value(&root, "cascade.enabled").unwrap(),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            get_config_value(&root, "cascade.fastEndpoint").unwrap(),
+            serde_json::json!("http://127.0.0.1:8081/v1")
+        );
+        assert!(set_config_value(&mut root, "cascade.enabled", serde_json::json!("yes")).is_err());
     }
 }

@@ -7,6 +7,7 @@
 
 #[cfg(feature = "full")]
 pub mod api_host;
+pub mod constraint_verify;
 #[cfg(feature = "full")]
 pub(crate) mod fs_walk;
 pub mod ipc;

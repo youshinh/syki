@@ -574,6 +574,7 @@
       setVal('cfg-system-prompt', (config.text && config.text.systemPrompt) || '');
       setVal('cfg-text-max-output', (config.text && config.text.maxOutputChars > 0) ? config.text.maxOutputChars : '');
       setVal('cfg-fast-max-input', (config.text && config.text.fastMaxInputChars > 0) ? config.text.fastMaxInputChars : '');
+      setChecked('cfg-cascade-enabled', !!(config.cascade && config.cascade.enabled));
       setVal('cfg-force-thinking-input', (config.text && config.text.forceThinkingInputChars > 0) ? config.text.forceThinkingInputChars : '');
       const tf = config.textFast || {};
       setVal('cfg-fast-url', tf.baseUrl || '');

@@ -437,6 +437,242 @@ function isHidden(el, mode) {
     console.log('PASS: startInstall shared handleOperationError feedback, retry, and statusEl fallback');
   }
 
+  // 5. createCascadeModelController: two-model status badges, missing-model guidance, and button labels (JA & EN)
+  for (const lang of ['ja', 'en']) {
+    const env = createTestEnv('classList');
+    const addCascadeEl = (id, tag = 'div', classes = []) => {
+      const el = createMockNode(tag, env.doc, { id, classes });
+      env.byId.set(id, el);
+      return el;
+    };
+    const cEls = {
+      box: addCascadeEl('cascade-models-box', 'div'),
+      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
+      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
+      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
+      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
+      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
+      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
+      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
+      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
+      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
+    };
+    cEls.toggle.checked = false;
+
+    let status = { runtimeInstalled: false, v8MiniInstalled: false, v8_2Installed: false, installing: false };
+    const backend = {
+      getLiteStatus: async () => Object.assign({}, status),
+      installLiteAsync: async () => {},
+      cancelLiteInstall: async () => {},
+    };
+    const ctrl = LocalModelController.createCascadeModelController({
+      elements: {
+        box: 'cascade-models-box',
+        toggle: 'cfg-cascade-enabled',
+        fastStatus: 'cascade-fast-status',
+        strongStatus: 'cascade-strong-status',
+        missingGuide: 'cascade-missing-guide',
+        dlStatus: 'cascade-dl-status',
+        progress: 'cascade-dl-progress',
+        installBtn: 'btn-cascade-install-missing',
+        cancelBtn: 'btn-cascade-cancel',
+        feedback: 'cascade-local-feedback',
+      },
+      nextStepDelayMs: 0,
+    }, env.makeDeps(backend, lang));
+    ctrl.bindButtons();
+
+    // Case A: Both missing, toggle OFF -> button shown (2B + 4B), missing guide hidden
+    await ctrl.refresh();
+    assert.strictEqual(cEls.fastStatus.classList.contains('is-missing'), true);
+    assert.strictEqual(cEls.strongStatus.classList.contains('is-missing'), true);
+    assert.strictEqual(cEls.installBtn.classList.contains('hidden'), false);
+    assert.ok(cEls.installBtn.textContent.includes('2B + 4B'), `both missing button label (${lang})`);
+    assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), true, 'guide hidden while toggle is OFF');
+
+    // Enabling cascade toggle while models are missing immediately shows guidance
+    cEls.toggle.checked = true;
+    cEls.toggle.dispatchEvent({ type: 'change' });
+    assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), false, `guide visible when toggle ON and missing (${lang})`);
+    assert.ok(cEls.missingGuide.textContent.includes('2B') && cEls.missingGuide.textContent.includes('4B'));
+
+    // Case B: Only 4B installed -> button targets missing 2B
+    status = { runtimeInstalled: true, v8MiniInstalled: false, v8_2Installed: true, installing: false };
+    await ctrl.refresh();
+    assert.strictEqual(cEls.fastStatus.classList.contains('is-missing'), true);
+    assert.strictEqual(cEls.strongStatus.classList.contains('is-installed'), true);
+    assert.ok(cEls.installBtn.textContent.includes('2B'), `2B-only missing button label (${lang})`);
+    assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), false);
+
+    // Case C: Only 2B installed -> button targets missing 4B
+    status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: false, installing: false };
+    await ctrl.refresh();
+    assert.strictEqual(cEls.fastStatus.classList.contains('is-installed'), true);
+    assert.strictEqual(cEls.strongStatus.classList.contains('is-missing'), true);
+    assert.ok(cEls.installBtn.textContent.includes('4B'), `4B-only missing button label (${lang})`);
+
+    // Case D: Both installed + runtime installed -> button and guide hidden
+    status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: true, installing: false };
+    await ctrl.refresh();
+    assert.strictEqual(cEls.fastStatus.classList.contains('is-installed'), true);
+    assert.strictEqual(cEls.strongStatus.classList.contains('is-installed'), true);
+    assert.strictEqual(cEls.installBtn.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), true);
+  }
+  console.log('PASS: createCascadeModelController status badges, missing-model guidance, and labels (JA/EN)');
+
+  // 6. createCascadeModelController: sequential two-model download (2B -> 4B), progress, cancel, and error retry
+  {
+    const env = createTestEnv('classList');
+    const addCascadeEl = (id, tag = 'div', classes = []) => {
+      const el = createMockNode(tag, env.doc, { id, classes });
+      env.byId.set(id, el);
+      return el;
+    };
+    const cEls = {
+      box: addCascadeEl('cascade-models-box', 'div'),
+      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
+      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
+      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
+      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
+      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
+      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
+      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
+      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
+      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
+    };
+    cEls.toggle.checked = true;
+
+    let status = { runtimeInstalled: false, v8MiniInstalled: false, v8_2Installed: false, installing: false };
+    const installCalls = [];
+    let cancelCalls = 0;
+    let afterChangeCalls = 0;
+    const backend = {
+      getLiteStatus: async () => Object.assign({}, status),
+      installLiteAsync: async (reqId, model, hfToken) => {
+        installCalls.push({ reqId, model, hfToken });
+      },
+      cancelLiteInstall: async () => { cancelCalls++; },
+    };
+    const deps = Object.assign(env.makeDeps(backend, 'ja'), {
+      scheduleNext: (fn) => fn(),
+    });
+    const ctrl = LocalModelController.createCascadeModelController({
+      elements: {
+        box: 'cascade-models-box',
+        toggle: 'cfg-cascade-enabled',
+        fastStatus: 'cascade-fast-status',
+        strongStatus: 'cascade-strong-status',
+        missingGuide: 'cascade-missing-guide',
+        dlStatus: 'cascade-dl-status',
+        progress: 'cascade-dl-progress',
+        installBtn: 'btn-cascade-install-missing',
+        cancelBtn: 'btn-cascade-cancel',
+        feedback: 'cascade-local-feedback',
+      },
+      getHfToken: () => 'hf_test_token',
+      onAfterChange: () => { afterChangeCalls++; },
+    }, deps);
+    ctrl.bindButtons();
+
+    env.setNow(5000);
+    await ctrl.refresh();
+    // Click one-click download button -> starts step 1 (2B v8-mini)
+    cEls.installBtn.onclick();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(installCalls.length, 1);
+    assert.deepStrictEqual(installCalls[0], { reqId: 'cascade_5000_0', model: 'syki-lite-v8-mini', hfToken: 'hf_test_token' });
+    assert.strictEqual(ctrl.getState().downloading, true);
+    assert.strictEqual(cEls.cancelBtn.classList.contains('hidden'), false);
+    assert.strictEqual(cEls.progress.classList.contains('hidden'), false);
+    assert.ok(cEls.dlStatus.textContent.includes('(1/2)'), 'step 1/2 preparing shown');
+
+    // Progress on step 1 -> overallPct = 25%
+    await ctrl.onInstallEvent('cascade_5000_0', 'model', 'progress', 50, 100, '');
+    assert.strictEqual(cEls.progress.value, 25);
+    assert.ok(cEls.dlStatus.textContent.includes('(1/2)'));
+
+    // Unrelated reqId is ignored
+    await ctrl.onInstallEvent('lite_other', 'model', 'completed', 1, 1, '');
+    assert.strictEqual(installCalls.length, 1, 'unrelated reqId must not advance cascade queue');
+
+    // Complete step 1 -> automatically starts step 2 (4B v8.2)
+    env.setNow(6000);
+    status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: false, installing: false };
+    await ctrl.onInstallEvent('cascade_5000_0', 'done', 'completed', 1, 1, '');
+    assert.strictEqual(cEls.fastStatus.classList.contains('is-installed'), true, '2B badge flips to installed after step 1');
+    assert.strictEqual(installCalls.length, 2);
+    assert.deepStrictEqual(installCalls[1], { reqId: 'cascade_6000_1', model: 'syki-lite-v8.2', hfToken: 'hf_test_token' });
+    assert.ok(cEls.dlStatus.textContent.includes('(2/2)'), 'step 2/2 preparing shown');
+
+    // Progress on step 2 (50%) -> overallPct = 75%
+    await ctrl.onInstallEvent('cascade_6000_1', 'model', 'progress', 50, 100, '');
+    assert.strictEqual(cEls.progress.value, 75);
+
+    // Complete step 2 -> finished, toast emitted, button & guide hidden
+    status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: true, installing: false };
+    await ctrl.onInstallEvent('cascade_6000_1', 'done', 'completed', 1, 1, '');
+    assert.strictEqual(ctrl.getState().downloading, false);
+    assert.strictEqual(cEls.progress.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.cancelBtn.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.installBtn.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), true);
+    assert.ok(env.messages.some((m) => m.msg.includes('2B/4B')), 'completion toast displayed');
+    assert.ok(env.getInvalidateCount() >= 1, 'capabilities invalidated after completion');
+    assert.ok(afterChangeCalls >= 2);
+
+    // Cancel & error retry path
+    status = { runtimeInstalled: true, v8MiniInstalled: false, v8_2Installed: true, installing: false };
+    await ctrl.refresh();
+    env.setNow(7000);
+    await ctrl.startInstallMissing();
+    assert.strictEqual(installCalls.length, 3);
+    cEls.cancelBtn.onclick();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(cancelCalls, 1);
+    await ctrl.onInstallEvent('cascade_7000_0', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(ctrl.getState().downloading, false);
+    assert.strictEqual(cEls.installBtn.classList.contains('hidden'), false);
+
+    // Error shows inline retry strip that retries missing model
+    env.setNow(8000);
+    await ctrl.startInstallMissing();
+    await ctrl.onInstallEvent('cascade_8000_0', 'model', 'error', 0, 0, 'network timeout');
+    assert.strictEqual(ctrl.getState().downloading, false);
+    const retryBtn = findByClass(cEls.feedback, 'model-error-retry-btn');
+    assert.ok(retryBtn, 'inline retry button rendered on cascade error');
+    env.setNow(9000);
+    retryBtn.click();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(installCalls.length, 5);
+    assert.strictEqual(installCalls[4].model, 'syki-lite-v8-mini');
+    console.log('PASS: createCascadeModelController sequential 2B->4B download, cancel, and error retry');
+  }
+
+  // 7. Static wiring & copy check for cascade two-model settings UI
+  {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const modalHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+    for (const id of [
+      'cfg-cascade-enabled',
+      'cascade-models-box',
+      'cascade-fast-status',
+      'cascade-strong-status',
+      'cascade-missing-guide',
+      'cascade-dl-progress',
+      'btn-cascade-install-missing',
+      'btn-cascade-cancel',
+    ]) {
+      assert.ok(modalHtml.includes(`id="${id}"`), `settings-modal.html contains #${id}`);
+    }
+    const jaLabel = I18N.ja.cascadeEnabledLabel || '';
+    const enLabel = I18N.en.cascadeEnabledLabel || '';
+    assert.ok(jaLabel.includes('12GB') && jaLabel.includes('16GB') && jaLabel.includes('2B') && jaLabel.includes('4B') && jaLabel.includes('OFF'), 'ja cascade label covers VRAM/CPU/2B+4B/OFF');
+    assert.ok(enLabel.includes('12GB') && enLabel.includes('16GB') && enLabel.includes('2B') && enLabel.includes('4B') && enLabel.includes('OFF'), 'en cascade label covers VRAM/CPU/2B+4B/OFF');
+    console.log('PASS: cascade settings HTML wiring and JA/EN recommendation copy');
+  }
+
   console.log('All local_model_controller tests passed.');
 })().catch((err) => {
   console.error(err);
