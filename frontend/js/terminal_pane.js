@@ -1180,6 +1180,13 @@
       return interpolateTemplate(text, params);
     }
 
+    function getLoopRoleLabel(phase, isEn) {
+      if (phase === 'checker') {
+        return t('agentLoopRoleChecker', isEn ? 'Reviewer' : '検証');
+      }
+      return t('agentLoopRoleMaker', isEn ? 'Worker' : '実行');
+    }
+
     function notifyUser(msg, ms, opts) {
       if (!msg) return;
       if (typeof d.showMessage === 'function') {
@@ -1350,12 +1357,17 @@
           return;
         }
         resetSessionStepState(s);
+        const checkerRole = getLoopRoleLabel('checker', isEn);
         onCheckerVerdict(
           loop,
           'FAIL',
-          isEn
-            ? 'Checker returned to idle without outputting a VERDICT'
-            : 'CheckerがVERDICTを出力せず待機状態に戻りました'
+          t(
+            'agentLoopReasonCheckerIdle',
+            isEn
+              ? '{role} returned to idle without a pass/fail decision'
+              : '{role}が判定結果を出力せず待機状態に戻りました',
+            { role: checkerRole }
+          )
         );
       }, idleMs);
     }
@@ -1550,12 +1562,28 @@
         const s = sessions.find((item) => item.id === id);
         if (!s) return;
         s.running = false;
+        s.restarting = false;
         s.exitCode = code;
         s.exitError = errMsg || '';
         flushSessionReady(s, false);
         if (s.term) {
-          const msg = errMsg ? ` (${errMsg})` : '';
-          s.term.write(`\r\n\x1b[2m[process exited with code ${code}${msg}]\x1b[0m\r\n`);
+          const isUiEn = getControllerLang() === 'en';
+          const exitNotice = errMsg
+            ? t(
+                'agentPtyExitedWithError',
+                isUiEn
+                  ? 'Process exited with code {code} ({detail}). Press Enter to restart.'
+                  : 'プロセスが終了しました (終了コード {code}: {detail})。Enter キーで再起動します。',
+                { code, detail: errMsg }
+              )
+            : t(
+                'agentPtyExited',
+                isUiEn
+                  ? 'Process exited with code {code}. Press Enter to restart.'
+                  : 'プロセスが終了しました (終了コード {code})。Enter キーで再起動します。',
+                { code }
+              );
+          s.term.write(`\r\n\x1b[2m[${exitNotice}]\x1b[0m\r\n`);
         }
         const makerLoop = findActiveLoopBySession(s.id, 'maker');
         if (makerLoop && !makerLoop.transitioning) {
@@ -1564,10 +1592,15 @@
             onMakerCompleted(makerLoop, 'exit');
           } else {
             const isEn = resolveAgentLang(makerLoop, getControllerLang(), doc) === 'en';
+            const makerRole = getLoopRoleLabel('maker', isEn);
             makerLoop.phase = 'failed';
-            makerLoop.statusText = isEn
-              ? `Maker exited unexpectedly (exit ${code})`
-              : `Maker異常終了 (exit ${code})`;
+            makerLoop.statusText = t(
+              'agentLoopStatusMakerExitedCode',
+              isEn
+                ? '{role} exited unexpectedly (exit {code})'
+                : '{role}が予期せず終了しました (終了コード {code})',
+              { role: makerRole, code }
+            );
             clearLoopTimers(makerLoop);
             releaseLoopBuffers(makerLoop);
             notifyLoopChange(makerLoop);
@@ -1578,14 +1611,17 @@
             const isEn = resolveAgentLang(checkerLoop, getControllerLang(), doc) === 'en';
             if (checkerLoop.stopRequested) {
               checkerLoop.phase = 'stopped';
-              checkerLoop.statusText = isEn
-                ? `Stopped safely by user (${checkerLoop.round}/${checkerLoop.maxRounds})`
-                : `ユーザーにより安全中断 (${checkerLoop.round}/${checkerLoop.maxRounds})`;
+              checkerLoop.statusText = formatUserStoppedStatus(checkerLoop, isEn);
             } else {
+              const checkerRole = getLoopRoleLabel('checker', isEn);
               checkerLoop.phase = 'failed';
-              checkerLoop.statusText = isEn
-                ? `Checker exited before verdict (exit ${code})`
-                : `Checker判定前に終了 (exit ${code})`;
+              checkerLoop.statusText = t(
+                'agentLoopStatusCheckerExitedCode',
+                isEn
+                  ? '{role} exited before completing review (exit {code})'
+                  : '{role}が判定前に終了しました (終了コード {code})',
+                { role: checkerRole, code }
+              );
             }
             clearLoopTimers(checkerLoop);
             releaseLoopBuffers(checkerLoop);
@@ -2446,14 +2482,6 @@
         throw new Error('PTY backend unavailable');
       }
 
-      if (o.explicitId) {
-        const deadIdx = sessions.findIndex((s) => s.id === o.explicitId && !s.running);
-        if (deadIdx >= 0) {
-          disposeSessionView(sessions[deadIdx]);
-          sessions.splice(deadIdx, 1);
-        }
-      }
-
       const wrap = doc.createElement('div');
       wrap.className = 'agent-term-instance';
       stageEl.appendChild(wrap);
@@ -2631,6 +2659,7 @@
         dir: info.dir || dir || '',
         cliSessionId: info.cliSessionId || o.cliSessionId || '',
         running: true,
+        restarting: false,
         exitCode: null,
         exitError: '',
         hasOutput: false,
@@ -2645,10 +2674,34 @@
         fitAddon,
         wrapEl: wrap
       };
-      sessions.push(session);
+      const deadIdx = o.explicitId
+        ? sessions.findIndex((s) => s.id === o.explicitId && !s.running)
+        : -1;
+      if (deadIdx >= 0) {
+        disposeSessionView(sessions[deadIdx]);
+        sessions.splice(deadIdx, 1, session);
+      } else {
+        sessions.push(session);
+      }
 
       term.onData((str) => {
-        if (!session.running) return;
+        if (!session.running) {
+          if (str !== '\r' && str !== '\n') return;
+          if (session.restarting) return;
+          session.restarting = true;
+          startSession(session.preset, session.dir, {
+            explicitId: session.id,
+            label: session.label || '',
+            cliSessionId: session.cliSessionId || ''
+          }).then((restarted) => {
+            if (!restarted) session.restarting = false;
+          }).catch((err) => {
+            session.restarting = false;
+            const classified = classifyStartupError(err, session.preset, t);
+            notifyUser(classified.message, 4500, { important: true });
+          });
+          return;
+        }
         backend.ptyWrite(session.id, encodeUtf8Base64(str));
       });
 
@@ -2658,6 +2711,11 @@
           const isCtrl = !!(e.ctrlKey || e.metaKey);
           const key = String(e.key || '').toLowerCase();
           const code = String(e.code || '');
+          if (!session.running && (e.key === 'Enter' || code === 'Enter' || code === 'NumpadEnter')) {
+            if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
+              return false;
+            }
+          }
           // Release host exit shortcuts so xterm.js does not swallow them or emit raw escape sequences to the PTY.
           if (isCtrl && e.altKey && !e.shiftKey && (code === 'KeyT' || key === 't')) {
             return false;
@@ -2757,9 +2815,13 @@
           loop.stopRequested = true;
           loop.transitionGen = (loop.transitionGen || 0) + 1;
           loop.phase = 'stopped';
-          loop.statusText = isEn
-            ? `Stopped: session closed (${loop.round}/${loop.maxRounds})`
-            : `セッション終了により中断 (${loop.round}/${loop.maxRounds})`;
+          loop.statusText = t(
+            'agentLoopStatusStoppedSessionClosed',
+            isEn
+              ? 'Stopped: session closed ({round}/{max})'
+              : 'セッション終了により中断 ({round}/{max})',
+            { round: loop.round, max: loop.maxRounds }
+          );
           clearLoopTimers(loop);
           releaseLoopBuffers(loop);
           notifyLoopChange(loop);
@@ -3108,31 +3170,60 @@
 
     function formatTransitionFailureStatus(config, targetSess, isEn, isSendFailure) {
       const hasExitCode = targetSess && targetSess.exitCode !== null && targetSess.exitCode !== undefined;
+      const role = config.roleLabel || getLoopRoleLabel(config.phase, isEn);
       if (hasExitCode) {
         if (config.phase === 'checker') {
-          return isEn
-            ? `Checker exited before verdict (exit ${targetSess.exitCode})`
-            : `Checker判定前に終了 (exit ${targetSess.exitCode})`;
+          return t(
+            'agentLoopStatusCheckerExitedCode',
+            isEn
+              ? '{role} exited before completing review (exit {code})'
+              : '{role}が判定前に終了しました (終了コード {code})',
+            { role, code: targetSess.exitCode }
+          );
         }
-        return isEn
-          ? `Maker exited unexpectedly (exit ${targetSess.exitCode})`
-          : `Maker異常終了 (exit ${targetSess.exitCode})`;
+        return t(
+          'agentLoopStatusMakerExitedCode',
+          isEn
+            ? '{role} exited unexpectedly (exit {code})'
+            : '{role}が予期せず終了しました (終了コード {code})',
+          { role, code: targetSess.exitCode }
+        );
       }
       if (isSendFailure) {
-        return isEn
-          ? `${config.roleLabel} prompt send failed`
-          : `${config.roleLabel}プロンプト送信失敗`;
+        return t(
+          'agentLoopStatusSendFailed',
+          isEn
+            ? '{role} prompt send failed'
+            : '{role}へのプロンプト送信に失敗しました',
+          { role }
+        );
       }
       if (config.phase === 'checker') {
-        return isEn ? 'Checker exited before verdict' : 'Checker判定前に終了';
+        return t(
+          'agentLoopStatusCheckerExited',
+          isEn
+            ? '{role} exited before completing review'
+            : '{role}が判定前に終了しました',
+          { role }
+        );
       }
-      return isEn ? 'Maker exited unexpectedly' : 'Maker異常終了';
+      return t(
+        'agentLoopStatusMakerExited',
+        isEn
+          ? '{role} exited unexpectedly'
+          : '{role}が予期せず終了しました',
+        { role }
+      );
     }
 
     function formatUserStoppedStatus(loop, isEn) {
-      return isEn
-        ? `Stopped safely by user (${loop.round}/${loop.maxRounds})`
-        : `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
+      return t(
+        'agentLoopStatusStoppedByUser',
+        isEn
+          ? 'Stopped safely by user ({round}/{max})'
+          : 'ユーザーにより安全中断 ({round}/{max})',
+        { round: loop.round, max: loop.maxRounds }
+      );
     }
 
     function finalizeLoopTerminalState(loop, phase, statusText, opts) {
@@ -3226,9 +3317,16 @@
         finalizeLoopTerminalState(
           loop,
           'failed',
-          isEn
-            ? `${config.roleLabel} start failed: ${err && err.message ? err.message : 'unknown'}`
-            : `${config.roleLabel}起動失敗: ${err && err.message ? err.message : 'unknown'}`,
+          t(
+            'agentLoopStatusStartFailed',
+            isEn
+              ? '{role} start failed: {detail}'
+              : '{role}の起動に失敗しました: {detail}',
+            {
+              role: config.roleLabel || getLoopRoleLabel(config.phase, isEn),
+              detail: err && err.message ? err.message : 'unknown'
+            }
+          ),
           { clearTransitioning: true }
         );
         return;
@@ -3271,12 +3369,22 @@
     async function dispatchMakerRound(loop) {
       if (!loop) return;
       const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
+      const makerRole = getLoopRoleLabel('maker', isEn);
       await transitionLoopPhase(loop, {
         phase: 'maker',
-        roleLabel: 'Maker',
-        statusText: isEn
-          ? `${loop.round}/${loop.maxRounds} Maker running (${loop.makerPreset})`
-          : `${loop.round}/${loop.maxRounds} Maker実行中 (${loop.makerPreset})`,
+        roleLabel: makerRole,
+        statusText: t(
+          'agentLoopStatusMakerRunning',
+          isEn
+            ? '{round}/{max} {role} running ({preset})'
+            : '{round}/{max} {role}中 ({preset})',
+          {
+            round: loop.round,
+            max: loop.maxRounds,
+            role: makerRole,
+            preset: loop.makerPreset
+          }
+        ),
         preset: loop.makerPreset,
         sessionLabel: `Loop ${loop.round}/${loop.maxRounds}`,
         sessionIdKey: 'makerSessionId',
@@ -3291,14 +3399,24 @@
     async function onMakerCompleted(loop, via) {
       if (!loop || loop.phase !== 'maker' || loop.transitioning) return;
       const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
+      const checkerRole = getLoopRoleLabel('checker', isEn);
       await transitionLoopPhase(loop, {
         phase: 'checker',
-        roleLabel: 'Checker',
-        statusText: isEn
-          ? `${loop.round}/${loop.maxRounds} Checker verifying (${loop.checkerPreset})`
-          : `${loop.round}/${loop.maxRounds} Checker検証中 (${loop.checkerPreset})`,
+        roleLabel: checkerRole,
+        statusText: t(
+          'agentLoopStatusCheckerVerifying',
+          isEn
+            ? '{round}/{max} {role} verifying ({preset})'
+            : '{round}/{max} {role}中 ({preset})',
+          {
+            round: loop.round,
+            max: loop.maxRounds,
+            role: checkerRole,
+            preset: loop.checkerPreset
+          }
+        ),
         preset: loop.checkerPreset,
-        sessionLabel: 'Checker',
+        sessionLabel: checkerRole,
         sessionIdKey: 'checkerSessionId',
         findSession: (s) => s.id === loop.checkerSessionId && s.running && s.id !== loop.makerSessionId,
         buildPrompt: () => buildCheckerPrompt(loop, loop.gateCmd, loop.lastMakerOutput || '', loop.round, loop.maxRounds)
@@ -3353,15 +3471,22 @@
         finalizeLoopTerminalState(
           loop,
           'done',
-          isEn
-            ? `PASS (approved on round ${loop.round}/${loop.maxRounds})`
-            : `PASS (${loop.round}/${loop.maxRounds}回目で承認済み)`,
+          t(
+            'agentLoopStatusApproved',
+            isEn
+              ? 'Approved (round {round}/{max})'
+              : '承認済み ({round}/{max}回目)',
+            { round: loop.round, max: loop.maxRounds }
+          ),
           { clearTimers: false }
         );
         return;
       }
       const cleanReason = String(reason || '').trim()
-        || (isEn ? 'Verification test or criteria not met' : '検収テストまたは評価軸が未達成');
+        || t(
+          'agentLoopReasonVerificationFailed',
+          isEn ? 'Verification test or criteria not met' : '検収テストまたは評価軸が未達成'
+        );
       loop.failedMemory.push(isEn ? `[Round ${loop.round} FAIL] ${cleanReason}` : `[${loop.round}回目NG] ${cleanReason}`);
       if (loop.stopRequested) {
         finalizeLoopTerminalState(loop, 'stopped', formatUserStoppedStatus(loop, isEn), { clearTimers: false });
@@ -3371,9 +3496,13 @@
         finalizeLoopTerminalState(
           loop,
           'failed',
-          isEn
-            ? `Max rounds reached (${loop.round}/${loop.maxRounds} FAIL)`
-            : `上限到達 (${loop.round}/${loop.maxRounds} FAIL)`,
+          t(
+            'agentLoopStatusMaxRounds',
+            isEn
+              ? 'Max rounds reached ({round}/{max})'
+              : '上限回数に到達しました ({round}/{max})',
+            { round: loop.round, max: loop.maxRounds }
+          ),
           { clearTimers: false }
         );
         return;
@@ -3452,9 +3581,12 @@
           checkerSessionId: '',
           makerPreset: makerPreset || 'shell',
           checkerPreset: 'shell',
-          statusText: isEnLoop
-            ? 'No available AI agent (agy / codex / claude) found'
-            : '利用可能な AI エージェント (agy / codex / claude) が見つかりません'
+          statusText: t(
+            'agentLoopStatusNoAiAgent',
+            isEnLoop
+              ? 'No available AI agent (agy / codex / claude) found'
+              : '利用可能な AI エージェント (agy / codex / claude) が見つかりません'
+          )
         });
         loops.set(loopId, failedLoop);
         notifyLoopChange(failedLoop);
@@ -3502,7 +3634,11 @@
         workDir,
         worktreePath,
         gateCmd,
-        statusText: isEnLoop ? `${startRound}/${maxRounds} preparing` : `${startRound}/${maxRounds} 準備中`,
+        statusText: t(
+          'agentLoopStatusPreparing',
+          isEnLoop ? '{round}/{max} preparing' : '{round}/{max} 準備中',
+          { round: startRound, max: maxRounds }
+        ),
         stopRequested: false,
         pendingInstructionUpdate: false,
         transitioning: false,
@@ -3526,9 +3662,13 @@
       loop.stopRequested = true;
       loop.transitionGen = (loop.transitionGen || 0) + 1;
       if (!immediateInterrupt) {
-        loop.statusText = isEn
-          ? `Stopping after round ${loop.round}/${loop.maxRounds}`
-          : `停止予約中 (${loop.round}/${loop.maxRounds} 完了後停止)`;
+        loop.statusText = t(
+          'agentLoopStatusStoppingAfterRound',
+          isEn
+            ? 'Stopping after round {round}/{max}'
+            : '停止予約中 ({round}/{max} 完了後停止)',
+          { round: loop.round, max: loop.maxRounds }
+        );
         if (loop.transitioning) {
           wakeLoopReady(loop);
         }
@@ -3546,9 +3686,13 @@
         }
       }
       loop.phase = 'stopped';
-      loop.statusText = isEn
-        ? `Stopped immediately (${loop.round}/${loop.maxRounds})`
-        : `即時中断 (${loop.round}/${loop.maxRounds})`;
+      loop.statusText = t(
+        'agentLoopStatusStoppedImmediately',
+        isEn
+          ? 'Stopped immediately ({round}/{max})'
+          : '即時中断 ({round}/{max})',
+        { round: loop.round, max: loop.maxRounds }
+      );
       wakeLoopReady(loop);
       releaseLoopBuffers(loop);
       notifyLoopChange(loop);
@@ -4163,10 +4307,19 @@
       syncHarnessLoopToNote(loop);
       if (win.TaskManager) {
         const taskId = `harness-${loop.id}`;
-        const role = loop.phase === 'checker' ? 'Checker' : 'Maker';
+        const role = loop.phase === 'checker'
+          ? t('agentLoopRoleChecker', 'Reviewer')
+          : t('agentLoopRoleMaker', 'Worker');
         const badgeText = loop.stopRequested && (loop.phase === 'maker' || loop.phase === 'checker')
-          ? `Stopping ${loop.round}/${loop.maxRounds}`
-          : `Loop ${loop.round}/${loop.maxRounds} · ${role}`;
+          ? t('agentLoopBadgeStopping', 'Stopping {round}/{max}', {
+              round: loop.round,
+              max: loop.maxRounds
+            })
+          : t('agentLoopBadgeActive', 'Loop {round}/{max} · {role}', {
+              round: loop.round,
+              max: loop.maxRounds,
+              role
+            });
         const onJumpNote = () => { openNoteForLoopJump(loop); };
         const onOpenPane = async () => {
           if (typeof cfg.openAgentPane === 'function') await cfg.openAgentPane();
@@ -4472,8 +4625,8 @@
       let badgeText = '';
       if (runningLoop) {
         const roleLabel = runningLoop.phase === 'checker'
-          ? t('agentLoopRoleChecker', 'Checker')
-          : t('agentLoopRoleMaker', 'Maker');
+          ? t('agentLoopRoleChecker', 'Reviewer')
+          : t('agentLoopRoleMaker', 'Worker');
         badgeText = runningLoop.stopRequested
           ? t('agentLoopBadgeStopping', 'Stopping {round}/{max}', {
               round: runningLoop.round,
