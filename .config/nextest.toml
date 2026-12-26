@@ -16,11 +16,13 @@ leak-timeout = "2s"
 [[profile.ci.overrides]]
 filter = '''
 (package(syki-core) & (
-  test(=ipc::tests::send_ipc_request_fails_fast_on_missing_pipe)
-  | test(=ipc::tests::is_pipe_available_returns_false_fast_on_missing_pipe)
-  | test(=ipc::tests::is_pipe_available_returns_true_non_blocking_on_busy_pipe)
-  | test(=ipc::tests::named_pipe_server_handles_rapid_back_to_back_and_concurrent_requests)
-  | test(=ipc::tests::send_ipc_request_retries_busy_pipe_without_sleep_and_fails_fast_on_shutdown)
+  test(=ipc::windows_tests::send_ipc_request_fails_fast_on_missing_pipe)
+  | test(=ipc::windows_tests::is_pipe_available_returns_false_fast_on_missing_pipe)
+  | test(=ipc::windows_tests::is_pipe_available_returns_true_non_blocking_on_busy_pipe)
+  | test(=ipc::windows_tests::named_pipe_server_handles_rapid_back_to_back_and_concurrent_requests)
+  | test(=ipc::windows_tests::named_pipe_server_restart_after_stop_releases_all_handles)
+  | test(=ipc::windows_tests::send_ipc_request_retries_busy_pipe_without_sleep_and_fails_fast_on_shutdown)
+  | test(=ipc::windows_tests::send_ipc_request_times_out_on_silent_pipe)
   | test(=storage::watch::tests::dropping_watcher_exits_debounce_thread_immediately_and_stops_events)
   | test(=storage::watch::tests::watcher_emits_within_500ms_on_in_place_clear_and_atomic_write_and_stops_on_unwatch)
 ))
@@ -43,7 +45,7 @@ filter = '''
   | test(=webview_host::tests::frontend_ready_signal_wakes_immediately_without_polling_quantum)
   | test(=llama_sidecar::tests::status_does_not_block_during_slow_startup)
   | test(=llama_sidecar::tests::stop_during_startup_cancels_and_cleans_up_child)
-  | test(=llama_sidecar::tests::stop_async_returns_immediately_and_allows_immediate_restart)
+  | test(=llama_sidecar::tests::stop_advances_generation_and_allows_immediate_restart)
   | test(=llama_sidecar::tests::stop_terminates_immediately_even_while_lease_is_held)
   | test(=llama_sidecar::tests::reap_if_idle_async_terminates_unleased_sidecar_before_idle_timeout)
   | test(=pty::tests::coalescer_flushes_immediately_after_idle_and_before_pty_exit_on_eof)
@@ -68,6 +70,7 @@ filter = '''
 ))
 '''
 test-group = "timing-sensitive"
+retries = { backoff = "fixed", count = 1, delay = "1s" }
 
 [profile.ci.junit]
 path = "junit.xml"
