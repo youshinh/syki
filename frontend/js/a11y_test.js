@@ -4301,6 +4301,311 @@ console.log('a11y_test: all assertions passed');
         }
 
         console.log('PASS: shared floatingBarCoordinator lifecycle verified for Find, Ask, and Command bars.');
+
+        // 25d. deferredHostState bridge integration: wire app.js and deferred_llm_bars.js through real deferredHostState descriptors (no direct floatingBarCoordinator injection)
+        {
+          const gsStart = appSrc.indexOf('  const _gs = ');
+          const hostStateStart = appSrc.indexOf('  const deferredHostState = Object.defineProperties({}, {', gsStart);
+          const hostStateEnd = appSrc.indexOf('\n  });', hostStateStart);
+          assert.ok(gsStart !== -1 && hostStateStart !== -1 && hostStateEnd !== -1, 'should locate deferredHostState in app.js');
+          const hostStateSrc = appSrc.slice(gsStart, hostStateEnd + '\n  });'.length);
+
+          function makeBridgedCoordinatorHarness() {
+            const findBar = makeSimpleEl('find-replace-bar', ['hidden']);
+            const replaceRow = makeSimpleEl('replace-row', ['hidden']);
+            const btnToggleReplace = makeSimpleEl('btn-toggle-replace', [], { 'aria-expanded': 'false', 'aria-controls': 'replace-row' });
+            const findInput = makeSimpleEl('find-input');
+            const replaceInput = makeSimpleEl('replace-input');
+            const askBar = makeSimpleEl('inline-prompt-bar', ['hidden']);
+            const askInput = makeSimpleEl('inline-prompt-input');
+            const cliBar = makeSimpleEl('cli-filter-bar', ['hidden']);
+            const cliInput = makeSimpleEl('cli-filter-input');
+            const cliPreview = makeSimpleEl('cli-filter-preview', ['hidden']);
+            const btnCliExpand = makeSimpleEl('btn-cli-filter-expand', [], { 'aria-expanded': 'false', 'aria-controls': 'cli-filter-preview' });
+            const editor = makeSimpleEl('editor');
+            editor.value = 'hello world';
+            editor.selectionStart = 0;
+            editor.selectionEnd = 5;
+            editor.setSelectionRange = (s, e) => { editor.selectionStart = s; editor.selectionEnd = e; };
+            findBar.contains = (el) => el === findInput || el === replaceInput || el === findBar;
+
+            const focusLog = [];
+            const doc = { activeElement: editor };
+            const trackFocus = (el, name) => {
+              el.focus = function () {
+                this.focused = true;
+                doc.activeElement = el;
+                focusLog.push(name);
+              };
+            };
+            trackFocus(findInput, 'findInput');
+            trackFocus(replaceInput, 'replaceInput');
+            trackFocus(askInput, 'askInput');
+            trackFocus(cliInput, 'cliInput');
+            trackFocus(editor, 'editor');
+
+            const messages = [];
+            const cliCallbacks = new Map();
+            let pendingCliResolve = null;
+
+            const win = {
+              FindReplaceEngine: {},
+              ScrapQuote: {},
+              ChromeOverlay: { bottomLayout: { notifyClose: () => {}, recalculate: () => {} } },
+              __cliCallbacks: cliCallbacks,
+              __aiCliGenCallbacks: new Map(),
+              backend: {
+                cancelCommandFilter: () => {},
+                runCommandFilterAsync: (id) => {
+                  pendingCliResolve = (res, err) => {
+                    const cb = cliCallbacks.get(id);
+                    cliCallbacks.delete(id);
+                    if (cb) cb(res, err);
+                  };
+                  return Promise.resolve({ allowed: true });
+                },
+                generateCliCommandAsync: () => {}
+              }
+            };
+
+            const sandbox = {
+              window: win,
+              document: doc,
+              localStorage: { getItem: () => null, setItem: () => {} },
+              Date,
+              Object,
+              Map,
+              findBarEpoch: 0,
+              replaceRow,
+              btnToggleReplace,
+              replaceInput,
+              previewPane: makeSimpleEl('preview-pane', ['hidden']),
+              inlinePromptTarget: makeSimpleEl('inline-prompt-target'),
+              inlinePromptHint: makeSimpleEl('inline-prompt-hint'),
+              inlinePromptDiagramSetup: makeSimpleEl('inline-prompt-diagram-setup', ['hidden']),
+              inlinePromptDiagramScope: makeSimpleEl('inline-prompt-diagram-scope', ['hidden']),
+              inlinePromptBarBound: true,
+              inlinePromptBarA11y: null,
+              askErrorShown: false,
+              askConsentShown: false,
+              askDraft: null,
+              ASK_DRAFT_MS: 600000,
+              btnCliFilterExpand: btnCliExpand,
+              cliFilterBarBound: true,
+              cliFilterBarA11y: null,
+              isCliFilterRunning: false,
+              isAiCliGenerating: false,
+              activeCliReqId: null,
+              activeAiCliGenReqId: null,
+              barVoice: { busy: () => false, refresh: () => {}, cancel: () => {} },
+              config: {
+                general: { language: 'en' },
+                text: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' },
+                cli: { openResultInNewTab: false, resultPlacement: 'replace', openErrorInNewTab: false }
+              },
+              liteDownloading: false,
+              diagramModelInstalled: true,
+              isPreviewMode: false,
+              findMatches: [],
+              findSearchedText: null,
+              currentMatchIndex: -1,
+              ensureFeature: async () => {},
+              ensureModalHydrated: async () => findBar,
+              bindFindReplaceBarOnce: () => {},
+              ensureCliFilterBarHydrated: async () => cliBar,
+              getSearchSeed: () => '',
+              togglePreview: async () => {},
+              syncFindScopeIndicator: () => {},
+              searchMatches: () => {},
+              cancelPendingSearch: () => {},
+              hideFindMark: () => {},
+              clearEditorFindHighlights: () => {},
+              clearPreviewFindHighlights: () => {},
+              clearFindCountError: () => {},
+              isPreviewFindActive: () => false,
+              getActiveEditor: () => editor,
+              getActiveTab: () => ({ id: 'tab-1', path: 'notes/demo.md', content: editor.value }),
+              getTab: () => ({ id: 'tab-1', path: 'notes/demo.md', content: editor.value }),
+              getTabIdForEditor: () => 'tab-1',
+              editorForTab: () => editor,
+              followAskBarToActiveTab: () => {},
+              positionCliBar: () => { win.ChromeOverlay.bottomLayout.recalculate(); },
+              dockPanelBar: () => { win.ChromeOverlay.bottomLayout.recalculate(); },
+              clearGhostText: () => {},
+              syncInlineDiagramToggleUi: () => {},
+              syncInlinePromptBadgeA11y: () => {},
+              syncInlinePromptDiagramState: () => {},
+              setInlineLiteInstallUi: () => {},
+              setInlinePromptError: () => {},
+              setInlinePromptConsent: () => {},
+              refreshInlinePromptSuggestions: () => {},
+              isLlmConfigured: () => true,
+              resolveAskTarget: (text, s, e) => ({ kind: 'selection', text: text.slice(s, e), start: s, end: e }),
+              askInsertPos: (_t, _target, e) => e,
+              askTargetLabel: () => 'selection',
+              askBarOutdated: () => false,
+              readCommandBarMode: () => 'cli',
+              refreshCommandPresets: () => {},
+              updateCliFilterBarModeUI: () => {},
+              updateCliFilterPreview: (overrideText) => {
+                cliPreview.textContent = overrideText !== undefined ? overrideText : cliInput.value;
+              },
+              genReqId: (p) => p + '1',
+              borrowedApiKey: () => '',
+              preparePromptWithPiiMaskAsync: async (p) => ({ prompt: p, mappings: [], cancelled: false }),
+              insertTextWithUndo: (text, targetEd) => {
+                const ed = targetEd || editor;
+                ed.focus();
+                ed.value = ed.value.slice(0, ed.selectionStart) + text + ed.value.slice(ed.selectionEnd);
+              },
+              flashGhostDiff: () => {},
+              onEditorInput: () => {},
+              getFormattedDateTime: () => '2026-12-23',
+              createTab: (title, content) => ({ id: 'tab-new', title, content }),
+              selectTab: () => {},
+              showMessage: (msg) => messages.push(msg),
+              t: (k) => k,
+              goErr: (e) => String(e || ''),
+              __initRefs: {
+                findBar, findInput, askBar, askInput, cliBar, cliInput, cliPreview,
+                askBarFade: {
+                  isTyped: () => String(askInput.value || '').trim() !== '',
+                  reset: () => {}, cancel: () => {}, markTyped: () => {}
+                },
+                cliBarFade: {
+                  isTyped: () => String(cliInput.value || '').trim() !== '',
+                  reset: () => {}, cancel: () => {}, markTyped: () => {}
+                }
+              }
+            };
+
+            // Outer app.js lexical bindings bridged via real deferredHostState descriptors,
+            // and inner deferred_llm_bars.js closure reading/writing only through H.state (S).
+            const bridgedCode = [
+              'let floatingBarCoordinator = null;',
+              'let findReplaceBar = __initRefs.findBar;',
+              'let findInput = __initRefs.findInput;',
+              'let inlinePromptBar = __initRefs.askBar;',
+              'let inlinePromptInput = __initRefs.askInput;',
+              'let currentInlinePromptContext = null;',
+              'let suspendedAskBarForFind = false;',
+              'let askBarFade = __initRefs.askBarFade;',
+              'let cliFilterBar = __initRefs.cliBar;',
+              'let cliFilterInput = __initRefs.cliInput;',
+              'let cliFilterPreview = __initRefs.cliPreview;',
+              'let cliBadgeVerdict = "";',
+              'let isAiCliMode = false;',
+              'let cliBarFade = __initRefs.cliBarFade;',
+              'function setCliMode(wantAi) { isAiCliMode = !!wantAi; }',
+              'let resetCliFilterUI = () => {};',
+              'let closeInlinePromptBar = () => {};',
+              'let closeCliFilterBar = () => {};',
+              hostStateSrc,
+              appSrc.slice(reopenErrStart, reopenErrEnd),
+              appSrc.slice(openFindStart, openFindEnd),
+              appSrc.slice(closeFindStart, closeFindEnd),
+              'const deferredMod = (function(H) {',
+              '  const S = H.state;',
+              llmBarsSrc.slice(isAskOpenStart, isAskOpenEnd),
+              llmBarsSrc.slice(openAskStart, openAskEnd),
+              llmBarsSrc.slice(activeWorkStart, activeWorkEnd),
+              llmBarsSrc.slice(closeAskStart, closeAskEnd),
+              llmBarsSrc.slice(cliSyncStart, cliSyncEnd),
+              llmBarsSrc.slice(openCmdStart, openCmdEnd),
+              llmBarsSrc.slice(resetCliStart, resetCliEnd),
+              llmBarsSrc.slice(closeCliStart, closeCliEnd),
+              llmBarsSrc.slice(genAiStart, genAiEnd),
+              llmBarsSrc.slice(regHooksStart, regHooksEnd),
+              '  return { openInlinePromptBarSync, closeInlinePromptBar, openCommandBar, closeCliFilterBar, resetCliFilterUI, executeCliFilter };',
+              '})({ state: deferredHostState });',
+              'resetCliFilterUI = deferredMod.resetCliFilterUI;',
+              'closeInlinePromptBar = deferredMod.closeInlinePromptBar;',
+              'closeCliFilterBar = deferredMod.closeCliFilterBar;',
+              'this.getHostCoordinator = () => floatingBarCoordinator;',
+              'this.deferredHostState = deferredHostState;',
+              'this.openFindBar = openFindBar;',
+              'this.closeFindBar = closeFindBar;',
+              'this.reopenCliFilterAfterError = reopenCliFilterAfterError;',
+              'this.openInlinePromptBar = deferredMod.openInlinePromptBarSync;',
+              'this.openCommandBar = deferredMod.openCommandBar;',
+              'this.executeCliFilter = deferredMod.executeCliFilter;'
+            ].join('\n');
+
+            vm.runInNewContext(bridgedCode, sandbox);
+            return {
+              sandbox, findBar, findInput, askBar, askInput, cliBar, cliInput, editor, doc, focusLog, messages,
+              resolveCli: (res, err) => pendingCliResolve && pendingCliResolve(res, err)
+            };
+          }
+
+          // 25d-1. deferredHostState bridges S.floatingBarCoordinator into app.js lexical binding and exposes S.findInput
+          {
+            const h = makeBridgedCoordinatorHarness();
+            const hostCoord = h.sandbox.getHostCoordinator();
+            assert.ok(hostCoord && typeof hostCoord.prepareOpenFind === 'function', 'app.js lexical floatingBarCoordinator must be populated via deferredHostState setter');
+            assert.strictEqual(h.sandbox.deferredHostState.floatingBarCoordinator, hostCoord, 'deferredHostState.floatingBarCoordinator getter must return live coordinator');
+            assert.strictEqual(h.sandbox.deferredHostState.findInput, h.findInput, 'deferredHostState.findInput getter must return live #find-input');
+
+            // Ask draft -> Find -> Command must stay mutually exclusive (#inline-prompt-bar and #cli-filter-bar never overlap)
+            h.sandbox.openInlinePromptBar();
+            h.askInput.value = 'summarize this note';
+            await h.sandbox.openFindBar(false);
+            assert.strictEqual(hostCoord.isSuspended('ask'), true, 'openFindBar must suspend Ask via bridged coordinator');
+            assert.strictEqual(h.askBar.classList.contains('hidden'), true, 'Ask bar hidden while Find is open');
+            assert.strictEqual(h.findBar.classList.contains('hidden'), false, 'Find bar visible');
+
+            await h.sandbox.openCommandBar('cli');
+            assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Command bar must stay hidden when Ask draft is suspended');
+            assert.strictEqual(h.askBar.classList.contains('hidden'), true, 'Ask bar stays hidden while Find is open');
+            assert.strictEqual(h.messages[h.messages.length - 1], 'askBarHasText', 'Blocked Command bar shows askBarHasText');
+
+            h.sandbox.closeFindBar();
+            assert.strictEqual(h.findBar.classList.contains('hidden'), true, 'Find closes cleanly');
+            assert.strictEqual(h.askBar.classList.contains('hidden'), false, 'Ask restores when Find closes');
+            assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Command bar remains hidden after Ask restores');
+            assert.strictEqual(h.askInput.value, 'summarize this note', 'Ask draft preserved across bridged suspend/restore');
+          }
+
+          // 25d-2. Command draft -> Find -> reopenCliFilterAfterError stays hidden behind Find -> closeFindBar restores Command
+          {
+            const h = makeBridgedCoordinatorHarness();
+            const hostCoord = h.sandbox.getHostCoordinator();
+            await h.sandbox.openCommandBar('cli');
+            h.cliInput.value = 'sort -u';
+            await h.sandbox.openFindBar(false);
+            assert.strictEqual(hostCoord.isSuspended('cmd'), true, 'openFindBar must suspend Command via bridged coordinator');
+            assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Command bar hidden while Find is open');
+
+            h.sandbox.reopenCliFilterAfterError('safe', 'sort -u');
+            assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'reopenCliFilterAfterError must see bridged isSuspended("cmd") === true and keep Command hidden behind Find');
+            assert.strictEqual(h.cliInput.value, 'sort -u', 'reopenCliFilterAfterError preserves command text while suspended');
+
+            h.sandbox.closeFindBar();
+            assert.strictEqual(h.cliBar.classList.contains('hidden'), false, 'closeFindBar restores suspended Command bar via bridged coordinator');
+            assert.strictEqual(h.cliInput.value, 'sort -u', 'Restored Command bar keeps draft intact');
+          }
+
+          // 25d-3. Suspended Command finishing while Find is open refocuses #find-input through deferredHostState.findInput
+          {
+            const h = makeBridgedCoordinatorHarness();
+            const hostCoord = h.sandbox.getHostCoordinator();
+            await h.sandbox.openCommandBar('cli');
+            h.cliInput.value = 'tr a-z A-Z';
+            const execPromise = h.sandbox.executeCliFilter();
+            await Promise.resolve();
+            await h.sandbox.openFindBar(false);
+            assert.strictEqual(hostCoord.isSuspended('cmd'), true, 'Running Command bar suspended behind Find');
+            assert.strictEqual(h.doc.activeElement, h.findInput, 'Focus starts in #find-input');
+
+            h.resolveCli({ exitCode: 0, output: 'HELLO' }, '');
+            await execPromise;
+            assert.strictEqual(hostCoord.isSuspended('cmd'), false, 'Completed Command clears suspended slot');
+            assert.strictEqual(h.cliBar.classList.contains('hidden'), true, 'Completed Command stays hidden');
+            assert.strictEqual(h.doc.activeElement, h.findInput, 'floatingBarCoordinator.focus("find") must refocus #find-input through deferredHostState.findInput');
+          }
+
+          console.log('PASS: deferredHostState bridge integration verified for floatingBarCoordinator and findInput.');
+        }
       }
 
       console.log('PASS: disclosure aria-expanded behavior verified for #btn-toggle-replace and #btn-cli-filter-expand.');
