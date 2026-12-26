@@ -431,6 +431,13 @@ function getVisibleSelRects(ve) {
   ed.value = line;
   flushRaf();
 
+  const kw = '変換候補';
+  const matchStart = line.indexOf(kw);
+  const matchEnd = matchStart + kw.length;
+  ed.setSelectionRange(matchStart, matchEnd);
+  flushRaf();
+  const expectedSelRects = getVisibleSelRects(ve);
+
   // Start IME composition at the start of the line so line 0 renders with _hadComp = true.
   ve._isComposing = true;
   ve._compStart = 0;
@@ -441,23 +448,19 @@ function getVisibleSelRects(ve) {
   const lineEl = ve.getRenderedLineEl(0);
   assert.ok(lineEl && lineEl._hadComp === true, 'Active IME line must set lineEl._hadComp = true');
 
-  const kw = '変換候補';
-  const matchStart = line.indexOf(kw);
-  const matchEnd = matchStart + kw.length;
-  ed.setSelectionRange(matchStart, matchEnd);
   ed.setSearchMatches([{ start: matchStart, end: matchEnd }], 0);
   flushRaf();
 
   assert.equal(getRangeCalls(), 0, 'lineEl._hadComp must skip DOM Range.getClientRects()');
+  assert.equal(getVisibleSelRects(ve).length, 0, 'Active IME composition must hide selection rects');
 
   const findRects = getVisibleFindRects(ve);
-  const selRects = getVisibleSelRects(ve);
-  assert.equal(findRects.length, selRects.length, 'IME line find rect count must match selection');
+  assert.equal(findRects.length, expectedSelRects.length, 'IME line find rect count must match slice geometry');
   assert.ok(findRects.length >= 1);
   for (let i = 0; i < findRects.length; i++) {
-    assert.equal(findRects[i].left, selRects[i].left, `IME rect[${i}] left must match selection`);
-    assert.equal(findRects[i].top, selRects[i].top, `IME rect[${i}] top must match selection`);
-    assert.equal(findRects[i].width, selRects[i].width, `IME rect[${i}] width must match selection`);
+    assert.equal(findRects[i].left, expectedSelRects[i].left, `IME rect[${i}] left must match slice geometry`);
+    assert.equal(findRects[i].top, expectedSelRects[i].top, `IME rect[${i}] top must match slice geometry`);
+    assert.equal(findRects[i].width, expectedSelRects[i].width, `IME rect[${i}] width must match slice geometry`);
   }
 }
 

@@ -3542,27 +3542,194 @@ function parseTranslate3d(transformStr) {
     ve.scheduleRender();
     env.flushRaf();
 
-    // Multi-line selection spanning lines 10..11: compLC.line !== compEndLC.line => after is ''
+    // Multi-line selection spanning lines 10..11: preserves end-line suffix and collapses covered tail line 11
     const selStart = ve.buffer.lineColToOffset(10, 2);
     const selEnd = ve.buffer.lineColToOffset(11, 1);
+    const expectedMergedLine10 = ve.buffer.getLine(10).slice(0, 2) + 'あ' + ve.buffer.getLine(11).slice(1);
     ed.setSelectionRange(selStart, selEnd);
     inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
     inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
     env.flushRaf();
 
     assert.equal(sharedGutterRows[10], expectedCompRows, 'LineGutter.rowsFor array must never be mutated in place');
-    assert.equal(lastVp.rows[10], 1, 'Multi-line selection replacement must measure before + compText with empty after');
-    assert.equal(lastVp.totalRows, 12, 'totalRows must shrink when multi-line selection preedit fits on 1 row');
+    assert.equal(sharedGutterRows[11], 1, 'LineGutter.rowsFor tail line must never be mutated in place');
+    assert.equal(lastVp.rows[10], 1, 'Multi-line selection replacement must measure before + compText + end-line suffix');
+    assert.equal(lastVp.rows[11], 0, 'Covered tail line must collapse to 0 rows during multi-line composition');
+    assert.equal(lastVp.totalRows, 11, 'totalRows must shrink by collapsed tail lines during multi-line composition');
+    const renderedLine10 = ve.getRenderedLineEl(10).childNodes.map((n) => (n.nodeType === 3 ? n.nodeValue : n.textContent)).join('');
+    assert.equal(renderedLine10, expectedMergedLine10, 'Start line must keep end-line trailing suffix during multi-line preedit');
+    assert.equal(ve.getRenderedLineEl(11).style.display, 'none', 'Covered tail line element must be hidden during multi-line composition');
+    assert.equal(ve.getRenderedLineEl(11)._hidden, true, 'Covered tail line element must mark _hidden = true');
 
     // Programmatic host.value reset clears composition override cleanly
     ed.value = baseLines.join('\n');
     env.flushRaf();
     assert.equal(ve.isComposing, false, 'host.value reset must end composition');
     assert.equal(ve._crl, -1, 'host.value reset must clear composition row override');
+    assert.equal(ve._cre, -1, 'host.value reset must clear collapsed composition end line');
+    assert.equal(ve.getRenderedLineEl(11).style.display, '', 'host.value reset must unhide previously collapsed line');
   } finally {
     if (prevLineGutter === undefined) delete global.LineGutter;
     else global.LineGutter = prevLineGutter;
   }
+
+  ve.destroy();
+}
+
+// 31. IME selection overlay hiding & multi-line preedit collapse / restoration
+{
+  const env = createFakeEnv({ padTop: 8, padBottom: 8, padLeft: 10, padRight: 10 });
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+  ed.clientWidth = 260;
+  ed.clientHeight = 240;
+  ve.invalidateMetrics();
+  env.flushRaf();
+
+  const lines = [
+    'AAA_prefix_drop',
+    'BBB_middle_line',
+    'CCC_drop_SUFFIX',
+    'DDD_visible_next',
+    'EEE_final_line'
+  ];
+  ed.value = lines.join('\n');
+  ed.focus();
+
+  let lastVp = null;
+  ve.onViewportChange((vp) => { lastVp = vp; });
+  ve.scheduleRender();
+  env.flushRaf();
+
+  const visibleSelRectCount = () => ve._selPool.filter((el) => el.style.display !== 'none').length;
+  const renderedLineText = (el) => el.childNodes.map((n) => (n.nodeType === 3 ? n.nodeValue : n.textContent)).join('');
+  const baseSpacerH = ve.spacerEl.style.height;
+  assert.equal(lastVp.totalRows, 5);
+
+  // 19a. Single-line selection: hide .syki-ve-sel-rect during composition, restore on compositioncancel & blur
+  ed.setSelectionRange(ve.buffer.lineColToOffset(0, 4), ve.buffer.lineColToOffset(0, 10));
+  env.flushRaf();
+  assert.ok(visibleSelRectCount() >= 1, 'Single-line selection must show selection rect before composition');
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'かな' }));
+  env.flushRaf();
+  assert.equal(visibleSelRectCount(), 0, 'Single-line composition must hide all .syki-ve-sel-rect overlays');
+  assert.equal(renderedLineText(ve.getRenderedLineEl(0)), 'AAA_かな_drop', 'Single-line preedit must keep prefix and suffix');
+
+  inputEl.dispatchEvent(new FakeEvent('compositioncancel', { bubbles: true }));
+  env.flushRaf();
+  assert.ok(visibleSelRectCount() >= 1, 'compositioncancel must restore single-line selection rect');
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'かな' }));
+  env.flushRaf();
+  assert.equal(visibleSelRectCount(), 0, 'Composition must hide selection rect before blur');
+  inputEl.blur();
+  env.flushRaf();
+  assert.ok(visibleSelRectCount() >= 1, 'blur must restore single-line selection rect');
+  ed.focus();
+
+  // 19b. Multi-line selection spanning lines 0..2: hide selection rects, merge end suffix, collapse tail lines
+  const mlStart = ve.buffer.lineColToOffset(0, 4);
+  const mlEnd = ve.buffer.lineColToOffset(2, 8);
+  ed.setSelectionRange(mlStart, mlEnd);
+  env.flushRaf();
+  assert.ok(visibleSelRectCount() >= 3, 'Multi-line selection must show selection rects before composition');
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: '変換' }));
+  env.flushRaf();
+
+  assert.equal(visibleSelRectCount(), 0, 'Multi-line composition must hide all .syki-ve-sel-rect overlays');
+  assert.equal(renderedLineText(ve.getRenderedLineEl(0)), 'AAA_変換_SUFFIX', 'Start line must render prefix + preedit + end-line suffix');
+  assert.equal(ve.getRenderedLineEl(0).childNodes[1].className, 'syki-ve-comp', 'Preedit span must have syki-ve-comp class');
+  assert.equal(ve.getRenderedLineEl(1).style.display, 'none', 'Middle covered line 1 must be hidden');
+  assert.equal(ve.getRenderedLineEl(1)._hidden, true);
+  assert.equal(ve.getRenderedLineEl(2).style.display, 'none', 'End covered line 2 must be hidden');
+  assert.equal(ve.getRenderedLineEl(2)._hidden, true);
+  assert.notEqual(ve.getRenderedLineEl(3).style.display, 'none', 'Line 3 after collapsed range must stay visible');
+  assert.equal(ve.getRenderedLineEl(3)._hidden, false, 'Line 3 after collapsed range must have _hidden = false');
+  assert.equal(lastVp.rows[0], 1);
+  assert.equal(lastVp.rows[1], 0);
+  assert.equal(lastVp.rows[2], 0);
+  assert.equal(ve._lineRowCount(1), 0, '_lineRowCount must return 0 for collapsed line');
+  assert.equal(ve._lineRowCount(2), 0, '_lineRowCount must return 0 for collapsed end line');
+  assert.equal(lastVp.totalRows, 3, 'totalRows must subtract 2 collapsed tail lines');
+  assert.equal(ve.spacerEl.style.height, (3 * ve._lineHeight) + 'px', 'spacerEl.style.height must shrink during multi-line collapse');
+  assert.equal(ve._visualRowToLine(0), 0, 'Visual row 0 maps to line 0');
+  assert.equal(ve._visualRowToLine(1), 3, 'Visual row 1 must skip zero-height collapsed lines 1..2 and map to line 3');
+  assert.equal(ve._visualRowToLine(2), 4, 'Visual row 2 maps to line 4');
+
+  // 19c. Wrapped multi-line preedit: long preedit + end-line suffix wraps while tail lines remain collapsed
+  const longPreedit = '日本語の変換中テキストが折り返されても末尾サフィックスが保持される確認用文字列';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: longPreedit }));
+  env.flushRaf();
+  const wrappedMerged = 'AAA_' + longPreedit + '_SUFFIX';
+  const expectedWrapRows = ve._getLineWrapSlices(wrappedMerged, ve._getContentWidth()).length;
+  assert.ok(expectedWrapRows >= 3, 'Wrapped multi-line preedit must span multiple visual rows');
+  assert.equal(renderedLineText(ve.getRenderedLineEl(0)), wrappedMerged);
+  assert.equal(lastVp.rows[0], expectedWrapRows, 'Start line row count must include wrapped preedit + end-line suffix');
+  assert.equal(lastVp.rows[1], 0, 'Collapsed line 1 must stay 0 rows during wrapped preedit');
+  assert.equal(lastVp.rows[2], 0, 'Collapsed line 2 must stay 0 rows during wrapped preedit');
+  assert.equal(lastVp.totalRows, expectedWrapRows + 2, 'totalRows must reflect wrapped start line + remaining visible lines');
+  assert.equal(ve._visualRowToLine(expectedWrapRows - 1), 0, 'Last wrapped row of line 0 must map to line 0');
+  assert.equal(ve._visualRowToLine(expectedWrapRows), 3, 'First row after wrapped line 0 must skip collapsed lines and map to line 3');
+
+  // 19d. Restoration on compositioncancel
+  inputEl.dispatchEvent(new FakeEvent('compositioncancel', { bubbles: true }));
+  env.flushRaf();
+  assert.equal(ve.isComposing, false);
+  assert.equal(ve._crl, -1);
+  assert.equal(ve._cre, -1);
+  assert.equal(lastVp.totalRows, 5, 'compositioncancel must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'compositioncancel must restore spacerEl.style.height');
+  assert.equal(ve.getRenderedLineEl(1).style.display, '', 'compositioncancel must unhide line 1');
+  assert.equal(ve.getRenderedLineEl(2).style.display, '', 'compositioncancel must unhide line 2');
+  assert.ok(visibleSelRectCount() >= 3, 'compositioncancel must restore multi-line selection rects');
+
+  // 19e. Restoration on blur during multi-line composition
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: '確定前' }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 3);
+  assert.equal(visibleSelRectCount(), 0);
+  inputEl.blur();
+  env.flushRaf();
+  assert.equal(ve.isComposing, false);
+  assert.equal(ve._crl, -1);
+  assert.equal(ve._cre, -1);
+  assert.equal(lastVp.totalRows, 5, 'blur must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'blur must restore spacerEl.style.height');
+  assert.equal(ve.getRenderedLineEl(1).style.display, '', 'blur must unhide line 1');
+  assert.equal(ve.getRenderedLineEl(2).style.display, '', 'blur must unhide line 2');
+  assert.ok(visibleSelRectCount() >= 3, 'blur must restore multi-line selection rects');
+  ed.focus();
+
+  // 19f. Multi-line selection reaching the final line of the buffer: _visualRowToLine never lands on collapsed tail
+  ed.setSelectionRange(ve.buffer.lineColToOffset(2, 4), ve.buffer.lineColToOffset(4, 10));
+  env.flushRaf();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: '末尾' }));
+  env.flushRaf();
+  assert.equal(renderedLineText(ve.getRenderedLineEl(2)), 'CCC_末尾line', 'Final-line selection must preserve final line suffix');
+  assert.equal(ve.getRenderedLineEl(3).style.display, 'none', 'Covered line 3 must be hidden');
+  assert.equal(ve.getRenderedLineEl(4).style.display, 'none', 'Covered final line 4 must be hidden');
+  assert.equal(lastVp.totalRows, 3);
+  assert.equal(ve._visualRowToLine(2), 2, 'Last visual row must map to composition start line 2');
+  assert.equal(ve._visualRowToLine(10), 2, 'Out-of-bounds visual row must clamp to visible line 2, not collapsed final line 4');
+
+  // 19g. Normal compositionend commits merged replacement and cleans up collapsed state
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '末尾' }));
+  env.flushRaf();
+  assert.equal(ve.isComposing, false);
+  assert.equal(ve._crl, -1);
+  assert.equal(ve._cre, -1);
+  assert.equal(ve.buffer.getLineCount(), 3, 'Committed multi-line replacement must reduce buffer line count to 3');
+  assert.equal(ve.buffer.getLine(2), 'CCC_末尾line', 'Committed line 2 must match merged preedit + end-line suffix');
+  assert.equal(lastVp.totalRows, 3);
+  assert.equal(visibleSelRectCount(), 0, 'Committed composition must leave no selection rects');
 
   ve.destroy();
 }

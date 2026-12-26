@@ -463,6 +463,7 @@
       this._rowsWidth = -1;
       this._crd = false;
       this._crl = -1;
+      this._cre = -1;
       this._crc = 0;
       this._lastSpacerHeight = -1;
       this._wrapSliceCache = new Map();
@@ -1002,8 +1003,8 @@
     _renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks) {
       if (isCompLine) {
         const before = text.slice(0, compLC.col);
-        const after = (compEndLC && compEndLC.line === lineIdx)
-          ? text.slice(compEndLC.col)
+        const after = compEndLC
+          ? (compEndLC.line === lineIdx ? text.slice(compEndLC.col) : this.buffer.getLine(compEndLC.line).slice(compEndLC.col))
           : '';
         el.textContent = '';
         if (before) el.appendChild(this.doc.createTextNode(before));
@@ -1091,10 +1092,13 @@
       const s = this.buffer.offsetToLineCol(this._compStart);
       const e = this.buffer.offsetToLineCol(this._compEnd);
       const t = this.buffer.getLine(s.line);
+      const endLine = e ? e.line : s.line;
+      const tail = e ? (e.line === s.line ? t.slice(e.col) : this.buffer.getLine(e.line).slice(e.col)) : '';
       return {
         line: s.line,
+        endLine: endLine,
         endCol: s.col + this._compText.length,
-        text: t.slice(0, s.col) + this._compText + (e && e.line === s.line ? t.slice(e.col) : '')
+        text: t.slice(0, s.col) + this._compText + tail
       };
     }
 
@@ -1168,12 +1172,17 @@
         const c = this._cState();
         const cw = this._getContentWidth();
         const cr = cw > 0 ? this._getLineWrapSlices(c.text, cw).length : 1;
-        if (cr !== (baseRows ? (baseRows[c.line] || 1) : 1)) {
-          if (!needBase && prevCompLine === c.line && this._crc === cr) return;
+        const hasMultiLine = c.endLine > c.line;
+        if (cr !== (baseRows ? (baseRows[c.line] || 1) : 1) || hasMultiLine) {
+          if (!needBase && prevCompLine === c.line && this._cre === c.endLine && this._crc === cr) return;
           this._roDirty = _min(this._roDirty, wasCompActive ? _min(prevCompLine, c.line) : c.line);
           rows = baseRows ? new Uint32Array(baseRows) : new Uint32Array(lineCount).fill(1);
           rows[c.line] = cr;
+          for (let i = c.line + 1; i <= c.endLine && i < lineCount; i++) {
+            rows[i] = 0;
+          }
           this._crl = c.line;
+          this._cre = c.endLine;
           this._crc = cr;
           skipSame = false;
         }
@@ -1182,6 +1191,7 @@
         if (!needBase && !wasCompActive) return;
         if (wasCompActive) this._roDirty = _min(this._roDirty, prevCompLine);
         this._crl = -1;
+        this._cre = -1;
         this._crc = 0;
       }
 
@@ -1214,10 +1224,12 @@
       } else if (dirtyFrom > 0) {
         startIdx = dirtyFrom < lineCount ? dirtyFrom : lineCount;
       }
-      let acc = startIdx > 0 ? (offsets[startIdx - 1] + (rows[startIdx - 1] || 1)) : 0;
+      const prevRow = startIdx > 0 ? rows[startIdx - 1] : 0;
+      let acc = startIdx > 0 ? (offsets[startIdx - 1] + (typeof prevRow === 'number' ? prevRow : 1)) : 0;
       for (let i = startIdx; i < lineCount; i++) {
         offsets[i] = acc;
-        acc += rows[i] || 1;
+        const r = rows[i];
+        acc += typeof r === 'number' ? r : 1;
       }
       this._totalRows = acc;
       this._roDirty = lineCount;
@@ -1248,7 +1260,8 @@
 
     _lineRowCount(lineIndex) {
       if (this._rows && lineIndex >= 0 && lineIndex < this._rows.length) {
-        return this._rows[lineIndex] || 1;
+        const r = this._rows[lineIndex];
+        return typeof r === 'number' ? r : 1;
       }
       return 1;
     }
@@ -1653,6 +1666,15 @@
       const useFrag = canInsertBefore && typeof this.doc.createDocumentFragment === 'function';
 
       const renderLineInto = (el, lineIdx) => {
+        if (isComp && compLC && compEndLC && lineIdx > compLC.line && lineIdx <= compEndLC.line) {
+          if (!el._hidden) {
+            el.style.display = 'none';
+            el._hidden = true;
+          }
+          el._linkSpans = null;
+          el._linkVersion = -1;
+          return;
+        }
         if (el._hidden) {
           el.style.display = '';
           el._hidden = false;
@@ -1787,7 +1809,7 @@
 
       const selPool = this._selPool;
       let selPoolIdx = 0;
-      if (this._selStart !== this._selEnd) {
+      if (this._selStart !== this._selEnd && !this._isComposing) {
         const buf = this.buffer;
         const startLC = buf.offsetToLineCol(this._selStart);
         const endLC = buf.offsetToLineCol(this._selEnd);
@@ -3082,10 +3104,11 @@
 
     _resetCompositionState() {
       const was = this._isComposing;
-      const had = was || this._crl >= 0;
+      const had = was || this._crl >= 0 || this._cre >= 0;
       this._isComposing = false;
       this._compStart = this._compEnd = this._compPrefixLen = this._compSuffixLen = 0;
       this._compText = '';
+      this._cre = -1;
       if (had) this._crd = true;
       this._clearCompDedup();
       this._syncMirror(true);
