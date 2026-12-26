@@ -239,13 +239,110 @@ function createHarness(lang, opts) {
     const btns = h.actionButtons();
     assert.strictEqual(btns.length, 2, 'Retry and Voice Settings recovery buttons must remain visible');
 
-    // Clicking Retry after partial insertion still resends retained payload without reopening mic.
+    // Clicking Retry after partial insertion resends the full retained payload and replaces the prior partial span without duplicating it.
     btns[0].click();
     assert.strictEqual(h.getMicStarts(), 1, 'Retry after partial text must reuse retained payload');
     assert.strictEqual(h.sentCalls.length, 2, 'Retry after partial text must resend transcription');
-    h.bv.handleResult(h.sentCalls[1].reqId, 'の続き', '');
-    assert.strictEqual(h.input.value, '議事録会議のメモの続き', 'subsequent retry result inserts at caret/end with CJK spacing');
+    h.bv.handleResult(h.sentCalls[1].reqId, '会議のメモの続き', '');
+    assert.strictEqual(h.input.value, '議事録会議のメモの続き', 'retry full transcript must replace prior partial span without duplicating prefix');
     assert.strictEqual(h.getOnTextCalls(), 2, 'onText callback must run again on retry success');
+  }
+
+  // 5b. Second partial error on Retry replaces the first partial span and updates tracking for the final retry.
+  {
+    const h = createHarness('ja');
+    h.input.value = '議事録';
+    const reqId = await h.recordAndGetReqId();
+    h.bv.handleResult(reqId, '会議', 'Gemini APIエラー (500)', {
+      noSpeech: false,
+      errorCode: 'SPEECH_CLOUD_API_ERROR',
+      refineErrorCode: ''
+    });
+    assert.strictEqual(h.input.value, '議事録会議', 'first partial error inserts initial partial text');
+
+    // First Retry fails again with a longer partial transcript.
+    h.actionButtons()[0].click();
+    assert.strictEqual(h.sentCalls.length, 2);
+    h.bv.handleResult(h.sentCalls[1].reqId, '会議のメモ', 'Gemini APIエラー (502)', {
+      noSpeech: false,
+      errorCode: 'SPEECH_CLOUD_API_ERROR',
+      refineErrorCode: ''
+    });
+    assert.strictEqual(h.input.value, '議事録会議のメモ', 'second partial error must replace first partial span without duplication');
+
+    // Second Retry succeeds with the complete transcript.
+    h.actionButtons()[0].click();
+    assert.strictEqual(h.sentCalls.length, 3);
+    h.bv.handleResult(h.sentCalls[2].reqId, '会議のメモの続き', '');
+    assert.strictEqual(h.input.value, '議事録会議のメモの続き', 'final retry must replace updated partial span cleanly');
+  }
+
+  // 5c. Manual edits to the inserted partial span before Retry trigger safe fallback append without overwriting user edits.
+  {
+    const h = createHarness('ja');
+    h.input.value = '議事録';
+    const reqId = await h.recordAndGetReqId();
+    h.bv.handleResult(reqId, '会議のメモ', 'Gemini APIエラー (500)', {
+      noSpeech: false,
+      errorCode: 'SPEECH_CLOUD_API_ERROR',
+      refineErrorCode: ''
+    });
+    assert.strictEqual(h.input.value, '議事録会議のメモ');
+
+    // User manually edits the inserted partial text before clicking Retry.
+    h.input.value = '議事録（手動修正）';
+    h.input.selectionStart = h.input.value.length;
+    h.input.selectionEnd = h.input.value.length;
+    h.actionButtons()[0].click();
+    assert.strictEqual(h.sentCalls.length, 2);
+    h.bv.handleResult(h.sentCalls[1].reqId, '会議のメモの続き', '');
+    assert.strictEqual(
+      h.input.value,
+      '議事録（手動修正）会議のメモの続き',
+      'edited partial span must not be overwritten; retry must safely fall back to caret/end append'
+    );
+  }
+
+  // 5d. cancel() clears the tracked partial span so subsequent voice insertions do not replace earlier text.
+  {
+    const h = createHarness('ja');
+    h.input.value = '議事録';
+    const reqId = await h.recordAndGetReqId();
+    h.bv.handleResult(reqId, '会議のメモ', 'Gemini APIエラー (500)', {
+      noSpeech: false,
+      errorCode: 'SPEECH_CLOUD_API_ERROR',
+      refineErrorCode: ''
+    });
+    assert.strictEqual(h.input.value, '議事録会議のメモ');
+
+    // Cancel clears retained payload and tracked partial span.
+    h.bv.cancel('ask');
+    assert.strictEqual(h.statusText(), '', 'cancel must clear error status banner');
+
+    const reqId2 = await h.recordAndGetReqId();
+    h.bv.handleResult(reqId2, '別のメモ', '');
+    assert.strictEqual(
+      h.input.value,
+      '議事録会議のメモ別のメモ',
+      'after cancel, new transcription must append instead of replacing the earlier partial span'
+    );
+  }
+
+  // 5e. ASCII partial replacement preserves clean single-space boundaries without double spaces.
+  {
+    const h = createHarness('en');
+    h.input.value = 'notes';
+    const reqId = await h.recordAndGetReqId();
+    h.bv.handleResult(reqId, 'hello', 'API failure', {
+      noSpeech: false,
+      errorCode: 'SPEECH_CLOUD_API_ERROR',
+      refineErrorCode: ''
+    });
+    assert.strictEqual(h.input.value, 'notes hello');
+
+    h.actionButtons()[0].click();
+    h.bv.handleResult(h.sentCalls[1].reqId, 'hello world', '');
+    assert.strictEqual(h.input.value, 'notes hello world', 'ASCII retry must replace partial span with a single leading space');
   }
 
   // 6. Error with empty/whitespace transcript leaves input unchanged and does not invoke onText.
