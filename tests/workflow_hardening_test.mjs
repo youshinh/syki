@@ -163,10 +163,23 @@ steps:
     /^on:\r?\n(?:  [^\r\n]*\r?\n)*?  merge_group:/m,
     'ci.yml must declare merge_group trigger for GitHub Merge Queue support'
   );
-  assert.match(
-    ci,
-    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ \(github\.event_name == 'pull_request' && github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'push' && github\.sha\) \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/m,
+  const concurrencyMatch =
+    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ \(github\.event_name == 'pull_request' && github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'push' && github\.sha\) \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ ([^\r\n]+) \}\}/m.exec(
+      ci
+    );
+  assert.ok(
+    concurrencyMatch,
     'ci.yml must define event-aware workflow-level concurrency isolating pushes per commit and cancelling superseded PR runs only'
+  );
+  assert.equal(
+    concurrencyMatch[1].trim(),
+    "github.event_name == 'pull_request'",
+    'ci.yml workflow concurrency must preserve cancel-in-progress: false for merge_group (only cancelling pull_request)'
+  );
+  assert.doesNotMatch(
+    concurrencyMatch[1],
+    /\bmerge_group\b/,
+    'ci.yml workflow concurrency cancel-in-progress must never match merge_group'
   );
   assert.match(
     ci,
@@ -201,7 +214,7 @@ steps:
     'all five verification jobs must remain read-only'
   );
   const expectedRootSkipFilter =
-    "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')";
+    "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || !contains(github.event.head_commit.message, '[skip ci]')";
   for (const rootJob of ['node-checks', 'rust-lint-and-test', 'build-release', 'smoke-tests']) {
     const jobIfMatch = new RegExp(
       `^  ${rootJob}:\\r?\\n(?:    .*\\r?\\n)*?    if:\\s*(.+)$`,
@@ -212,9 +225,19 @@ steps:
     assert.equal(
       actualIf,
       expectedRootSkipFilter,
-      `${rootJob} must exempt refs/tags/v and workflow_dispatch from [skip ci] while preserving the [skip ci] guard`
+      `${rootJob} must exempt refs/tags/v, workflow_dispatch, and merge_group from [skip ci] while preserving the [skip ci] guard`
     );
   }
+  const perfCliJobMatch = /^  perf-and-cli-gates:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
+    preWriteBlock
+  );
+  assert.ok(perfCliJobMatch, 'ci.yml must define perf-and-cli-gates job');
+  const perfCliJobBlock = perfCliJobMatch[1];
+  assert.doesNotMatch(
+    perfCliJobBlock,
+    /^    if:/m,
+    'perf-and-cli-gates must not define a job-level if: that skips merge_group runs'
+  );
   const nodeChecksJobMatch = /^  node-checks:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(preWriteBlock);
   assert.ok(nodeChecksJobMatch, 'ci.yml must define node-checks job');
   const nodeChecksJobBlock = nodeChecksJobMatch[1];
@@ -320,12 +343,21 @@ steps:
     'rust-lint-and-test must run locked tests on standalone syki-cli'
   );
 
-  // build-macos installs clippy, caches on failure, and enforces strict Clippy lint before macOS unit tests.
+  // build-macos skips merge_group, installs clippy, caches on failure, and enforces strict Clippy lint before macOS unit tests.
   const buildMacosMatch = /^  build-macos:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
     preWriteBlock
   );
   assert.ok(buildMacosMatch, 'ci.yml must define build-macos job');
   const buildMacosBlock = buildMacosMatch[1];
+  const expectedBuildMacosIf =
+    "github.event_name != 'merge_group' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]'))";
+  const buildMacosIfMatch = /^    if:\s*(.+)$/m.exec(buildMacosBlock);
+  assert.ok(buildMacosIfMatch, 'build-macos must define an if: condition');
+  assert.equal(
+    buildMacosIfMatch[1].trim().replace(/^(['"])(.*)\1$/, '$2'),
+    expectedBuildMacosIf,
+    'build-macos must skip merge_group while remaining active on pull_request, push, v* tags, and workflow_dispatch'
+  );
   assert.match(
     buildMacosBlock,
     /uses:\s*dtolnay\/rust-toolchain@[0-9a-f]{40}[^\r\n]*\r?\n\s+with:\r?\n\s+components:\s*[^\r\n]*\bclippy\b/,
@@ -475,6 +507,13 @@ steps:
   const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-windows-release:)/m.exec(ci);
   assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-windows-release');
   const commitPerfBlock = commitPerfMatch[1];
+  const commitPerfIfMatch = /^    if:\s*(.+)$/m.exec(commitPerfBlock);
+  assert.ok(commitPerfIfMatch, 'commit-perf-history must define an if: condition');
+  assert.doesNotMatch(
+    commitPerfIfMatch[1],
+    /\bmerge_group\b/,
+    'commit-perf-history must not run on merge_group events'
+  );
   assert.match(
     commitPerfBlock,
     /^    runs-on:\s*ubuntu-latest$/m,
