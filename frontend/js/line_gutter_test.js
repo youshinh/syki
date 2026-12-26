@@ -1515,4 +1515,125 @@ function measureUniformMono(s) {
   });
 })();
 
+(function testCodePointWrapAndZeroWidthMarkSizing() {
+  // 1. cjkScriptBucket excludes combining dakuten / handakuten (U+3099 / U+309A) from Hiragana bucket 1
+  assert.strictEqual(LG.cjkScriptBucket('あ'.charCodeAt(0)), 1);
+  assert.strictEqual(LG.cjkScriptBucket(0x3099), -1, 'U+3099 must not map to Hiragana bucket 1');
+  assert.strictEqual(LG.cjkScriptBucket(0x309A), -1, 'U+309A must not map to Hiragana bucket 1');
+
+  // 2. Canvas path (with uniform monospace CJK buckets enabled)
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; ) {
+        const cp = s.codePointAt(i);
+        const step = cp > 0xFFFF ? 2 : 1;
+        if (cp === 0x3099 || cp === 0x309A || (cp >= 0xE0100 && cp <= 0xE01EF)) {
+          // Even if a host Canvas returns non-zero for isolated combining marks, measureGlyph must clamp to 0.
+          w += 14;
+        } else if (cp > 0x2E7F) {
+          w += 14;
+        } else {
+          w += 7;
+        }
+        i += step;
+      }
+      return w;
+    }
+  }, () => {
+    const editor = {
+      value: '',
+      style: { fontSize: '14px' },
+      clientWidth: 56
+    };
+
+    // Astral CJK: "hello𠮷野家" at 56px (hello=35px, 𠮷=14px -> 49px fits; 野=14px wraps)
+    const astralLatin = 'hello𠮷野家';
+    const segsAstralLatin = LG.wrapLine(editor, astralLatin, 56);
+    assert.deepStrictEqual(
+      segsAstralLatin.map((s) => astralLatin.slice(s.startCol, s.endCol)),
+      ['hello𠮷', '野家'],
+      'astral CJK breaks cleanly after Latin word instead of gluing into one unbreakable run'
+    );
+
+    // Astral CJK: "あああ𠮷𠮟" at 56px (3*14 + 14 = 56px fits on row 0; 𠮟 wraps to row 1)
+    const astralPair = 'あああ𠮷𠮟';
+    const segsAstralPair = LG.wrapLine(editor, astralPair, 56);
+    assert.deepStrictEqual(
+      segsAstralPair.map((s) => astralPair.slice(s.startCol, s.endCol)),
+      ['あああ𠮷', '𠮟'],
+      'consecutive astral CJK ideographs break individually instead of gluing'
+    );
+
+    // NFD voiced kana: "あああか\u3099い" at 56px (4 fullwidth glyphs = 56px on row 0; い wraps to row 1)
+    const nfdAttach = 'あああか\u3099い';
+    const segsNfdAttach = LG.wrapLine(editor, nfdAttach, 56);
+    assert.deepStrictEqual(
+      segsNfdAttach.map((s) => nfdAttach.slice(s.startCol, s.endCol)),
+      ['あああか\u3099', 'い'],
+      'combining dakuten stays attached to base kana with 0px width'
+    );
+    assert.strictEqual(segsNfdAttach[0].width, 56);
+
+    // NFD voiced kana row count: "か\u3099き\u3099く\u3099け\u3099" is 4 glyphs = 56px -> 1 row (not 2)
+    const nfdRow = 'か\u3099き\u3099く\u3099け\u3099';
+    const segsNfdRow = LG.wrapLine(editor, nfdRow, 56);
+    assert.strictEqual(segsNfdRow.length, 1, '4 NFD voiced kana fit in 56px on 1 row without width doubling');
+    assert.strictEqual(segsNfdRow[0].width, 56);
+
+    // IVS attachment: "あああ葛\u{E0100}い" at 56px -> 4 glyphs = 56px on row 0; い wraps to row 1
+    const ivsKana = 'あああ葛\u{E0100}い';
+    const segsIvsKana = LG.wrapLine(editor, ivsKana, 56);
+    assert.deepStrictEqual(
+      segsIvsKana.map((s) => ivsKana.slice(s.startCol, s.endCol)),
+      ['あああ葛\u{E0100}', 'い'],
+      'IVS stays attached to preceding kanji with 0px width'
+    );
+    assert.strictEqual(segsIvsKana[0].width, 56);
+
+    // IVS followed by Latin word: "あああ葛\u{E0100}abc" at 56px -> "あああ葛\u{E0100}" on row 0, "abc" on row 1
+    const ivsLatin = 'あああ葛\u{E0100}abc';
+    const segsIvsLatin = LG.wrapLine(editor, ivsLatin, 56);
+    assert.deepStrictEqual(
+      segsIvsLatin.map((s) => ivsLatin.slice(s.startCol, s.endCol)),
+      ['あああ葛\u{E0100}', 'abc'],
+      'IVS attaches to preceding kanji without gluing following Latin word'
+    );
+
+    // Narrow overflow fallback: base glyph wider than contentWidth must still keep combining/IVS attached
+    const narrowNfd = 'か\u3099き\u3099';
+    const segsNarrowNfd = LG.wrapLine(editor, narrowNfd, 10);
+    assert.deepStrictEqual(
+      segsNarrowNfd.map((s) => narrowNfd.slice(s.startCol, s.endCol)),
+      ['か\u3099', 'き\u3099'],
+      'overflow fallback keeps combining dakuten attached to base glyph'
+    );
+    const narrowIvs = '葛\u{E0100}い';
+    const segsNarrowIvs = LG.wrapLine(editor, narrowIvs, 10);
+    assert.deepStrictEqual(
+      segsNarrowIvs.map((s) => narrowIvs.slice(s.startCol, s.endCol)),
+      ['葛\u{E0100}', 'い'],
+      'overflow fallback keeps IVS attached to base kanji'
+    );
+  });
+
+  // 3. Fallback path (ctx = null) matches Canvas segmentation and 0-width mark sizing
+  const style = { fontSizeNum: 14, tabSizeNum: 4 };
+  const fbNfd = LG.measureLineSegments('か\u3099き\u3099く\u3099け\u3099', null, null, style, 56);
+  assert.strictEqual(fbNfd.rows, 1);
+  assert.strictEqual(fbNfd.segments[0].width, 56);
+
+  const fbIvs = LG.measureLineSegments('あああ葛\u{E0100}abc', null, null, style, 56);
+  assert.deepStrictEqual(
+    fbIvs.segments.map((s) => 'あああ葛\u{E0100}abc'.slice(s.startCol, s.endCol)),
+    ['あああ葛\u{E0100}', 'abc']
+  );
+
+  const fbAstral = LG.measureLineSegments('あああ𠮷𠮟', null, null, style, 56);
+  assert.deepStrictEqual(
+    fbAstral.segments.map((s) => 'あああ𠮷𠮟'.slice(s.startCol, s.endCol)),
+    ['あああ𠮷', '𠮟']
+  );
+})();
+
 console.log('line_gutter_test.js: all assertions passed');
