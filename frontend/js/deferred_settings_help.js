@@ -150,6 +150,7 @@
     'ghost-local-feedback': ['btn-ghost-cancel', 'btn-ghost-install', 'btn-ghost-use', 'btn-ghost-remove'],
     'decision-local-feedback': ['btn-decision-cancel', 'btn-decision-install', 'btn-decision-use', 'btn-decision-remove'],
     'lite-local-feedback': ['btn-lite-cancel', 'btn-lite-install', 'btn-lite-remove'],
+    'cascade-local-feedback': ['btn-cascade-cancel', 'btn-cascade-install-missing', 'cfg-cascade-enabled'],
     'diagram-local-feedback': ['btn-diagram-cancel', 'btn-diagram-install', 'btn-diagram-remove'],
     'pii-filter-feedback': ['btn-pii-filter-cancel', 'btn-pii-filter-install', 'btn-pii-filter-remove']
   };
@@ -391,7 +392,11 @@
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
           if (!downloading && els.statusEl && st) {
-            const anyLiteModelInstalled = Boolean(st.v7Installed || st.v7MiniInstalled || st.v6Installed || st.v5Installed || st.v4Installed || st.v3Installed);
+            const anyLiteModelInstalled = Boolean(
+              st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
+              || st.v7Installed || st.v7MiniInstalled || st.v6Installed
+              || st.v5Installed || st.v4Installed || st.v3Installed
+            );
             const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled);
             S.liteModelInstalled = anyLiteModelInstalled;
             els.statusEl.classList.toggle('is-installed', readyOffline);
@@ -403,6 +408,9 @@
               setVisible(els.progEl, false);
               els.progEl.value = 0;
             }
+          }
+          if (cascadeController && st) {
+            cascadeController.syncStatus(st);
           }
         },
         onRefreshError(_err, els, { setVisible }) {
@@ -435,12 +443,14 @@
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = true;
           refreshStatusAI();
           if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+          if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
         },
         onInstallStartError(_err, els, _ctx, _opts, { setVisible }) {
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
           setVisible(els.removeBtn, Boolean(S.liteModelInstalled));
           refreshStatusAI();
           if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+          if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
         },
         canRefreshAfterError(els, backend) {
           return Boolean(typeof refreshLiteLocalUi === 'function' && els.box && backend && backend.getLiteStatus);
@@ -492,12 +502,14 @@
         },
         afterTerminal() {
           if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+          if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
         },
         onRemoved() {
           S.liteModelInstalled = false;
         },
         afterRemoveSuccess() {
           refreshStatusAI();
+          if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
         },
         onBindExtra(_els, { refresh }) {
           const provSel = document.getElementById('cfg-text-provider');
@@ -510,6 +522,47 @@
 
   function refreshLiteLocalUi(opts) {
     const c = ensureLiteController();
+    return c ? c.refresh(opts) : Promise.resolve();
+  }
+
+  let cascadeController = null;
+  let cascadeDownloading = false;
+  function ensureCascadeModelController() {
+    if (!cascadeController && window.LocalModelController && typeof window.LocalModelController.createCascadeModelController === 'function') {
+      cascadeController = window.LocalModelController.createCascadeModelController({
+        reqIdPrefix: 'cascade_',
+        elements: {
+          box: 'cascade-models-box',
+          toggle: 'cfg-cascade-enabled',
+          fastStatus: 'cascade-fast-status',
+          strongStatus: 'cascade-strong-status',
+          missingGuide: 'cascade-missing-guide',
+          dlStatus: 'cascade-dl-status',
+          progress: 'cascade-dl-progress',
+          installBtn: 'btn-cascade-install-missing',
+          cancelBtn: 'btn-cascade-cancel',
+          feedback: 'cascade-local-feedback',
+        },
+        isOtherDownloading: () => Boolean(S.liteDownloading || S.diagramDownloading),
+        getHfToken: () => {
+          const keyEl = document.getElementById('cfg-api-key');
+          return (keyEl && keyEl.value.trim()) || '';
+        },
+        onDownloadingChanged: (active) => {
+          cascadeDownloading = Boolean(active);
+        },
+        onAfterChange: () => {
+          refreshStatusAI();
+          if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+          if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+        },
+      }, localModelDeps());
+    }
+    return cascadeController;
+  }
+
+  function refreshCascadeModelsUi(opts) {
+    const c = ensureCascadeModelController();
     return c ? c.refresh(opts) : Promise.resolve();
   }
 
@@ -728,6 +781,12 @@
 
   window.__onLiteInstall = function (reqId, stage, state, done, total, message) {
     const reqStr = String(reqId || '');
+    const isCascadeReq = reqStr.startsWith('cascade_') || (!reqStr && cascadeDownloading && !S.liteDownloading && !S.diagramDownloading);
+    if (isCascadeReq) {
+      const c = ensureCascadeModelController();
+      if (c) c.onInstallEvent(reqId, stage, state, done, total, message);
+      return;
+    }
     const isDiagramReq = reqStr.startsWith('diagram_') || (!reqStr && S.diagramDownloading && !S.liteDownloading);
     const c = isDiagramReq ? ensureDiagramController() : ensureLiteController();
     if (c) c.onInstallEvent(reqId, stage, state, done, total, message);
@@ -943,6 +1002,8 @@
   function bindLiteLocalButtons() {
     const lite = ensureLiteController();
     if (lite) lite.bindButtons();
+    const cascade = ensureCascadeModelController();
+    if (cascade) cascade.bindButtons();
     const diag = ensureDiagramController();
     if (diag) diag.bindButtons();
   }
@@ -969,6 +1030,7 @@
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+    if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
     if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
     if (window.SettingsCompact && window.SettingsCompact.refreshBadges) {
       window.SettingsCompact.refreshBadges(document);

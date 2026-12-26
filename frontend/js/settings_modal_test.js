@@ -809,10 +809,10 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(diagLabel.classList.contains('is-disabled'), false);
     assert.strictEqual(diagCue.classList.contains('hidden'), true);
 
-    // Verify all 11 .model-lifecycle-feedback containers in settings-modal.html expose live status semantics
+    // Verify all 12 .model-lifecycle-feedback containers in settings-modal.html expose live status semantics
     const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
     const feedbackTags = settingsHtml.match(/<div\b[^>]*class="[^"]*\bmodel-lifecycle-feedback\b[^"]*"[^>]*>/g) || [];
-    assert.strictEqual(feedbackTags.length, 11, 'expected 11 .model-lifecycle-feedback containers');
+    assert.strictEqual(feedbackTags.length, 12, 'expected 12 .model-lifecycle-feedback containers');
     for (const tag of feedbackTags) {
       assert.ok(/\brole="status"/.test(tag), `missing role="status" on ${tag}`);
       assert.ok(/\baria-live="polite"/.test(tag), `missing aria-live="polite" on ${tag}`);

@@ -943,6 +943,14 @@ fn build_cascade_constraints(cfg: &LlmConfig) -> Vec<syki_core::constraint_verif
     }
 }
 
+fn has_explicit_cascade_endpoints(cascade: &CascadeLlmConfig) -> bool {
+    !cascade.fast_endpoint.trim().is_empty() && !cascade.strong_endpoint.trim().is_empty()
+}
+
+fn should_route_via_cascade(cascade: &CascadeLlmConfig, has_local_cascade_models: bool) -> bool {
+    cascade.enabled && (has_explicit_cascade_endpoints(cascade) || has_local_cascade_models)
+}
+
 fn query_llm_via_cascade(
     prompt: &str,
     cfg: &LlmConfig,
@@ -951,7 +959,7 @@ fn query_llm_via_cascade(
     data_dir: Option<&std::path::Path>,
 ) -> Result<String, String> {
     let (_endpoints_guard, fast_endpoint, strong_endpoint) =
-        if !cascade.fast_endpoint.trim().is_empty() && !cascade.strong_endpoint.trim().is_empty() {
+        if has_explicit_cascade_endpoints(cascade) {
             (
                 None,
                 resolve_openai_chat_url(cascade.fast_endpoint.trim()),
@@ -1002,7 +1010,14 @@ pub fn query_llm_sync_with_data_dir(
     }
 
     if let Some(cascade_cfg) = cfg.cascade.as_ref().filter(|c| c.enabled) {
-        return query_llm_via_cascade(prompt, cfg, cascade_cfg, timeout, data_dir);
+        let local_ready = has_explicit_cascade_endpoints(cascade_cfg)
+            || crate::lite_sidecar::has_cascade_lite_models(data_dir);
+        if should_route_via_cascade(cascade_cfg, local_ready) {
+            return query_llm_via_cascade(prompt, cfg, cascade_cfg, timeout, data_dir);
+        }
+        // Safe runtime fallback: when cascade is enabled without explicit endpoints and
+        // either the 2B or 4B managed local model is not yet installed, fall through to
+        // the configured single-model path instead of failing silently or hard-erroring.
     }
 
     let endpoint = resolve_llm_endpoint(cfg, data_dir)?;
@@ -4651,5 +4666,30 @@ mod tests {
         assert_eq!(c.fast_endpoint, "http://127.0.0.1:8081/v1");
         assert_eq!(c.strong_endpoint, "http://127.0.0.1:8082/v1");
         assert_eq!(build_cascade_constraints(&enabled).len(), 1);
+    }
+
+    #[test]
+    fn cascade_routing_falls_back_when_local_models_missing_and_no_explicit_endpoints() {
+        let managed_enabled = CascadeLlmConfig {
+            enabled: true,
+            fast_endpoint: String::new(),
+            strong_endpoint: String::new(),
+        };
+        assert!(!should_route_via_cascade(&managed_enabled, false));
+        assert!(should_route_via_cascade(&managed_enabled, true));
+
+        let explicit_enabled = CascadeLlmConfig {
+            enabled: true,
+            fast_endpoint: "http://127.0.0.1:8081/v1".to_string(),
+            strong_endpoint: "http://127.0.0.1:8082/v1".to_string(),
+        };
+        assert!(should_route_via_cascade(&explicit_enabled, false));
+
+        let disabled = CascadeLlmConfig {
+            enabled: false,
+            fast_endpoint: "http://127.0.0.1:8081/v1".to_string(),
+            strong_endpoint: "http://127.0.0.1:8082/v1".to_string(),
+        };
+        assert!(!should_route_via_cascade(&disabled, true));
     }
 }

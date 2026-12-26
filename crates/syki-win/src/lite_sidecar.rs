@@ -377,6 +377,16 @@ pub struct CascadeSidecarEndpoints {
     pub _strong_lease: SidecarLease,
 }
 
+/// Returns true when both required managed cascade models (2B `v8-mini` and 4B `v8.2`)
+/// and the managed `llama-server` runtime are installed.
+pub fn has_cascade_lite_models(data_dir: Option<&Path>) -> bool {
+    let fast_ok = resolve_lite_model_path("syki-lite-v8-mini", data_dir)
+        .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_MINI_MODEL_FILE));
+    let strong_ok = resolve_lite_model_path("syki-lite-v8.2", data_dir)
+        .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_2_MODEL_FILE));
+    fast_ok && strong_ok && resolve_lite_runtime_path(data_dir).is_some()
+}
+
 /// Starts both the 2B (`v8-mini`) fast sidecar and 4B (`v8.2`) strong sidecar on separate ports.
 pub fn ensure_cascade_lite_servers(
     fast_model: &str,
@@ -397,6 +407,12 @@ pub fn ensure_cascade_lite_servers(
         .ok_or_else(|| format!("syki-lite 2B GGUF model not found for '{fast_name}'."))?;
     let strong_path = resolve_lite_model_path(strong_name, data_dir)
         .ok_or_else(|| format!("syki-lite 4B GGUF model not found for '{strong_name}'."))?;
+    if fast_path == strong_path {
+        return Err(
+            "Both 2B (v8-mini) and 4B (v8.2) GGUF models are required for cascade mode."
+                .to_string(),
+        );
+    }
     let runtime_path = resolve_lite_runtime_path(data_dir).ok_or_else(|| {
         "llama-server.exe not found. Enable syki-decision/syki-ghost once or place llama-server.exe in <data_dir>/runtime.".to_string()
     })?;
@@ -1654,5 +1670,30 @@ mod tests {
         drop(diagram_lease);
         reap_lite_server_if_idle_async();
         assert_eq!(DIAGRAM_SIDECAR.status(), (false, 0));
+    }
+
+    #[test]
+    fn ensure_cascade_lite_servers_rejects_identical_fast_and_strong_model_paths() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-cascade-same-path-{nanos}"));
+        let models_dir = root.join("models");
+        std::fs::create_dir_all(&models_dir).unwrap();
+        let only_4b = models_dir.join(LITE_V8_2_MODEL_FILE);
+        std::fs::write(&only_4b, b"dummy-4b").unwrap();
+
+        let only_4b_str = only_4b.to_string_lossy().to_string();
+        let err = match ensure_cascade_lite_servers(&only_4b_str, &only_4b_str, Some(&root)) {
+            Ok(_) => panic!("identical fast and strong model paths must be rejected"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("Both 2B (v8-mini) and 4B (v8.2)"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
