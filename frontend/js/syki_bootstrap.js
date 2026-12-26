@@ -137,13 +137,15 @@
         return normalizeTheme(core.ui.getTheme());
       },
 
-      toast(message, level) {
+      toast(message, level, meta) {
         const msg = message === null || message === undefined ? '' : String(message);
         const normalizedLevel = (level === 'info' || level === 'ok' || level === 'warn' || level === 'error')
           ? level
           : (level === 'success' ? 'ok' : 'info');
         if (typeof coreDeps.toast === 'function') {
-          return coreDeps.toast(msg, normalizedLevel);
+          return meta !== undefined
+            ? coreDeps.toast(msg, normalizedLevel, meta)
+            : coreDeps.toast(msg, normalizedLevel);
         }
         return core.ui.toast(msg, normalizedLevel === 'ok' ? 'success' : normalizedLevel);
       },

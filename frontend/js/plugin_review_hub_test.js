@@ -390,6 +390,13 @@ function buildPluginsHubHarness(lang, overrides) {
   const announcements = [];
 
   const permMapMatch = /const PLUGIN_PERM_I18N_KEYS = \{[\s\S]*?\};/.exec(appSrc);
+  const policyRuleMapMatch = /const PLUGIN_POLICY_RULE_I18N_KEYS = \{[\s\S]*?\};/.exec(appSrc);
+  const filePolicyRulesMatch = /const PLUGIN_FILE_POLICY_RULES = new Set\(\[[\s\S]*?\]\);/.exec(appSrc);
+  const transientPolicyRulesMatch = /const PLUGIN_TRANSIENT_POLICY_RULES = new Set\(\[[\s\S]*?\]\);/.exec(appSrc);
+  const formatPolicyReasonSrc = extractFunction(appSrc, /function\s+formatPluginPolicyReason\s*\(/);
+  const formatKnownRuntimeErrSrc = extractFunction(appSrc, /function\s+formatPluginKnownRuntimeError\s*\(/);
+  const formatRuntimeErrSrc = extractFunction(appSrc, /function\s+formatPluginRuntimeError\s*\(/);
+  const formatErrorToastSrc = extractFunction(appSrc, /function\s+formatPluginErrorToastMessage\s*\(/);
   const formatPermSrc = extractFunction(appSrc, /function\s+formatPluginPermission\s*\(/);
   const badgeMetaSrc = extractFunction(appSrc, /function\s+pluginStatusBadgeMeta\s*\(/);
   const normSrc = extractFunction(appSrc, /function\s+normalizePluginSettingFields\s*\(/);
@@ -496,6 +503,13 @@ function buildPluginsHubHarness(lang, overrides) {
 
   const sources = [
     permMapMatch[0],
+    policyRuleMapMatch[0],
+    filePolicyRulesMatch[0],
+    transientPolicyRulesMatch[0],
+    formatPolicyReasonSrc,
+    formatKnownRuntimeErrSrc,
+    formatRuntimeErrSrc,
+    formatErrorToastSrc,
     formatPermSrc,
     badgeMetaSrc,
     normSrc,
@@ -1210,7 +1224,198 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
     assert.ok(safeHub.announcements.some((a) => a.politeness === 'polite' && a.message === tr('pluginRescanSafeMode')));
   }
 
-  console.log('PASS: plugin_review_hub_test (all 12 checks passed)');
+  // 13. Localized policy rules, runtime error codes, unknown fallbacks, and context-aware blocked recovery actions (EN + JA)
+  for (const lang of ['en', 'ja']) {
+    const tr = makeTranslator(lang);
+    let openFolderCalls = 0;
+    const reloadedIds = [];
+
+    const policyCases = [
+      { id: 'blk-invalid-id', ruleId: 'plugin.load.invalid_id', key: 'pluginPolicyInvalidId', raw: 'pluginId is required', expectedAction: null },
+      { id: 'blk-not-found', ruleId: 'plugin.load.not_found', key: 'pluginPolicyNotFound', raw: 'plugin file not found: blk-not-found', expectedAction: 'open-folder' },
+      { id: 'blk-dir-err', ruleId: 'plugin.load.dir_error', key: 'pluginPolicyDirError', raw: 'failed to resolve plugin directory: blk-dir-err', expectedAction: 'open-folder' },
+      { id: 'blk-hash-err', ruleId: 'plugin.load.hash_error', key: 'pluginPolicyHashError', raw: 'failed to hash plugin directory: blk-hash-err', expectedAction: 'open-folder' },
+      { id: 'blk-invalid-hash', ruleId: 'plugin.load.invalid_hash', key: 'pluginPolicyInvalidHash', raw: 'plugin SHA-256 digest must not be empty', expectedAction: 'open-folder' },
+      { id: 'blk-backend-off', ruleId: 'plugin.policy.backend_unavailable', key: 'pluginPolicyBackendUnavailable', raw: 'Plugin trust policy backend unavailable', expectedAction: 'retry' },
+      { id: 'blk-invalid-resp', ruleId: 'plugin.policy.invalid_response', key: 'pluginPolicyInvalidResponse', raw: 'Invalid policy response', expectedAction: 'retry' },
+      { id: 'blk-static-deny', ruleId: 'plugin.policy.denied', key: 'pluginPolicyDeniedGeneric', raw: 'Blocked by plugin trust policy', expectedAction: null },
+      { id: 'blk-unknown-rule', ruleId: 'plugin.policy.custom_unknown', key: 'pluginPolicyDeniedGeneric', raw: 'Raw mysterious policy reason', expectedAction: null },
+    ];
+
+    const runtimeCases = [
+      { id: 'err-worker', code: 'PLUGIN_WORKER_ERROR', meta: null, expectedText: tr('pluginErrWorkerError'), raw: 'Plugin worker error' },
+      { id: 'err-premature', code: 'PLUGIN_WORKER_EXITED_PREMATURELY', meta: { exitCode: 2 }, expectedText: tr('pluginErrWorkerExitedPrematurely', { code: '2' }), raw: 'Plugin worker exited prematurely (code 2)' },
+      { id: 'err-unexpected', code: 'PLUGIN_WORKER_EXITED_UNEXPECTEDLY', meta: { exitCode: 137 }, expectedText: tr('pluginErrWorkerExitedUnexpectedly', { code: '137' }), raw: 'Plugin worker exited unexpectedly (code 137)' },
+      { id: 'err-missing-init', code: 'PLUGIN_MISSING_INIT', meta: null, expectedText: tr('pluginErrMissingInit'), raw: 'Plugin module does not export an init(api) function' },
+      { id: 'err-timeout', code: 'INIT_TIMEOUT', meta: { timeoutMs: 15000 }, expectedText: tr('pluginErrInitTimeout'), raw: 'Plugin "err-timeout" initialization timed out after 15000ms' },
+      { id: 'err-load-generic', code: 'PLUGIN_LOAD_ERROR', meta: null, expectedText: tr('pluginErrLoadGeneric'), raw: 'SyntaxError: Unexpected token' },
+      { id: 'err-unknown', code: null, meta: null, expectedText: tr('pluginErrUnknown'), raw: 'Raw uncoded runtime failure' },
+    ];
+
+    const statuses = [
+      ...policyCases.map((c) => ({
+        id: c.id,
+        name: c.id,
+        status: 'blocked',
+        policyRuleId: c.ruleId,
+        policyReason: c.raw,
+        lastError: c.raw,
+      })),
+      ...runtimeCases.map((c) => ({
+        id: c.id,
+        name: c.id,
+        status: 'error',
+        lastErrorCode: c.code,
+        lastErrorMeta: c.meta,
+        lastError: c.raw,
+      })),
+    ];
+
+    const hub = buildPluginsHubHarness(lang, {
+      statuses,
+      backend: {
+        openPluginsFolder: async () => {
+          openFolderCalls += 1;
+          return true;
+        },
+      },
+      reload: async (id) => {
+        reloadedIds.push(id);
+        return { id, status: 'active' };
+      },
+    });
+    await hub.ctx.refreshPluginsHub();
+
+    for (const c of policyCases) {
+      const card = hub.listEl.findOne((el) => el.dataset.pluginId === c.id);
+      assert.ok(card, `${lang}: blocked card ${c.id} must render`);
+      const desc = card.findOne((el) => el.classList.contains('plugin-card-desc'));
+      assert.equal(desc.textContent, tr(c.key), `${lang}: ${c.id} must render localized policy description`);
+      assert.equal(card.findOne((el) => el.dataset.pluginAction === 'reload'), null, `${lang}: blocked card ${c.id} must never render a futile Reload button`);
+
+      const techBody = card.findOne((el) => el.classList.contains('plugin-tech-body'));
+      assert.ok(techBody, `${lang}: ${c.id} must preserve raw diagnostic in <details>`);
+      const techText = techBody.children.map((ch) => ch.textContent).join('\n') || techBody.textContent;
+      assert.ok(techText.includes(c.raw), `${lang}: ${c.id} technical details must preserve raw policy reason`);
+
+      if (c.expectedAction === 'open-folder') {
+        const folderBtn = card.findOne((el) => el.dataset.pluginAction === 'open-folder');
+        assert.ok(folderBtn, `${lang}: ${c.id} must render Open plugins folder button`);
+        assert.equal(folderBtn.textContent, tr('pluginBtnOpenFolder'));
+        assert.equal(folderBtn.getAttribute('aria-label'), `${tr('pluginBtnOpenFolder')}: ${c.id}`);
+      } else if (c.expectedAction === 'retry') {
+        const retryBtn = card.findOne((el) => el.dataset.pluginAction === 'retry');
+        assert.ok(retryBtn, `${lang}: ${c.id} must render localized Retry button`);
+        assert.equal(retryBtn.textContent, tr('pluginBtnRetry'));
+        assert.equal(retryBtn.getAttribute('aria-label'), `${tr('pluginBtnRetry')}: ${c.id}`);
+      } else {
+        assert.equal(card.findOne((el) => el.dataset.pluginAction === 'open-folder'), null, `${lang}: ${c.id} must not render open-folder`);
+        assert.equal(card.findOne((el) => el.dataset.pluginAction === 'retry'), null, `${lang}: ${c.id} must not render retry`);
+      }
+    }
+
+    // Clicking "Open plugins folder" on a file-blocked card invokes backend.openPluginsFolder()
+    const notFoundCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'blk-not-found');
+    await notFoundCard.findOne((el) => el.dataset.pluginAction === 'open-folder').trigger('click');
+    assert.equal(openFolderCalls, 1, `${lang}: clicking blocked card Open plugins folder must call openPluginsFolder`);
+
+    // Clicking "Retry" on a transient backend-unavailable card invokes platform.pluginManager.reload()
+    const transientCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'blk-backend-off');
+    await transientCard.findOne((el) => el.dataset.pluginAction === 'retry').trigger('click');
+    assert.deepEqual(reloadedIds, ['blk-backend-off'], `${lang}: clicking Retry on transient block must reload plugin`);
+
+    // Runtime error cards render localized descriptions, preserve raw details in <details>, and keep Reload
+    for (const c of runtimeCases) {
+      const card = hub.listEl.findOne((el) => el.dataset.pluginId === c.id);
+      assert.ok(card, `${lang}: error card ${c.id} must render`);
+      const desc = card.findOne((el) => el.classList.contains('plugin-card-desc'));
+      assert.equal(desc.textContent, c.expectedText, `${lang}: ${c.id} must render localized runtime error`);
+      assert.ok(card.findOne((el) => el.dataset.pluginAction === 'reload'), `${lang}: error card ${c.id} must keep Reload button`);
+      const techBody = card.findOne((el) => el.classList.contains('plugin-tech-body'));
+      assert.ok(techBody, `${lang}: ${c.id} must render <details> with raw diagnostic`);
+      const techText = techBody.children.map((ch) => ch.textContent).join('\n') || techBody.textContent;
+      assert.ok(techText.includes(c.raw), `${lang}: ${c.id} technical details must preserve raw error`);
+    }
+
+    // When platform does not support openPluginsFolder, file-blocked cards omit the folder button and still do not render Reload
+    const noFolderHub = buildPluginsHubHarness(lang, {
+      statuses: [{ id: 'blk-no-folder', name: 'No Folder', status: 'blocked', policyRuleId: 'plugin.load.not_found', policyReason: 'plugin file not found: blk-no-folder' }],
+      backend: {},
+    });
+    await noFolderHub.ctx.refreshPluginsHub();
+    const noFolderCard = noFolderHub.listEl.findOne((el) => el.dataset.pluginId === 'blk-no-folder');
+    assert.equal(noFolderCard.findOne((el) => el.dataset.pluginAction === 'open-folder'), null);
+    assert.equal(noFolderCard.findOne((el) => el.dataset.pluginAction === 'reload'), null);
+  }
+
+  // 14. pluginToastBridge formats error toasts in EN/JA with plugin name and attaches "Open Plugins" CTA -> openSettings('tools', { scrollTo: 'plugins-section' })
+  for (const lang of ['en', 'ja']) {
+    const tr = makeTranslator(lang);
+    const bridgeStart = appSrc.indexOf('      function createPluginToastBridge(');
+    const bridgeEnd = appSrc.indexOf('\n      const pluginToastBridge =', bridgeStart);
+    assert.ok(bridgeStart > 0 && bridgeEnd > bridgeStart, 'should locate createPluginToastBridge in app.js');
+    const formatKnownSrc = extractFunction(appSrc, /function\s+formatPluginKnownRuntimeError\s*\(/);
+    const formatToastSrc = extractFunction(appSrc, /function\s+formatPluginErrorToastMessage\s*\(/);
+
+    const emitted = [];
+    const openedSettings = [];
+    let fakeNow = 20000;
+    const ctx = { t: tr };
+    vm.runInNewContext(
+      `${formatKnownSrc}\n${formatToastSrc}\n${appSrc.slice(bridgeStart, bridgeEnd)}\nthis.createPluginToastBridge = createPluginToastBridge;`,
+      ctx
+    );
+    const bridge = ctx.createPluginToastBridge(
+      (text, duration, opts) => emitted.push({ text, duration, opts }),
+      () => fakeNow,
+      {
+        formatErrorToast: (rawText, meta) => ctx.formatPluginErrorToastMessage(rawText, meta),
+        getErrorAction: () => ({
+          label: tr('pluginToastOpenPlugins'),
+          onClick: () => openedSettings.push({ tab: 'tools', scrollTo: 'plugins-section' }),
+        }),
+      }
+    );
+
+    bridge('[demo-plug] Plugin worker exited unexpectedly (code 9)', 'error', {
+      pluginId: 'demo-plug',
+      pluginName: 'Demo Plugin',
+      errorCode: 'PLUGIN_WORKER_EXITED_UNEXPECTEDLY',
+      exitCode: 9,
+      detail: 'Plugin worker exited unexpectedly (code 9)',
+    });
+    assert.equal(emitted.length, 1);
+    assert.equal(
+      emitted[0].text,
+      tr('pluginToastError', {
+        name: 'Demo Plugin',
+        summary: tr('pluginErrWorkerExitedUnexpectedly', { code: '9' }),
+      }),
+      `${lang}: toast must render localized summary with plugin name`
+    );
+    assert.equal(emitted[0].opts.important, true);
+    assert.equal(emitted[0].opts.action.label, tr('pluginToastOpenPlugins'));
+    emitted[0].opts.action.onClick();
+    assert.deepEqual(openedSettings, [{ tab: 'tools', scrollTo: 'plugins-section' }]);
+
+    // Unknown error message falls back to localized framing without raw English leakage
+    fakeNow += 2000;
+    bridge('[raw-plug] Unhandled TypeError: cannot read x', 'error', {
+      pluginId: 'raw-plug',
+      pluginName: 'Raw Plug',
+      errorCode: null,
+      detail: 'Unhandled TypeError: cannot read x',
+    });
+    assert.equal(emitted.length, 2);
+    assert.equal(
+      emitted[1].text,
+      tr('pluginToastError', { name: 'Raw Plug', summary: tr('pluginErrUnknown') }),
+      `${lang}: unknown error toast must use localized fallback framing`
+    );
+    assert.ok(!emitted[1].text.includes('TypeError'), `${lang}: raw technical error must not leak into primary toast copy`);
+  }
+
+  console.log('PASS: plugin_review_hub_test (all 14 checks passed)');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

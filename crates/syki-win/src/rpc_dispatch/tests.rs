@@ -6044,3 +6044,48 @@ fn transcribe_voice_cache_returns_structured_outcomes_and_preserves_wav_on_disk(
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn evaluate_plugin_load_early_return_denials_include_stable_rule_ids() {
+    let (root, state) = temp_env("evaluate_plugin_load_rule_ids");
+
+    // 1. Empty / whitespace pluginId -> plugin.load.invalid_id
+    let empty_resp = state.dispatch(&req("evaluatePluginLoad", json!(["   "])));
+    assert!(empty_resp.ok);
+    let empty_val = empty_resp.result.expect("empty pluginId payload");
+    assert_eq!(empty_val["allowed"], false);
+    assert_eq!(empty_val["verdict"], "deny");
+    assert_eq!(empty_val["ruleId"], "plugin.load.invalid_id");
+
+    // 2. Nonexistent plugin -> plugin.load.not_found
+    let missing_resp = state.dispatch(&req("evaluatePluginLoad", json!(["does-not-exist"])));
+    assert!(missing_resp.ok);
+    let missing_val = missing_resp.result.expect("missing plugin payload");
+    assert_eq!(missing_val["allowed"], false);
+    assert_eq!(missing_val["verdict"], "deny");
+    assert_eq!(missing_val["ruleId"], "plugin.load.not_found");
+
+    // 3. Directory exceeding MAX_PLUGIN_DIR_DEPTH -> plugin.load.hash_error
+    let deep_root = root.join("plugins").join("deep-plug");
+    std::fs::create_dir_all(&deep_root).unwrap();
+    std::fs::write(
+        deep_root.join("plugin.js"),
+        b"export default { id: 'deep-plug', init() {} };",
+    )
+    .unwrap();
+    let mut nested = deep_root.clone();
+    for _ in 0..18 {
+        nested = nested.join("a");
+    }
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("leaf.js"), b"export const x = 1;").unwrap();
+
+    let hash_err_resp = state.dispatch(&req("evaluatePluginLoad", json!(["deep-plug"])));
+    assert!(hash_err_resp.ok);
+    let hash_err_val = hash_err_resp.result.expect("hash error payload");
+    assert_eq!(hash_err_val["allowed"], false);
+    assert_eq!(hash_err_val["verdict"], "deny");
+    assert_eq!(hash_err_val["ruleId"], "plugin.load.hash_error");
+
+    let _ = std::fs::remove_dir_all(root);
+}
