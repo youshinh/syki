@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, updateCheckAtStartup, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig, isImeComposingKey, customConfirm, createTab, armAutoSave, renderTabs
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, updateCheckAtStartup, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig, isImeComposingKey, customConfirm, createTab, armAutoSave, renderTabs, syncTopOverlayLayout
     } = H;
 
   async function refreshSendToStatus() {
@@ -2594,6 +2594,7 @@
         const wasOpen = !bar.classList.contains('hidden');
         if (running) cancelRequested = true;
         bar.classList.add('hidden');
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
         if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
       };
 
@@ -2618,6 +2619,7 @@
                 : [btnTranscribe, btnDiscard, btnClose]
           );
         }
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       };
 
       const renderIdle = () => {
@@ -2629,6 +2631,7 @@
         if (bar.classList.contains('hidden') && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
         setBarMode('idle');
         bar.classList.remove('hidden');
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       };
 
       renderIdle();
@@ -2768,8 +2771,8 @@
           textEl.textContent = cancelRequested
             ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remaining.length) })
             : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remaining.length) });
-          setBarMode('failed');
           bar.classList.remove('hidden');
+          setBarMode('failed');
         } else {
           showMessage(successResults.length > 0 ? t('voiceRecoveryRestored', { count: String(successResults.length) }) : t('voiceRecoveryEmpty'), 3500);
           hideBar();

@@ -20890,7 +20890,7 @@
     setPredictStatus, setPrintButtonsDisabled, showMessage, showStartupNotice, showTab,
     statEncoding, statLlmIndicator, statLlmText, switchSettingsTab, syncCloudQuickPickChips,
     syncGhostScroll, syncGlobalShortcutsOnSave, syncHeaderOverflowUpdateBadge, syncInlineDiagramToggleUi, syncInlinePromptDiagramState,
-    syncPiiMaskSettingsUi, syncSecondaryTitle, syncTabContent, t, tabUndoHistory,
+    syncPiiMaskSettingsUi, syncSecondaryTitle, syncTabContent, syncTopOverlayLayout, t, tabUndoHistory,
     textToList, togglePreview, toggleSplitMode, toggleZenMode, triggerCursorAuraDebounced,
     uniqueAnchorLabel, unwrapFencedHtmlDocument, updateActionStatus, updateAskDestination, updateCheckAtStartup,
     updateLineNumbers, updatePaneFocusClasses, updateSecondaryLineNumbers, updateSecondaryPane, updateShortcutLabels,
