@@ -257,11 +257,13 @@ const PP = require('./print_panel.js');
 
     // 3. Preview rejection shows structured error panel and Retry re-runs refresh()
     shouldReject = true;
+    byIdMap.get('print-error').scrollTop = 42;
     byIdMap.get('print-scale').value = '125';
     byIdMap.get('print-scale').onchange();
     await new Promise((r) => setTimeout(r, 360));
     assert.strictEqual(previewCalls.length, 3);
     assert.strictEqual(byIdMap.get('print-error').classList.contains('hidden'), false);
+    assert.strictEqual(byIdMap.get('print-error').scrollTop, 0, 'showError resets scrollTop to 0');
     assert.strictEqual(byIdMap.get('print-error-detail').textContent, 'Failed: webview2 timeout');
     assert.strictEqual(byIdMap.get('print-save').disabled, true);
 
