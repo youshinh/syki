@@ -576,6 +576,7 @@
   const LIVE_BOTTOM_PROP = '--ov-live-bottom';
   const TOP_BANNER_PROP = '--ov-top-banner-h';
   const VOICE_BANNER_HEIGHT_PROP = '--ov-voice-banner-h';
+  const FIND_BAR_HEIGHT_PROP = '--ov-find-bar-h';
   const MODAL_DIALOG_ALL_SELECTOR = '.modal-backdrop, [data-a11y-dialog="true"]';
   const MODAL_DIALOG_OPEN_SELECTOR = '.modal-backdrop:not(.hidden), [data-a11y-dialog="true"]:not(.hidden)';
   const MODAL_TOAST_TOP = 12;
@@ -1229,11 +1230,61 @@
     const win = o.win || (typeof window !== 'undefined' ? window : null);
     const ResizeObs = resolveObs(o.ResizeObserver, win, 'ResizeObserver');
     let started = false, resizeObserver = null, observedEls = [], listeningResize = false;
-    let lastTopBannerH = null, lastVoiceBannerH = null, recalculating = false;
+    let lastTopBannerH = null, lastVoiceBannerH = null, lastFindBarH = null, recalculating = false;
 
     const getEl = (k, id) => o[k] || (doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null);
     const pub = (prop, px, prev) => { if (px !== prev) setRootPx(doc, prop, px); return px; };
     const onResize = () => recalculate();
+
+    function parseCssPx(raw) {
+      if (raw == null) return null;
+      const m = /^\s*(-?\d+(?:\.\d+)?)(?:px)?\s*$/i.exec(String(raw));
+      if (!m) return null;
+      const n = parseFloat(m[1]);
+      return Number.isFinite(n) ? n : null;
+    }
+
+    function readCssPx(el, prop) {
+      if (!el || !win || typeof win.getComputedStyle !== 'function') return null;
+      try {
+        const cs = win.getComputedStyle(el);
+        if (!cs || typeof cs.getPropertyValue !== 'function') return null;
+        return parseCssPx(cs.getPropertyValue(prop));
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function resolveTopInset() {
+      const body = doc && doc.body;
+      const root = doc && doc.documentElement;
+      const isZen = !!(body && body.classList && typeof body.classList.contains === 'function' && body.classList.contains('zen-mode'));
+      if (isZen) {
+        const livePx = readCssPx(root, LIVE_TOP_PROP);
+        return livePx !== null ? Math.max(0, livePx) : 0;
+      }
+      const insetPx = readCssPx(body || root, '--ov-inset-top');
+      if (insetPx !== null) return Math.max(0, insetPx);
+      const isTabsTop = !!(body && body.classList && typeof body.classList.contains === 'function' && body.classList.contains('tabs-top'));
+      const ovTopPx = readCssPx(body || root, '--ov-top');
+      if (ovTopPx !== null) return Math.max(0, ovTopPx + (isTabsTop ? 34 : 0));
+      const headerEl = getEl('header', 'header');
+      if (headerEl) {
+        const hr = rectOf(headerEl);
+        if (hr && hr.height > 0) return Math.round(hr.height) + (isTabsTop ? 34 : 0);
+      }
+      return 0;
+    }
+
+    function measureFindBarClearance(findBarEl, topBannerH) {
+      const r = rectOf(findBarEl);
+      if (!r || !(r.height > 0)) return 0;
+      if (typeof r.bottom === 'number' && r.bottom > 0) {
+        const topBaseline = resolveTopInset() + topBannerH;
+        return Math.max(0, Math.round(r.bottom - topBaseline));
+      }
+      return Math.max(0, Math.round(r.height));
+    }
 
     function detachWatchers() {
       if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) {} resizeObserver = null; }
@@ -1259,26 +1310,31 @@
     }
 
     function recalculate() {
-      if (recalculating) return { bannerHeight: lastVoiceBannerH || 0, recoveryHeight: 0, topBannerHeight: lastTopBannerH || 0 };
+      if (recalculating) return { bannerHeight: lastVoiceBannerH || 0, recoveryHeight: 0, topBannerHeight: lastTopBannerH || 0, findBarHeight: lastFindBarH || 0 };
       recalculating = true;
       try {
         const bannerEl = getEl('voiceBanner', 'voice-inline-banner');
         const recoveryEl = getEl('voiceRecoveryBar', 'voice-recovery-bar');
+        const findBarEl = getEl('findBar', 'find-replace-bar');
         const bannerVis = isElVisible(bannerEl, win);
         const recoveryVis = isElVisible(recoveryEl, win);
-        if (!bannerVis && !recoveryVis) {
+        const findBarVis = isElVisible(findBarEl, win);
+        if (!bannerVis && !recoveryVis && !findBarVis) {
           lastVoiceBannerH = pub(VOICE_BANNER_HEIGHT_PROP, 0, lastVoiceBannerH);
           lastTopBannerH = pub(TOP_BANNER_PROP, 0, lastTopBannerH);
+          lastFindBarH = pub(FIND_BAR_HEIGHT_PROP, 0, lastFindBarH);
           detachWatchers();
-          return { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0 };
+          return { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0, findBarHeight: 0 };
         }
         const bannerH = bannerVis ? measureBarHeight(bannerEl, win) : 0;
         const recoveryH = recoveryVis ? measureBarHeight(recoveryEl, win) : 0;
         const topBannerH = bannerH && recoveryH ? bannerH + OVERLAY_GAP + recoveryH : bannerH || (recoveryH ? OVERLAY_GAP + recoveryH : 0);
         lastVoiceBannerH = pub(VOICE_BANNER_HEIGHT_PROP, bannerH, lastVoiceBannerH);
         lastTopBannerH = pub(TOP_BANNER_PROP, topBannerH, lastTopBannerH);
-        syncWatchers([bannerVis && bannerEl, recoveryVis && recoveryEl].filter(Boolean));
-        return { bannerHeight: bannerH, recoveryHeight: recoveryH, topBannerHeight: topBannerH };
+        const findBarH = findBarVis ? measureFindBarClearance(findBarEl, topBannerH) : 0;
+        lastFindBarH = pub(FIND_BAR_HEIGHT_PROP, findBarH, lastFindBarH);
+        syncWatchers([bannerVis && bannerEl, recoveryVis && recoveryEl, findBarVis && findBarEl].filter(Boolean));
+        return { bannerHeight: bannerH, recoveryHeight: recoveryH, topBannerHeight: topBannerH, findBarHeight: findBarH };
       } finally {
         recalculating = false;
       }
@@ -1293,7 +1349,8 @@
       notifyClose: recalculate,
       isStarted: () => started,
       getLastTopBannerHeight: () => lastTopBannerH || 0,
-      getLastVoiceBannerHeight: () => lastVoiceBannerH || 0
+      getLastVoiceBannerHeight: () => lastVoiceBannerH || 0,
+      getLastFindBarHeight: () => lastFindBarH || 0
     };
   }
 
@@ -1303,7 +1360,7 @@
   const api = {
     DEAD_ZONE, HOT_ZONE, HOT_DWELL_MS, HOT_LEAVE_MS, INTENT_MS, AWAY_CLASS,
     FOOTER_PINS, ZEN_FOOTER_PINS, HEADER_PINS, OVERLAY_GAP, TOAST_GAP, POPOVER_GAP,
-    LIVE_TOP_PROP, LIVE_BOTTOM_PROP, TOP_BANNER_PROP, VOICE_BANNER_HEIGHT_PROP,
+    LIVE_TOP_PROP, LIVE_BOTTOM_PROP, TOP_BANNER_PROP, VOICE_BANNER_HEIGHT_PROP, FIND_BAR_HEIGHT_PROP,
     coverage, insets, hotZoneOf, movedFar, isNavigationKey, measureBarHeight,
     rectsIntersectX, computeStackedBottom, create, createBottomLayout, createTopLayout,
     get bottomLayout() { return getBottomLayout(); },

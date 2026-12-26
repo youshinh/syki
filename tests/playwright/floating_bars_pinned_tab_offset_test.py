@@ -693,6 +693,132 @@ def main():
                     f"bar.left={bar_r['left']:.1f}px"
                 )
 
+                # 11. Verify .syki-plugin-panel-host stays below active voice banners and #find-replace-bar
+                #     in normal mode (desktop & narrow) and Zen mode, and resets on close.
+                close_all_bars(page)
+                ensure_tabs_pinned(page, False)
+                set_voice_bars(page, banner=False, recovery=False)
+                page.set_viewport_size({"width": 960, "height": 640})
+                page.wait_for_timeout(50)
+
+                page.evaluate(
+                    """() => {
+                        let host = document.querySelector('.syki-plugin-panel-host[data-syki-plugin-panel="overlap-check"]');
+                        if (!host) {
+                            host = document.createElement('div');
+                            host.className = 'syki-plugin-panel-host';
+                            host.dataset.sykiPluginPanel = 'overlap-check';
+                            host.dataset.sykiPluginSlot = 'floating';
+                            host.innerHTML = '<div style="width:220px;padding:10px 12px;border-radius:8px;background:var(--bg-modal);border:1px solid var(--border-color);color:var(--text-main);font-size:12px;">Plugin Panel Host</div>';
+                            document.body.appendChild(host);
+                        }
+                    }"""
+                )
+                host_sel = '.syki-plugin-panel-host[data-syki-plugin-panel="overlap-check"]'
+                baseline_host_top = get_rect(page, host_sel)["top"]
+
+                # 11a. Voice banners + #find-replace-bar (single row) -> plugin host clears both
+                set_voice_bars(page, banner=True, recovery=True)
+                open_bar(page, "find-replace-bar", with_replace=False)
+                page.wait_for_timeout(60)
+                banner_r = get_rect(page, "#voice-inline-banner")
+                rec_r = get_rect(page, "#voice-recovery-bar")
+                find_r = get_rect(page, "#find-replace-bar")
+                host_r = get_rect(page, host_sel)
+                assert host_r["top"] >= rec_r["bottom"] - 0.5, (
+                    f"[960x640 voice+find] plugin host overlaps #voice-recovery-bar "
+                    f"(recovery.bottom={rec_r['bottom']:.1f}, host.top={host_r['top']:.1f})"
+                )
+                assert host_r["top"] >= find_r["bottom"] - 0.5, (
+                    f"[960x640 voice+find] plugin host overlaps #find-replace-bar "
+                    f"(find.bottom={find_r['bottom']:.1f}, host.top={host_r['top']:.1f})"
+                )
+                assert_no_pairwise_overlap(
+                    {
+                        "voice-inline-banner": banner_r,
+                        "voice-recovery-bar": rec_r,
+                        "find-replace-bar": find_r,
+                        "plugin-panel-host": host_r,
+                    },
+                    "960x640 voice+find+plugin-host",
+                )
+                if shots_dir:
+                    page.screenshot(path=str(shots_dir / "plugin_host_voice_find_960x640.png"))
+
+                # 11b. Toggle replace row open -> plugin host shifts further below expanded #find-replace-bar
+                page.locator("#btn-toggle-replace").click()
+                page.wait_for_selector("#replace-row:not(.hidden)", state="visible", timeout=5000)
+                page.wait_for_timeout(60)
+                find_rep_r = get_rect(page, "#find-replace-bar")
+                host_rep_r = get_rect(page, host_sel)
+                assert find_rep_r["bottom"] > find_r["bottom"] + 10.0, (
+                    f"Expected replace row to increase #find-replace-bar bottom ({find_r['bottom']:.1f} -> {find_rep_r['bottom']:.1f})"
+                )
+                assert host_rep_r["top"] >= find_rep_r["bottom"] - 0.5, (
+                    f"[960x640 voice+find+replace] plugin host overlaps expanded #find-replace-bar "
+                    f"(find.bottom={find_rep_r['bottom']:.1f}, host.top={host_rep_r['top']:.1f})"
+                )
+                if shots_dir:
+                    page.screenshot(path=str(shots_dir / "plugin_host_voice_find_replace_960x640.png"))
+
+                # 11c. Narrow viewport (480x540) wrapping -> ResizeObserver recalculates --ov-find-bar-h
+                set_voice_bars(page, banner=False, recovery=False)
+                page.set_viewport_size({"width": 480, "height": 540})
+                page.wait_for_timeout(80)
+                find_narrow_r = get_rect(page, "#find-replace-bar")
+                host_narrow_r = get_rect(page, host_sel)
+                assert host_narrow_r["top"] >= find_narrow_r["bottom"] - 0.5, (
+                    f"[480x540 narrow find+replace] plugin host overlaps wrapped #find-replace-bar "
+                    f"(find.bottom={find_narrow_r['bottom']:.1f}, host.top={host_narrow_r['top']:.1f})"
+                )
+                if shots_dir:
+                    page.screenshot(path=str(shots_dir / "plugin_host_find_narrow_480x540.png"))
+
+                # 11d. Zen mode with #find-replace-bar open -> plugin host stays cleanly below #find-replace-bar
+                page.set_viewport_size({"width": 960, "height": 640})
+                page.evaluate("() => document.body.classList.add('zen-mode')")
+                page.wait_for_timeout(250)
+                page.evaluate("() => window.ChromeOverlay?.topLayout?.recalculate?.()")
+                page.wait_for_timeout(250)
+                find_zen_r = get_rect(page, "#find-replace-bar")
+                host_zen_r = get_rect(page, host_sel)
+                assert host_zen_r["top"] >= find_zen_r["bottom"] - 0.5, (
+                    f"[960x640 zen find+replace] plugin host overlaps #find-replace-bar in Zen mode "
+                    f"(find.bottom={find_zen_r['bottom']:.1f}, host.top={host_zen_r['top']:.1f})"
+                )
+                assert host_zen_r["top"] <= find_zen_r["bottom"] + 12.0, (
+                    f"[960x640 zen find+replace] plugin host has excessive gap below #find-replace-bar in Zen mode "
+                    f"(find.bottom={find_zen_r['bottom']:.1f}, host.top={host_zen_r['top']:.1f})"
+                )
+                if shots_dir:
+                    page.screenshot(path=str(shots_dir / "plugin_host_zen_find_960x640.png"))
+                page.evaluate("() => document.body.classList.remove('zen-mode')")
+                page.wait_for_timeout(250)
+                page.evaluate("() => window.ChromeOverlay?.topLayout?.recalculate?.()")
+                page.wait_for_timeout(60)
+
+                # 11e. Closing #find-replace-bar resets --ov-find-bar-h to 0px and restores baseline plugin host top
+                page.locator("#btn-find-close").click()
+                page.wait_for_selector("#find-replace-bar.hidden", state="attached", timeout=5000)
+                page.wait_for_timeout(60)
+                find_bar_h = page.evaluate(
+                    "() => getComputedStyle(document.documentElement).getPropertyValue('--ov-find-bar-h').trim()"
+                )
+                assert find_bar_h == "0px", f"Expected --ov-find-bar-h to reset to 0px, got {find_bar_h!r}"
+                restored_host_top = get_rect(page, host_sel)["top"]
+                assert abs(restored_host_top - baseline_host_top) <= 0.5, (
+                    f"Expected plugin host top to restore to {baseline_host_top:.1f}, got {restored_host_top:.1f}"
+                )
+                page.evaluate("(sel) => document.querySelector(sel)?.remove()", host_sel)
+                print(
+                    f"PASS [plugin-panel-host clearance]: baseline={baseline_host_top:.1f}, "
+                    f"voice+find={host_r['top']:.1f} (>= {find_r['bottom']:.1f}), "
+                    f"replace={host_rep_r['top']:.1f} (>= {find_rep_r['bottom']:.1f}), "
+                    f"narrow={host_narrow_r['top']:.1f} (>= {find_narrow_r['bottom']:.1f}), "
+                    f"zen={host_zen_r['top']:.1f} (>= {find_zen_r['bottom']:.1f}), "
+                    f"restored={restored_host_top:.1f}"
+                )
+
                 context.close()
             finally:
                 browser.close()

@@ -2366,11 +2366,11 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .voice-recove
 /* Plugin panel host (window.syki.ui.mountPanel) */
 .syki-plugin-panel-host {
   position: fixed;
-  top: calc(var(--ov-inset-top, var(--ov-top)) + 8px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-top-banner-h, 0px) + var(--ov-find-bar-h, 0px) + 8px);
   right: 12px;
   z-index: var(--z-floating);
   max-width: calc(100vw - 24px);
-  max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
+  max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-top-banner-h, 0px) - var(--ov-find-bar-h, 0px) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
 }
 
 /* Zen Mode: shift top-anchored voice and plugin overlays below peeked top chrome via --ov-live-top */
@@ -2383,8 +2383,8 @@ body.zen-mode .voice-recovery-bar {
 }
 
 body.zen-mode .syki-plugin-panel-host {
-  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + 8px);
-  max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-live-top, 0px) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--ov-top-banner-h, 0px) + var(--ov-find-bar-h, 0px) + 8px);
+  max-height: calc(100vh - var(--ov-inset-top, var(--ov-top)) - var(--ov-live-top, 0px) - var(--ov-top-banner-h, 0px) - var(--ov-find-bar-h, 0px) - var(--ov-inset-bottom, var(--ov-bottom)) - 16px);
 }
 
 body.zen-mode .voice-inline-banner,

@@ -720,7 +720,8 @@
     if (typeof ensureDeferredBootScripts === 'function' && typeof document !== 'undefined') {
       const b = document.getElementById('voice-inline-banner');
       const r = document.getElementById('voice-recovery-bar');
-      if ((b && !b.classList.contains('hidden')) || (r && !r.classList.contains('hidden'))) ensureDeferredBootScripts();
+      const f = document.getElementById('find-replace-bar');
+      if ((b && !b.classList.contains('hidden')) || (r && !r.classList.contains('hidden')) || (f && !f.classList.contains('hidden'))) ensureDeferredBootScripts();
     }
   }
 
@@ -13550,6 +13551,7 @@
     }
     syncReplaceRowExpanded();
     syncFindScopeIndicator();
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     if (seed && !(wasOpen && findInput.value)) findInput.value = seed;
     searchMatches();
     if (showReplace && findInput.value) {
@@ -13593,6 +13595,7 @@
     clearFindCountError();
     if (findReplaceBar) findReplaceBar.classList.add('hidden');
     syncFindScopeIndicator();
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
@@ -13629,6 +13632,7 @@
       btnToggleReplace.textContent = '▼';
       syncReplaceRowExpanded();
       syncFindScopeIndicator();
+      if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       searchMatches();
       replaceInput.focus();
       return;
@@ -13636,6 +13640,7 @@
     const isHidden = replaceRow.classList.toggle('hidden');
     btnToggleReplace.textContent = isHidden ? '▶' : '▼';
     syncReplaceRowExpanded();
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     if (!isHidden) {
       replaceInput.focus();
     }
