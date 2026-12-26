@@ -2086,6 +2086,142 @@ export default {
     }
   }
 
+  // Structured policyRuleId, runtime error codes, and toast metadata
+  {
+    const os = require('node:os');
+    const path = require('node:path');
+    const fs = require('node:fs');
+    const { pathToFileURL } = require('node:url');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-plugin-errcodes-'));
+    try {
+      const toasts = [];
+      const hostApi = {
+        toast(msg, level, meta) {
+          toasts.push({ msg, level, meta });
+        },
+      };
+
+      // 1. policyRuleId preserved on blocked, pending_approval, and policyCheck exception
+      const policyMgr = Runtime.createPluginManager({
+        hostApi,
+        importer: async () => ({ init() {} }),
+        policyCheck: async (entry) => {
+          if (entry.id === 'missing-file') {
+            return { allowed: false, ruleId: 'plugin.load.not_found', reason: 'plugin file not found: missing-file' };
+          }
+          if (entry.id === 'pending-one') {
+            return { allowed: false, status: 'pending_approval', ruleId: 'plugin.load.hash_mismatch', sha256: 'abc', reason: 'hash changed' };
+          }
+          if (entry.id === 'backend-throws') {
+            throw new Error('IPC offline');
+          }
+          return { allowed: true, ruleId: 'plugin.load.trusted', permissions: [] };
+        },
+      });
+      const policyStatuses = await policyMgr.loadAll([
+        { id: 'missing-file', name: 'Missing File' },
+        { id: 'pending-one', name: 'Pending One' },
+        { id: 'backend-throws', name: 'Backend Throws' },
+      ]);
+      const byId = Object.fromEntries(policyStatuses.map((s) => [s.id, s]));
+      assert.strictEqual(byId['missing-file'].status, 'blocked');
+      assert.strictEqual(byId['missing-file'].policyRuleId, 'plugin.load.not_found');
+      assert.strictEqual(byId['pending-one'].status, 'pending_approval');
+      assert.strictEqual(byId['pending-one'].policyRuleId, 'plugin.load.hash_mismatch');
+      assert.strictEqual(byId['backend-throws'].status, 'blocked');
+      assert.strictEqual(byId['backend-throws'].policyRuleId, 'plugin.policy.backend_unavailable');
+
+      // 2. Missing init export (customImporter) & generic load error emit structured lastErrorCode + toast meta
+      const customErrMgr = Runtime.createPluginManager({
+        hostApi,
+        policyCheck: () => ({ allowed: true, permissions: [] }),
+        importer: async (url) => {
+          if (url.includes('no-init')) return { default: { name: 'No Init Plugin' } };
+          throw new Error('SyntaxError: unexpected token');
+        },
+      });
+      const customStatuses = await customErrMgr.loadAll([
+        { id: 'no-init', name: 'No Init Plugin', url: '/__ext/r/1/plugins/no-init/plugin.js' },
+        { id: 'bad-syntax', name: 'Bad Syntax', url: '/__ext/r/1/plugins/bad-syntax/plugin.js' },
+      ]);
+      const customById = Object.fromEntries(customStatuses.map((s) => [s.id, s]));
+      assert.strictEqual(customById['no-init'].lastErrorCode, 'PLUGIN_MISSING_INIT');
+      assert.strictEqual(customById['bad-syntax'].lastErrorCode, 'PLUGIN_LOAD_ERROR');
+      assert.ok(
+        toasts.some((t) => t.level === 'error' && t.meta && t.meta.pluginId === 'no-init' && t.meta.errorCode === 'PLUGIN_MISSING_INIT'),
+        'missing init must emit structured PLUGIN_MISSING_INIT toast meta'
+      );
+      assert.ok(
+        toasts.some((t) => t.level === 'error' && t.meta && t.meta.pluginId === 'bad-syntax' && t.meta.errorCode === 'PLUGIN_LOAD_ERROR'),
+        'generic load error must emit structured PLUGIN_LOAD_ERROR toast meta'
+      );
+
+      // 3. Worker missing init export + premature exit + unexpected exit emit structured error codes & exitCode
+      const noInitWorkerPath = path.join(tmpDir, 'no_init_worker.mjs');
+      fs.writeFileSync(noInitWorkerPath, `export default { id: 'worker-no-init', name: 'Worker No Init' };\n`, 'utf8');
+
+      const prematureExitPath = path.join(tmpDir, 'premature_exit.mjs');
+      fs.writeFileSync(prematureExitPath, `
+export default {
+  id: 'premature-exit',
+  name: 'Premature Exit',
+  init() {
+    process.exit(7);
+  },
+};
+`, 'utf8');
+
+      const postInitExitPath = path.join(tmpDir, 'post_init_exit.mjs');
+      fs.writeFileSync(postInitExitPath, `
+export default {
+  id: 'post-init-exit',
+  name: 'Post Init Exit',
+  init() {
+    setTimeout(() => { process.exit(11); }, 30);
+  },
+};
+`, 'utf8');
+
+      const workerMgr = Runtime.createPluginManager({
+        hostApi,
+        policyCheck: () => ({ allowed: true, permissions: [] }),
+        initTimeoutMs: 5000,
+      });
+      const workerStatuses = await workerMgr.loadAll([
+        { id: 'worker-no-init', name: 'Worker No Init', url: pathToFileURL(noInitWorkerPath).href },
+        { id: 'premature-exit', name: 'Premature Exit', url: pathToFileURL(prematureExitPath).href },
+        { id: 'post-init-exit', name: 'Post Init Exit', url: pathToFileURL(postInitExitPath).href },
+      ]);
+      const workerById = Object.fromEntries(workerStatuses.map((s) => [s.id, s]));
+      assert.strictEqual(workerById['worker-no-init'].lastErrorCode, 'PLUGIN_MISSING_INIT');
+      assert.strictEqual(workerById['premature-exit'].lastErrorCode, 'PLUGIN_WORKER_EXITED_PREMATURELY');
+      assert.deepStrictEqual(workerById['premature-exit'].lastErrorMeta, { exitCode: 7 });
+      assert.ok(
+        toasts.some((t) => t.meta && t.meta.pluginId === 'premature-exit' && t.meta.errorCode === 'PLUGIN_WORKER_EXITED_PREMATURELY' && t.meta.exitCode === 7),
+        'premature exit must emit exitCode in toast meta'
+      );
+
+      // Wait for post-init-exit to crash after init
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const cur = workerMgr.getStatus().find((s) => s.id === 'post-init-exit');
+        if (cur && cur.status === 'error') break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const postRec = workerMgr.getStatus().find((s) => s.id === 'post-init-exit');
+      assert.strictEqual(postRec.status, 'error');
+      assert.strictEqual(postRec.lastErrorCode, 'PLUGIN_WORKER_EXITED_UNEXPECTEDLY');
+      assert.deepStrictEqual(postRec.lastErrorMeta, { exitCode: 11 });
+      assert.ok(
+        toasts.some((t) => t.meta && t.meta.pluginId === 'post-init-exit' && t.meta.errorCode === 'PLUGIN_WORKER_EXITED_UNEXPECTEDLY' && t.meta.exitCode === 11),
+        'unexpected exit must emit exitCode in toast meta'
+      );
+      workerMgr.disposeAll();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
   console.log('plugin_runtime_test: all ' + tests.length + ' tests passed');
 })().catch((err) => {
   console.error('plugin_runtime_test FAILED:', err);

@@ -21251,21 +21251,33 @@
         insert: (text) => { if (window.__sykiRPC) window.__sykiRPC.replaceSelection(String(text == null ? '' : text)); },
         openTab: (opts) => (window.__sykiRPC ? window.__sykiRPC.openTab(opts) : null),
       };
-      function createPluginToastBridge(emit, nowFn) {
+      function createPluginToastBridge(emit, nowFn, bridgeOpts) {
         const DEDUPE_MS = 1500;
         const WINDOW_MS = 5000;
         const MAX_PER_WINDOW = 3;
         const MAX_BUCKETS = 64;
         const getNow = typeof nowFn === 'function' ? nowFn : () => Date.now();
+        const optsCfg = bridgeOpts && typeof bridgeOpts === 'object' ? bridgeOpts : null;
+        const formatErrorToast = optsCfg && typeof optsCfg.formatErrorToast === 'function'
+          ? optsCfg.formatErrorToast
+          : null;
+        const getErrorAction = optsCfg && typeof optsCfg.getErrorAction === 'function'
+          ? optsCfg.getErrorAction
+          : null;
         const buckets = new Map();
 
-        return function pluginToast(msg, level) {
+        return function pluginToast(msg, level, meta) {
           if (typeof emit !== 'function') return;
-          const text = String(msg == null ? '' : msg);
-          if (!text.trim()) return;
+          const rawText = String(msg == null ? '' : msg);
+          if (!rawText.trim()) return;
           const isError = level === 'error';
-          const prefixMatch = text.match(/^\[([^\]]{1,64})\]\s*/);
-          const pluginKey = prefixMatch ? prefixMatch[1] : '__default__';
+          const prefixMatch = rawText.match(/^\[([^\]]{1,64})\]\s*/);
+          const metaPluginId = (meta && typeof meta === 'object' && typeof meta.pluginId === 'string' && meta.pluginId.trim())
+            ? meta.pluginId.trim()
+            : '';
+          const pluginKey = metaPluginId || (prefixMatch ? prefixMatch[1] : '__default__');
+          const text = (isError && formatErrorToast) ? String(formatErrorToast(rawText, meta) || rawText) : rawText;
+          if (!text.trim()) return;
           const bucketKey = pluginKey + (isError ? ':error' : ':normal');
           const now = getNow();
 
@@ -21298,16 +21310,34 @@
           bucket.lastAt = now;
           bucket.timestamps.push(now);
           if (isError) {
-            emit(text, 5000, { important: true });
+            const emitOpts = { important: true };
+            if (getErrorAction) {
+              const action = getErrorAction(meta);
+              if (action && typeof action.onClick === 'function') {
+                emitOpts.action = action;
+                emitOpts.tag = 'plugin-error';
+              }
+            }
+            emit(text, 5000, emitOpts);
           } else {
             emit(text, 3000);
           }
         };
       }
 
-      const pluginToastBridge = createPluginToastBridge((text, duration, opts) => {
-        if (typeof showMessage === 'function') showMessage(text, duration, opts);
-      });
+      const pluginToastBridge = createPluginToastBridge(
+        (text, duration, opts) => {
+          if (typeof showMessage === 'function') showMessage(text, duration, opts);
+        },
+        undefined,
+        {
+          formatErrorToast: (rawText, meta) => formatPluginErrorToastMessage(rawText, meta),
+          getErrorAction: () => ({
+            label: t('pluginToastOpenPlugins'),
+            onClick: () => openSettings('tools', { scrollTo: 'plugins-section' }),
+          }),
+        }
+      );
 
       const deps = {
         queryDecision: queryDecisionModel,
@@ -21416,17 +21446,29 @@
           ? window.SykiPluginRuntime.createCircuitBreaker(typeof localStorage !== 'undefined' ? localStorage : null)
           : undefined,
         async policyCheck(entry) {
-          if (!entry || !entry.id) return { allowed: false, reason: 'Missing plugin id' };
+          if (!entry || !entry.id) {
+            return { allowed: false, ruleId: 'plugin.load.invalid_id', reason: 'Missing plugin id' };
+          }
           if (!window.backend || typeof window.backend.evaluatePluginLoad !== 'function') {
-            return { allowed: false, reason: 'Plugin trust policy backend unavailable' };
+            return {
+              allowed: false,
+              ruleId: 'plugin.policy.backend_unavailable',
+              reason: 'Plugin trust policy backend unavailable',
+            };
           }
           const res = await window.backend.evaluatePluginLoad(String(entry.id));
           if (!res || typeof res !== 'object') {
-            return { allowed: false, reason: 'Invalid policy response' };
+            return {
+              allowed: false,
+              ruleId: 'plugin.policy.invalid_response',
+              reason: 'Invalid policy response',
+            };
           }
+          const ruleId = typeof res.ruleId === 'string' ? res.ruleId.trim() : '';
           if (res.allowed === true) {
             return {
               allowed: true,
+              ruleId,
               permissions: filterAllowedPluginPermissions(res.grantedPermissions),
             };
           }
@@ -21438,6 +21480,7 @@
             return {
               allowed: false,
               status: 'pending_approval',
+              ruleId: ruleId || 'plugin.load.untrusted',
               sha256: String(res.sha256 || ''),
               requestedPermissions: requested,
               reason: res.reason || 'Approval required',
@@ -21445,6 +21488,7 @@
           }
           return {
             allowed: false,
+            ruleId: ruleId || 'plugin.policy.denied',
             sha256: String(res.sha256 || ''),
             reason: res.reason || 'Blocked by plugin trust policy',
           };
@@ -21468,6 +21512,89 @@
     semantic: 'pluginPermSemantic',
     pty: 'pluginPermPty',
   };
+
+  const PLUGIN_POLICY_RULE_I18N_KEYS = {
+    'plugin.load.invalid_id': 'pluginPolicyInvalidId',
+    'plugin.load.not_found': 'pluginPolicyNotFound',
+    'plugin.load.dir_error': 'pluginPolicyDirError',
+    'plugin.load.hash_error': 'pluginPolicyHashError',
+    'plugin.load.invalid_hash': 'pluginPolicyInvalidHash',
+    'plugin.load.untrusted': 'pluginPolicyUntrusted',
+    'plugin.load.hash_mismatch': 'pluginPolicyHashMismatch',
+    'plugin.policy.backend_unavailable': 'pluginPolicyBackendUnavailable',
+    'plugin.policy.invalid_response': 'pluginPolicyInvalidResponse',
+    'plugin.policy.denied': 'pluginPolicyDeniedGeneric',
+  };
+
+  const PLUGIN_FILE_POLICY_RULES = new Set([
+    'plugin.load.not_found',
+    'plugin.load.dir_error',
+    'plugin.load.hash_error',
+    'plugin.load.invalid_hash',
+  ]);
+
+  const PLUGIN_TRANSIENT_POLICY_RULES = new Set([
+    'plugin.policy.backend_unavailable',
+    'plugin.policy.invalid_response',
+  ]);
+
+  function formatPluginPolicyReason(rec) {
+    const ruleId = (rec && typeof rec.policyRuleId === 'string') ? rec.policyRuleId.trim() : '';
+    if (ruleId && Object.prototype.hasOwnProperty.call(PLUGIN_POLICY_RULE_I18N_KEYS, ruleId)) {
+      return t(PLUGIN_POLICY_RULE_I18N_KEYS[ruleId]);
+    }
+    return t('pluginPolicyDeniedGeneric');
+  }
+
+  function formatPluginKnownRuntimeError(code, meta) {
+    const normalized = typeof code === 'string' ? code.trim() : '';
+    const exitCode = (meta && typeof meta === 'object' && meta.exitCode !== undefined && meta.exitCode !== null)
+      ? String(meta.exitCode)
+      : '?';
+    switch (normalized) {
+      case 'PLUGIN_WORKER_ERROR':
+        return t('pluginErrWorkerError');
+      case 'PLUGIN_WORKER_EXITED_PREMATURELY':
+        return t('pluginErrWorkerExitedPrematurely', { code: exitCode });
+      case 'PLUGIN_WORKER_EXITED_UNEXPECTEDLY':
+        return t('pluginErrWorkerExitedUnexpectedly', { code: exitCode });
+      case 'PLUGIN_MISSING_INIT':
+        return t('pluginErrMissingInit');
+      case 'INIT_TIMEOUT':
+        return t('pluginErrInitTimeout');
+      case 'PLUGIN_LOAD_ERROR':
+        return t('pluginErrLoadGeneric');
+      default:
+        return '';
+    }
+  }
+
+  function formatPluginRuntimeError(rec) {
+    const known = formatPluginKnownRuntimeError(
+      rec && rec.lastErrorCode,
+      rec && rec.lastErrorMeta
+    );
+    if (known) return known;
+    return t('pluginErrUnknown');
+  }
+
+  function formatPluginErrorToastMessage(rawText, meta) {
+    const text = String(rawText == null ? '' : rawText).trim();
+    const prefixMatch = text.match(/^\[([^\]]{1,64})\]\s*/);
+    const pluginName = (meta && typeof meta === 'object' && typeof meta.pluginName === 'string' && meta.pluginName.trim())
+      ? meta.pluginName.trim()
+      : ((meta && typeof meta === 'object' && typeof meta.pluginId === 'string' && meta.pluginId.trim())
+        ? meta.pluginId.trim()
+        : (prefixMatch ? prefixMatch[1].trim() : ''));
+    const summary = formatPluginKnownRuntimeError(
+      meta && typeof meta === 'object' ? meta.errorCode : '',
+      meta
+    ) || t('pluginErrUnknown');
+    if (pluginName) {
+      return t('pluginToastError', { name: pluginName, summary });
+    }
+    return summary;
+  }
 
   function formatPluginPermission(perm) {
     const raw = typeof perm === 'string' ? perm.trim() : '';
@@ -22173,8 +22300,9 @@
       header.appendChild(titleRow);
       card.appendChild(header);
 
-      const appendPluginTechDetails = (targetCard) => {
-        if (!rec.sha256) return;
+      const appendPluginTechDetails = (targetCard, rawDiagnostic) => {
+        const diag = typeof rawDiagnostic === 'string' ? rawDiagnostic.trim() : '';
+        if (!rec.sha256 && !diag) return;
         const details = document.createElement('details');
         details.className = 'plugin-tech-details';
         const summary = document.createElement('summary');
@@ -22183,7 +22311,20 @@
         summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
         const techBody = document.createElement('div');
         techBody.className = 'plugin-tech-body';
-        techBody.textContent = 'sha256:' + rec.sha256;
+        if (rec.sha256 && !diag) {
+          techBody.textContent = 'sha256:' + rec.sha256;
+        } else {
+          if (rec.sha256) {
+            const hashLine = document.createElement('div');
+            hashLine.textContent = 'sha256:' + rec.sha256;
+            techBody.appendChild(hashLine);
+          }
+          if (diag) {
+            const diagLine = document.createElement('div');
+            diagLine.textContent = diag;
+            techBody.appendChild(diagLine);
+          }
+        }
         details.appendChild(summary);
         details.appendChild(techBody);
         targetCard.appendChild(details);
@@ -22524,23 +22665,100 @@
         row.appendChild(actions);
         card.appendChild(row);
 
-        if (rec.lastError) {
+        if (rec.lastError || rec.lastErrorCode) {
           const errDesc = document.createElement('p');
           errDesc.className = 'plugin-isolated-error';
-          errDesc.textContent = t('pluginIsolatedErrorLabel', { detail: rec.lastError });
+          const isolatedDetail = formatPluginKnownRuntimeError(rec.lastErrorCode, rec.lastErrorMeta) || rec.lastError;
+          errDesc.textContent = t('pluginIsolatedErrorLabel', { detail: isolatedDetail });
           card.appendChild(errDesc);
         }
 
         appendPluginTechDetails(card);
+      } else if (rec.status === 'blocked') {
+        const desc = document.createElement('p');
+        desc.className = 'plugin-card-desc';
+        desc.textContent = formatPluginPolicyReason(rec);
+        card.appendChild(desc);
+
+        appendPluginTechDetails(card, rec.policyReason || rec.lastError);
+
+        const ruleId = typeof rec.policyRuleId === 'string' ? rec.policyRuleId.trim() : '';
+        const isFileBlock = PLUGIN_FILE_POLICY_RULES.has(ruleId);
+        const isTransientBlock = PLUGIN_TRANSIENT_POLICY_RULES.has(ruleId);
+        const canOpenFolder = !!(typeof window.backend?.openPluginsFolder === 'function');
+
+        if (isFileBlock && canOpenFolder) {
+          const actions = document.createElement('div');
+          actions.className = 'plugin-card-actions';
+          const folderBtn = document.createElement('button');
+          folderBtn.type = 'button';
+          folderBtn.className = 'btn-secondary';
+          folderBtn.dataset.pluginAction = 'open-folder';
+          const folderLabel = t('pluginBtnOpenFolder');
+          folderBtn.textContent = folderLabel;
+          folderBtn.setAttribute('aria-label', folderLabel + ': ' + pluginDisplayName);
+          folderBtn.addEventListener('click', async () => {
+            const hadFocus = typeof document !== 'undefined' && document.activeElement === folderBtn;
+            folderBtn.disabled = true;
+            try {
+              await openPluginsFolder();
+            } finally {
+              folderBtn.disabled = false;
+              if (hadFocus && isPluginsHubFocusLost() && typeof folderBtn.focus === 'function') {
+                folderBtn.focus();
+              }
+            }
+          });
+          actions.appendChild(folderBtn);
+          card.appendChild(actions);
+        } else if (isTransientBlock) {
+          const actions = document.createElement('div');
+          actions.className = 'plugin-card-actions';
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn-secondary';
+          retryBtn.dataset.pluginAction = 'retry';
+          const retryLabel = t('pluginBtnRetry');
+          retryBtn.textContent = retryLabel;
+          retryBtn.setAttribute('aria-label', retryLabel + ': ' + pluginDisplayName);
+          retryBtn.addEventListener('click', async () => {
+            const hadFocus = typeof document !== 'undefined' && document.activeElement === retryBtn;
+            if (hadFocus) {
+              listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
+            }
+            retryBtn.disabled = true;
+            setPluginCardFeedback(feedbackEl, '', '');
+            try {
+              const { platform } = await ensurePluginPlatform();
+              const res = await platform.pluginManager.reload(rec.id, Date.now());
+              updatePluginStatusPill();
+              await refreshPluginsHub();
+              announcePluginStatusUpdate(rec.id, res, platform.pluginManager.getStatus());
+            } catch (err) {
+              listEl.__pendingPluginsHubFocus = null;
+              retryBtn.disabled = false;
+              if (hadFocus && isPluginsHubFocusLost() && typeof retryBtn.focus === 'function') {
+                retryBtn.focus();
+              }
+              const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+              setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorReload', { detail }));
+              console.warn('plugin retry failed:', err);
+            }
+          });
+          actions.appendChild(retryBtn);
+          card.appendChild(actions);
+        }
       } else {
-        if (rec.lastError || rec.policyReason) {
+        if (rec.lastError || rec.lastErrorCode || rec.policyReason) {
           const desc = document.createElement('p');
           desc.className = 'plugin-card-desc';
-          desc.textContent = rec.lastError || rec.policyReason;
+          desc.textContent = (rec.lastError || rec.lastErrorCode)
+            ? formatPluginRuntimeError(rec)
+            : formatPluginPolicyReason(rec);
           card.appendChild(desc);
         }
-        appendPluginTechDetails(card);
-        if (rec.status === 'error' || rec.status === 'unloaded' || rec.status === 'blocked') {
+        appendPluginTechDetails(card, rec.lastError || rec.policyReason);
+        if (rec.status === 'error' || rec.status === 'unloaded') {
           const actions = document.createElement('div');
           actions.className = 'plugin-card-actions';
           const reloadBtn = document.createElement('button');
