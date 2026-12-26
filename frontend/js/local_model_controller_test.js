@@ -446,13 +446,14 @@ function isHidden(el, mode) {
       return el;
     };
     const cEls = {
-      box: addCascadeEl('cascade-models-box', 'div'),
+      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
       toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
       fastStatus: addCascadeEl('cascade-fast-status', 'span'),
       strongStatus: addCascadeEl('cascade-strong-status', 'span'),
       missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
       dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
       progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
+      actions: addCascadeEl('cascade-dl-actions', 'div', ['hidden']),
       installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
       cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
       feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
@@ -474,6 +475,7 @@ function isHidden(el, mode) {
         missingGuide: 'cascade-missing-guide',
         dlStatus: 'cascade-dl-status',
         progress: 'cascade-dl-progress',
+        actions: 'cascade-dl-actions',
         installBtn: 'btn-cascade-install-missing',
         cancelBtn: 'btn-cascade-cancel',
         feedback: 'cascade-local-feedback',
@@ -482,17 +484,20 @@ function isHidden(el, mode) {
     }, env.makeDeps(backend, lang));
     ctrl.bindButtons();
 
-    // Case A: Both missing, toggle OFF -> button shown (2B + 4B), missing guide hidden
+    // Case A: Both missing, toggle OFF -> box hidden, button shown (2B + 4B), missing guide hidden
     await ctrl.refresh();
+    assert.strictEqual(cEls.box.classList.contains('hidden'), true, `box hidden while toggle is OFF (${lang})`);
     assert.strictEqual(cEls.fastStatus.classList.contains('is-missing'), true);
     assert.strictEqual(cEls.strongStatus.classList.contains('is-missing'), true);
     assert.strictEqual(cEls.installBtn.classList.contains('hidden'), false);
+    assert.strictEqual(cEls.actions.classList.contains('hidden'), false, `actions visible when installBtn is visible (${lang})`);
     assert.ok(cEls.installBtn.textContent.includes('2B + 4B'), `both missing button label (${lang})`);
     assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), true, 'guide hidden while toggle is OFF');
 
-    // Enabling cascade toggle while models are missing immediately shows guidance
+    // Enabling cascade toggle while models are missing immediately reveals box and guidance
     cEls.toggle.checked = true;
     cEls.toggle.dispatchEvent({ type: 'change' });
+    assert.strictEqual(cEls.box.classList.contains('hidden'), false, `box visible when toggle ON (${lang})`);
     assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), false, `guide visible when toggle ON and missing (${lang})`);
     assert.ok(cEls.missingGuide.textContent.includes('2B') && cEls.missingGuide.textContent.includes('4B'));
 
@@ -511,12 +516,14 @@ function isHidden(el, mode) {
     assert.strictEqual(cEls.strongStatus.classList.contains('is-missing'), true);
     assert.ok(cEls.installBtn.textContent.includes('4B'), `4B-only missing button label (${lang})`);
 
-    // Case D: Both installed + runtime installed -> button and guide hidden
+    // Case D: Both installed + runtime installed -> button, actions row, and guide hidden
     status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: true, installing: false };
     await ctrl.refresh();
     assert.strictEqual(cEls.fastStatus.classList.contains('is-installed'), true);
     assert.strictEqual(cEls.strongStatus.classList.contains('is-installed'), true);
     assert.strictEqual(cEls.installBtn.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.cancelBtn.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.actions.classList.contains('hidden'), true, `actions collapsed when both buttons hidden (${lang})`);
     assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), true);
   }
   console.log('PASS: createCascadeModelController status badges, missing-model guidance, and labels (JA/EN)');
@@ -530,13 +537,14 @@ function isHidden(el, mode) {
       return el;
     };
     const cEls = {
-      box: addCascadeEl('cascade-models-box', 'div'),
+      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
       toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
       fastStatus: addCascadeEl('cascade-fast-status', 'span'),
       strongStatus: addCascadeEl('cascade-strong-status', 'span'),
       missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
       dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
       progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
+      actions: addCascadeEl('cascade-dl-actions', 'div', ['hidden']),
       installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
       cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
       feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
@@ -566,6 +574,7 @@ function isHidden(el, mode) {
         missingGuide: 'cascade-missing-guide',
         dlStatus: 'cascade-dl-status',
         progress: 'cascade-dl-progress',
+        actions: 'cascade-dl-actions',
         installBtn: 'btn-cascade-install-missing',
         cancelBtn: 'btn-cascade-cancel',
         feedback: 'cascade-local-feedback',
@@ -583,9 +592,16 @@ function isHidden(el, mode) {
     assert.strictEqual(installCalls.length, 1);
     assert.deepStrictEqual(installCalls[0], { reqId: 'cascade_5000_0', model: 'syki-lite-v8-mini', hfToken: 'hf_test_token' });
     assert.strictEqual(ctrl.getState().downloading, true);
+    assert.strictEqual(cEls.box.classList.contains('hidden'), false);
+    assert.strictEqual(cEls.actions.classList.contains('hidden'), false);
     assert.strictEqual(cEls.cancelBtn.classList.contains('hidden'), false);
     assert.strictEqual(cEls.progress.classList.contains('hidden'), false);
     assert.ok(cEls.dlStatus.textContent.includes('(1/2)'), 'step 1/2 preparing shown');
+
+    // Unchecking toggle during active download keeps box visible until download finishes
+    cEls.toggle.checked = false;
+    cEls.toggle.dispatchEvent({ type: 'change' });
+    assert.strictEqual(cEls.box.classList.contains('hidden'), false, 'box stays visible while downloading even if toggle unchecked');
 
     // Progress on step 1 -> overallPct = 25%
     await ctrl.onInstallEvent('cascade_5000_0', 'model', 'progress', 50, 100, '');
@@ -609,17 +625,20 @@ function isHidden(el, mode) {
     await ctrl.onInstallEvent('cascade_6000_1', 'model', 'progress', 50, 100, '');
     assert.strictEqual(cEls.progress.value, 75);
 
-    // Complete step 2 -> finished, toast emitted, button & guide hidden
+    // Complete step 2 -> finished, toast emitted, button, actions & guide hidden, and box hides since toggle was unchecked
     status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: true, installing: false };
     await ctrl.onInstallEvent('cascade_6000_1', 'done', 'completed', 1, 1, '');
     assert.strictEqual(ctrl.getState().downloading, false);
+    assert.strictEqual(cEls.box.classList.contains('hidden'), true, 'box hides after download finishes when toggle is OFF');
     assert.strictEqual(cEls.progress.classList.contains('hidden'), true);
     assert.strictEqual(cEls.cancelBtn.classList.contains('hidden'), true);
     assert.strictEqual(cEls.installBtn.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.actions.classList.contains('hidden'), true);
     assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), true);
     assert.ok(env.messages.some((m) => m.msg.includes('2B/4B')), 'completion toast displayed');
     assert.ok(env.getInvalidateCount() >= 1, 'capabilities invalidated after completion');
     assert.ok(afterChangeCalls >= 2);
+    cEls.toggle.checked = true;
 
     // Cancel & error retry path
     status = { runtimeInstalled: true, v8MiniInstalled: false, v8_2Installed: true, installing: false };
@@ -649,6 +668,70 @@ function isHidden(el, mode) {
     console.log('PASS: createCascadeModelController sequential 2B->4B download, cancel, and error retry');
   }
 
+  // 6b. createCascadeModelController: missing-backend fallback clears Checking... badges and hides guide/actions
+  {
+    const env = createTestEnv('classList');
+    const addCascadeEl = (id, tag = 'div', classes = []) => {
+      const el = createMockNode(tag, env.doc, { id, classes });
+      env.byId.set(id, el);
+      return el;
+    };
+    const cEls = {
+      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
+      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
+      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
+      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
+      missingGuide: addCascadeEl('cascade-missing-guide', 'div'),
+      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
+      progress: addCascadeEl('cascade-dl-progress', 'progress'),
+      actions: addCascadeEl('cascade-dl-actions', 'div'),
+      installBtn: addCascadeEl('btn-cascade-install-missing', 'button'),
+      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button'),
+      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
+    };
+    cEls.fastStatus.textContent = 'Checking...';
+    cEls.strongStatus.textContent = 'Checking...';
+    cEls.toggle.checked = false;
+
+    const ctrl = LocalModelController.createCascadeModelController({
+      elements: {
+        box: 'cascade-models-box',
+        toggle: 'cfg-cascade-enabled',
+        fastStatus: 'cascade-fast-status',
+        strongStatus: 'cascade-strong-status',
+        missingGuide: 'cascade-missing-guide',
+        dlStatus: 'cascade-dl-status',
+        progress: 'cascade-dl-progress',
+        actions: 'cascade-dl-actions',
+        installBtn: 'btn-cascade-install-missing',
+        cancelBtn: 'btn-cascade-cancel',
+        feedback: 'cascade-local-feedback',
+      },
+    }, env.makeDeps({}, 'en'));
+    ctrl.bindButtons();
+
+    await ctrl.refresh();
+    assert.strictEqual(cEls.box.classList.contains('hidden'), true, 'box stays hidden without backend when toggle OFF');
+    assert.strictEqual(cEls.fastStatus.textContent, I18N.en.cascadeModelMissing);
+    assert.strictEqual(cEls.strongStatus.textContent, I18N.en.cascadeModelMissing);
+    assert.strictEqual(cEls.fastStatus.classList.contains('is-missing'), true);
+    assert.strictEqual(cEls.strongStatus.classList.contains('is-missing'), true);
+    assert.strictEqual(cEls.missingGuide.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.actions.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.installBtn.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.cancelBtn.classList.contains('hidden'), true);
+    assert.strictEqual(cEls.progress.classList.contains('hidden'), true);
+
+    cEls.toggle.checked = true;
+    cEls.toggle.dispatchEvent({ type: 'change' });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(cEls.box.classList.contains('hidden'), false, 'box reveals when toggle ON without backend');
+    assert.strictEqual(cEls.actions.classList.contains('hidden'), true, 'actions stay hidden without backend');
+    assert.strictEqual(cEls.fastStatus.textContent, I18N.en.cascadeModelMissing);
+    assert.strictEqual(cEls.strongStatus.textContent, I18N.en.cascadeModelMissing);
+    console.log('PASS: createCascadeModelController no-backend fallback resets badges and hides actions');
+  }
+
   // 7. Static wiring & copy check for cascade two-model settings UI
   {
     const fs = require('node:fs');
@@ -661,15 +744,26 @@ function isHidden(el, mode) {
       'cascade-strong-status',
       'cascade-missing-guide',
       'cascade-dl-progress',
+      'cascade-dl-actions',
       'btn-cascade-install-missing',
       'btn-cascade-cancel',
     ]) {
       assert.ok(modalHtml.includes(`id="${id}"`), `settings-modal.html contains #${id}`);
     }
+    assert.ok(modalHtml.includes('id="cascade-models-box" class="cascade-models-box hidden"'), '#cascade-models-box starts hidden');
+    assert.ok(modalHtml.includes('id="cascade-dl-actions" class="cascade-dl-actions hidden"'), '#cascade-dl-actions starts hidden');
     const jaLabel = I18N.ja.cascadeEnabledLabel || '';
+    const jaHint = I18N.ja.cascadeEnabledHint || '';
     const enLabel = I18N.en.cascadeEnabledLabel || '';
-    assert.ok(jaLabel.includes('12GB') && jaLabel.includes('16GB') && jaLabel.includes('2B') && jaLabel.includes('4B') && jaLabel.includes('OFF'), 'ja cascade label covers VRAM/CPU/2B+4B/OFF');
-    assert.ok(enLabel.includes('12GB') && enLabel.includes('16GB') && enLabel.includes('2B') && enLabel.includes('4B') && enLabel.includes('OFF'), 'en cascade label covers VRAM/CPU/2B+4B/OFF');
+    const enHint = I18N.en.cascadeEnabledHint || '';
+    assert.ok(jaLabel.includes('2B') && jaLabel.includes('4B') && jaLabel.includes('OFF') && !jaLabel.includes('12GB'), 'ja cascade label is concise with 2B/4B and default OFF');
+    assert.ok(enLabel.includes('2B') && enLabel.includes('4B') && enLabel.includes('OFF') && !enLabel.includes('12GB'), 'en cascade label is concise with 2B/4B and default OFF');
+    assert.ok(jaHint.includes('12GB') && jaHint.includes('16GB') && jaHint.includes('4.0 GB') && !jaHint.includes('OFF'), 'ja cascade hint holds size and hardware guidance without repeating OFF');
+    assert.ok(enHint.includes('12GB') && enHint.includes('16GB') && enHint.includes('4.0 GB') && !enHint.includes('OFF'), 'en cascade hint holds size and hardware guidance without repeating OFF');
+    const jaCombined = `${jaLabel} ${jaHint}`;
+    const enCombined = `${enLabel} ${enHint}`;
+    assert.ok(jaCombined.includes('12GB') && jaCombined.includes('16GB') && jaCombined.includes('2B') && jaCombined.includes('4B') && jaCombined.includes('OFF'), 'ja cascade copy covers VRAM/CPU/2B+4B/OFF');
+    assert.ok(enCombined.includes('12GB') && enCombined.includes('16GB') && enCombined.includes('2B') && enCombined.includes('4B') && enCombined.includes('OFF'), 'en cascade copy covers VRAM/CPU/2B+4B/OFF');
     console.log('PASS: cascade settings HTML wiring and JA/EN recommendation copy');
   }
 

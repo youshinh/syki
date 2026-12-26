@@ -693,6 +693,7 @@
         missingGuideEl: getEl(ids.missingGuide),
         dlStatusEl: getEl(ids.dlStatus),
         progEl: getEl(ids.progress),
+        actions: getEl(ids.actions),
         installBtn: getEl(ids.installBtn),
         cancelBtn: getEl(ids.cancelBtn),
         feedbackEl: getEl(ids.feedback),
@@ -723,6 +724,28 @@
       } else {
         el.hidden = !visible;
       }
+    }
+
+    function isVisible(el) {
+      if (!el) return false;
+      if (el.classList && typeof el.classList.contains === 'function') {
+        return !el.classList.contains('hidden');
+      }
+      return !el.hidden;
+    }
+
+    function syncBoxVisibility(elsArg) {
+      const els = elsArg || getElements();
+      if (!els.box) return;
+      const showBox = Boolean((els.toggleEl && els.toggleEl.checked) || state.downloading);
+      setVisible(els.box, showBox);
+    }
+
+    function syncActionsVisibility(elsArg) {
+      const els = elsArg || getElements();
+      if (!els.actions) return;
+      const showActions = Boolean(isVisible(els.installBtn) || isVisible(els.cancelBtn));
+      setVisible(els.actions, showActions);
     }
 
     function formatError(err) {
@@ -806,6 +829,8 @@
 
     function updateGuide(elsArg) {
       const els = elsArg || getElements();
+      syncBoxVisibility(els);
+      syncActionsVisibility(els);
       if (!els.missingGuideEl) return;
       const readiness = state.lastStatus ? getCascadeModelReadiness(state.lastStatus) : null;
       const toggleOn = Boolean(els.toggleEl && els.toggleEl.checked);
@@ -862,6 +887,8 @@
         }
       }
 
+      syncBoxVisibility(els);
+      syncActionsVisibility(els);
       updateGuide(els);
       return readiness;
     }
@@ -874,9 +901,14 @@
       const backend = getBackend();
       if (!backend || typeof backend.getLiteStatus !== 'function') {
         const els = getElements();
+        setBadgeState(els.fastStatusEl, false);
+        setBadgeState(els.strongStatusEl, false);
+        setVisible(els.missingGuideEl, false);
         setVisible(els.installBtn, false);
         setVisible(els.cancelBtn, false);
         setVisible(els.progEl, false);
+        syncBoxVisibility(els);
+        syncActionsVisibility(els);
         return null;
       }
       try {
@@ -884,6 +916,8 @@
         return syncStatus(st, { preserveDlStatus });
       } catch (err) {
         const els = getElements();
+        syncBoxVisibility(els);
+        syncActionsVisibility(els);
         const formatted = renderFeedbackError(err, () => refresh());
         if (!formatted.rendered && els.dlStatusEl) {
           els.dlStatusEl.textContent = tr('modelStatusFailed', { err: formatted.message });
@@ -911,6 +945,9 @@
       if (typeof cfg.onDownloadingChanged === 'function') {
         cfg.onDownloadingChanged(false);
       }
+      const els = getElements();
+      syncBoxVisibility(els);
+      syncActionsVisibility(els);
     }
 
     async function startStep(index) {
@@ -952,6 +989,8 @@
         });
         setVisible(els.dlStatusEl, true);
       }
+      syncBoxVisibility(els);
+      syncActionsVisibility(els);
       updateGuide(els);
 
       try {
@@ -1129,7 +1168,10 @@
       }
       if (els.toggleEl && typeof els.toggleEl.addEventListener === 'function') {
         els.toggleEl.addEventListener('change', () => {
-          updateGuide();
+          const currentEls = getElements();
+          syncBoxVisibility(currentEls);
+          syncActionsVisibility(currentEls);
+          updateGuide(currentEls);
           if (els.toggleEl.checked && !state.lastStatus) {
             refresh();
           }
