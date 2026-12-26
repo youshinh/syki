@@ -62,6 +62,10 @@
     return /^\/api\/image(?:[/?#]|$)/i.test(String(p || '').trim());
   }
 
+  function isAbsoluteLocalPath(p) {
+    return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('/');
+  }
+
   // The file system path a rendered <img src> stands for, or null when it is not a local file
   // (a web address or a data: URI).
   // '' means a path that must not be fetched (network/device path, `..` traversal, or raw `/api/image`
@@ -85,17 +89,103 @@
     if (!trimmed || trimmed.indexOf('\0') !== -1 || isApiImageUrl(trimmed) || isNetworkPath(trimmed) || hasParentTraversal(trimmed)) {
       return '';
     }
-    const isWindowsAbs = /^[a-zA-Z]:[\\/]/.test(p);
-    const isUnixAbs = p.startsWith('/');
-    if (!isWindowsAbs && !isUnixAbs && noteDir) {
+    if (!isAbsoluteLocalPath(p) && noteDir) {
       p = noteDir + '/' + p;
     }
     return p;
   }
 
+  // True when rawSrc is a relative local image path in an unsaved note (empty noteDir).
+  function isUnsavedRelativeImagePath(rawSrc, noteDir) {
+    if (noteDir) return false;
+    const resolved = resolveLocalImagePath(rawSrc, '');
+    if (resolved === null || resolved === '') return false;
+    return !isAbsoluteLocalPath(resolved);
+  }
+
+  function sanitizeInlineText(text, maxLen) {
+    const cleaned = String(text || '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return '';
+    if (maxLen && cleaned.length > maxLen) {
+      return cleaned.slice(0, maxLen - 1) + '…';
+    }
+    return cleaned;
+  }
+
+  function formatFallbackDetail(rawSrc, alt) {
+    const cleanAlt = sanitizeInlineText(alt, 120);
+    const trimmedSrc = String(rawSrc || '').trim();
+    let displaySrc = '';
+    if (trimmedSrc && !/^data:/i.test(trimmedSrc)) {
+      displaySrc = sanitizeInlineText(decodeEscapes(trimmedSrc), 160);
+    }
+    if (cleanAlt && displaySrc && cleanAlt !== displaySrc) {
+      return cleanAlt + ' (' + displaySrc + ')';
+    }
+    return cleanAlt || displaySrc || (/^data:/i.test(trimmedSrc) ? 'data:' : '');
+  }
+
+  function replacePreviewImageWithFallback(img, reasonText, detailText, reasonCode) {
+    if (!img) return null;
+    if (img.dataset) img.dataset.previewImageFailed = '1';
+    if (typeof img.removeAttribute === 'function') img.removeAttribute('src');
+    const target = (typeof img.closest === 'function' && img.closest('.img-draw-wrap')) || img;
+    const parent = target.parentNode;
+    if (!parent || typeof parent.insertBefore !== 'function') return null;
+    const doc = target.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!doc || typeof doc.createElement !== 'function') return null;
+
+    const box = doc.createElement('span');
+    box.className = 'preview-image-fallback';
+    if (reasonCode && box.dataset) box.dataset.fallbackReason = String(reasonCode);
+
+    const reasonEl = doc.createElement('span');
+    reasonEl.className = 'preview-image-fallback-reason';
+    reasonEl.textContent = String(reasonText || '');
+    box.appendChild(reasonEl);
+
+    const detail = sanitizeInlineText(detailText, 240);
+    if (detail) {
+      const detailEl = doc.createElement('span');
+      detailEl.className = 'preview-image-fallback-detail';
+      detailEl.textContent = detail;
+      box.appendChild(detailEl);
+    }
+
+    parent.insertBefore(box, target);
+    if (typeof parent.removeChild === 'function') {
+      parent.removeChild(target);
+    } else if (typeof target.remove === 'function') {
+      target.remove();
+    }
+    return box;
+  }
+
+  function bindPreviewImageLoadError(img, reasonText, detailText, opts) {
+    if (!img) return;
+    let handled = false;
+    const triggerFallback = () => {
+      if (handled) return;
+      handled = true;
+      replacePreviewImageWithFallback(img, reasonText, detailText, 'load-failed');
+    };
+    if (typeof img.addEventListener === 'function') {
+      img.addEventListener('error', triggerFallback, { once: true });
+    }
+    const checkImmediate = !(opts && opts.checkImmediate === false);
+    if (checkImmediate && img.complete && img.naturalWidth === 0) {
+      triggerFallback();
+    }
+    return triggerFallback;
+  }
+
   global.PreviewImages = {
     installLooseImageRule: installLooseImageRule,
     resolveLocalImagePath: resolveLocalImagePath,
+    isUnsavedRelativeImagePath: isUnsavedRelativeImagePath,
+    formatFallbackDetail: formatFallbackDetail,
+    replacePreviewImageWithFallback: replacePreviewImageWithFallback,
+    bindPreviewImageLoadError: bindPreviewImageLoadError,
     isNetworkPath: isNetworkPath
   };
 
@@ -103,6 +193,10 @@
     module.exports = {
       installLooseImageRule: installLooseImageRule,
       resolveLocalImagePath: resolveLocalImagePath,
+      isUnsavedRelativeImagePath: isUnsavedRelativeImagePath,
+      formatFallbackDetail: formatFallbackDetail,
+      replacePreviewImageWithFallback: replacePreviewImageWithFallback,
+      bindPreviewImageLoadError: bindPreviewImageLoadError,
       isNetworkPath: isNetworkPath,
       LOOSE_IMAGE: LOOSE_IMAGE
     };
