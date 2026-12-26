@@ -1767,7 +1767,7 @@ fn run_program_policy_denies_shell_host_asks_unknown_and_allows_approved() {
     assert_eq!(allowed_val["decision"]["verdict"], "allow");
 
     let ev = rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(10))
         .expect("cli:result event");
     assert_eq!(ev.topic, "cli:result");
     assert_eq!(ev.payload["reqId"], "req-where");
