@@ -21,6 +21,33 @@
   // Kinsoku: opening brackets that should not end a wrapped line (no break after).
   const NO_BREAK_AFTER = new Set(Array.from('（〔［｛〈《「『【｢([{'));
 
+  // Fast integer lookup tables (avoid per-character str.charAt allocations in hot wrap loops).
+  const NO_BREAK_BEFORE_ASCII = new Uint8Array(128);
+  const NO_BREAK_BEFORE_CODES = new Set();
+  for (const ch of NO_BREAK_BEFORE) {
+    const c = ch.charCodeAt(0);
+    if (c < 128) NO_BREAK_BEFORE_ASCII[c] = 1;
+    else NO_BREAK_BEFORE_CODES.add(c);
+  }
+  const NO_BREAK_AFTER_ASCII = new Uint8Array(128);
+  const NO_BREAK_AFTER_CODES = new Set();
+  for (const ch of NO_BREAK_AFTER) {
+    const c = ch.charCodeAt(0);
+    if (c < 128) NO_BREAK_AFTER_ASCII[c] = 1;
+    else NO_BREAK_AFTER_CODES.add(c);
+  }
+
+  function isNoBreakBeforeCode(cp) {
+    if (cp < 128) return NO_BREAK_BEFORE_ASCII[cp] === 1;
+    if (cp <= 0xFFFF) return NO_BREAK_BEFORE_CODES.has(cp) || isCombiningOrVariationCode(cp);
+    return isCombiningOrVariationCode(cp);
+  }
+
+  function isNoBreakAfterCode(cp) {
+    if (cp < 128) return NO_BREAK_AFTER_ASCII[cp] === 1;
+    return cp <= 0xFFFF && NO_BREAK_AFTER_CODES.has(cp);
+  }
+
   // Zero-width combining marks and variation selectors (BMP + astral IVS) that attach to their base glyph.
   function isCombiningOrVariationCode(cp) {
     if (cp < 0x0300) return false;
@@ -38,6 +65,7 @@
 
   // CJK / fullwidth characters that allow line breaking before and after (subject to Kinsoku rules).
   function isCjkCode(code) {
+    if (code < 0x3000) return false;
     return (
       (code >= 0x3040 && code <= 0x30FF && code !== 0x3099 && code !== 0x309A) || // Hiragana, Katakana (excl. combining sound marks)
       (code >= 0x3400 && code <= 0x4DBF) || // CJK Unified Ideographs Ext A
@@ -59,10 +87,6 @@
     );
   }
 
-  function isNoBreakBeforeAt(str, idx, cp, step) {
-    return isCombiningOrVariationCode(cp) || (step === 1 && NO_BREAK_BEFORE.has(str.charAt(idx)));
-  }
-
   function fallbackGlyphWidth(code, step, fontSize, spaceW) {
     if (isCombiningOrVariationCode(code)) return 0;
     if (step === 2) return fontSize;
@@ -78,22 +102,37 @@
   function scanNonCjkWordRun(str, startIdx, end) {
     let segEnd = startIdx;
     while (segEnd < end) {
-      const step = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
-      const cp = step === 2 ? str.codePointAt(segEnd) : str.charCodeAt(segEnd);
-      if (cp === 32 || cp === 9) break;
+      const c1 = str.charCodeAt(segEnd);
+      if (c1 === 32 || c1 === 9) break;
+      let step = 1;
+      let cp = c1;
+      if ((c1 & 0xFC00) === 0xD800 && segEnd + 1 < end) {
+        const c2 = str.charCodeAt(segEnd + 1);
+        if ((c2 & 0xFC00) === 0xDC00) {
+          step = 2;
+          cp = ((c1 - 0xD800) << 10) + (c2 - 0xDC00) + 0x10000;
+        }
+      }
       if (
+        cp >= 0x3000 &&
         isCjkCode(cp) &&
-        !isNoBreakBeforeAt(str, segEnd, cp, step) &&
-        !(segEnd > 0 && NO_BREAK_AFTER.has(str.charAt(segEnd - 1)))
+        !isNoBreakBeforeCode(cp) &&
+        !(segEnd > 0 && isNoBreakAfterCode(str.charCodeAt(segEnd - 1)))
       ) {
         break;
       }
       segEnd += step;
       // Break opportunity after hyphen if followed by non-closing char.
       if (cp === 45 && segEnd < end) {
-        const nextStep = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
-        const nextCp = nextStep === 2 ? str.codePointAt(segEnd) : str.charCodeAt(segEnd);
-        if (!isNoBreakBeforeAt(str, segEnd, nextCp, nextStep)) {
+        const nc1 = str.charCodeAt(segEnd);
+        let nextCp = nc1;
+        if ((nc1 & 0xFC00) === 0xD800 && segEnd + 1 < end) {
+          const nc2 = str.charCodeAt(segEnd + 1);
+          if ((nc2 & 0xFC00) === 0xDC00) {
+            nextCp = ((nc1 - 0xD800) << 10) + (nc2 - 0xDC00) + 0x10000;
+          }
+        }
+        if (!isNoBreakBeforeCode(nextCp)) {
           break;
         }
       }
@@ -105,19 +144,35 @@
   // (CJK cluster with Kinsoku/combining/variation marks, or non-CJK word run).
   function scanWrapSegment(str, startIdx, end) {
     if (startIdx >= end) return end;
-    const firstStep = isSurrogatePairAt(str, startIdx, end) ? 2 : 1;
-    const firstCp = firstStep === 2 ? str.codePointAt(startIdx) : str.charCodeAt(startIdx);
+    const fc1 = str.charCodeAt(startIdx);
+    let firstStep = 1;
+    let firstCp = fc1;
+    if ((fc1 & 0xFC00) === 0xD800 && startIdx + 1 < end) {
+      const fc2 = str.charCodeAt(startIdx + 1);
+      if ((fc2 & 0xFC00) === 0xDC00) {
+        firstStep = 2;
+        firstCp = ((fc1 - 0xD800) << 10) + (fc2 - 0xDC00) + 0x10000;
+      }
+    }
     let segEnd = startIdx + firstStep;
-    if (isCjkCode(firstCp)) {
+    if (firstCp >= 0x3000 && isCjkCode(firstCp)) {
       // Opening bracket attaches to following char; if that char starts a non-CJK/Latin word,
       // absorb the complete following word instead of only its first character.
       let attachedNonCjk = false;
-      while (segEnd < end && NO_BREAK_AFTER.has(str.charAt(segEnd - 1))) {
-        const step = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
-        const cp = step === 2 ? str.codePointAt(segEnd) : str.charCodeAt(segEnd);
-        if (cp === 32 || cp === 9) break;
+      while (segEnd < end && isNoBreakAfterCode(str.charCodeAt(segEnd - 1))) {
+        const c1 = str.charCodeAt(segEnd);
+        if (c1 === 32 || c1 === 9) break;
+        let step = 1;
+        let cp = c1;
+        if ((c1 & 0xFC00) === 0xD800 && segEnd + 1 < end) {
+          const c2 = str.charCodeAt(segEnd + 1);
+          if ((c2 & 0xFC00) === 0xDC00) {
+            step = 2;
+            cp = ((c1 - 0xD800) << 10) + (c2 - 0xDC00) + 0x10000;
+          }
+        }
         segEnd += step;
-        if (!isCjkCode(cp)) {
+        if (cp < 0x3000 || !isCjkCode(cp)) {
           attachedNonCjk = true;
           break;
         }
@@ -127,9 +182,17 @@
       }
       // Combining marks, variation selectors, and closing punctuation / small kana attach to preceding char.
       while (segEnd < end) {
-        const step = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
-        const cp = step === 2 ? str.codePointAt(segEnd) : str.charCodeAt(segEnd);
-        if (isNoBreakBeforeAt(str, segEnd, cp, step)) {
+        const c1 = str.charCodeAt(segEnd);
+        let step = 1;
+        let cp = c1;
+        if ((c1 & 0xFC00) === 0xD800 && segEnd + 1 < end) {
+          const c2 = str.charCodeAt(segEnd + 1);
+          if ((c2 & 0xFC00) === 0xDC00) {
+            step = 2;
+            cp = ((c1 - 0xD800) << 10) + (c2 - 0xDC00) + 0x10000;
+          }
+        }
+        if (isNoBreakBeforeCode(cp)) {
           segEnd += step;
         } else {
           break;
