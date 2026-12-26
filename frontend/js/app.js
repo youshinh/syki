@@ -8535,7 +8535,8 @@
   // Thin lazy entry stubs for deferred LLM tasks engine, Ask Bar, and Command Bar (js/deferred_llm_bars.js).
   let currentInlinePromptContext = null, barVoice = null, lastInlineBarVoiceAt = 0, askBarFade = null,
     btnAiChoiceLite = null, btnAiChoiceLiteCancel = null, inlinePromptLiteStatus = null,
-    aiChoiceDismissedForSession = false, isAiCliMode = false, cliBadgeVerdict = null, cliBarFade = null;
+    aiChoiceDismissedForSession = false, isAiCliMode = false, cliBadgeVerdict = null, cliBarFade = null,
+    isInlinePromptSubmitting = false;
   function _llmMod() { return deferredHost?.m.llm; }
   function _callLlmAsync(fn, args) {
     const m = _llmMod();
@@ -20792,6 +20793,8 @@
     pendingLLMRequests: _gs(() => pendingLLMRequests),
     llmRequestTimers: _gs(() => llmRequestTimers),
     findReplaceBar: _gs(() => findReplaceBar),
+    findInput: _gs(() => findInput),
+    floatingBarCoordinator: _gs(() => floatingBarCoordinator, (v) => { floatingBarCoordinator = v; }),
     inlinePromptBar: _gs(() => inlinePromptBar, (v) => { inlinePromptBar = v; }),
     inlinePromptBadge: _gs(() => inlinePromptBadge, (v) => { inlinePromptBadge = v; }),
     btnInlineDiagramMode: _gs(() => btnInlineDiagramMode, (v) => { btnInlineDiagramMode = v; }),
@@ -20837,6 +20840,7 @@
     liteInstallFromAskBar: _gs(() => liteInstallFromAskBar, (v) => { liteInstallFromAskBar = v; }),
     diagramDownloading: _gs(() => diagramDownloading, (v) => { diagramDownloading = v; }),
     currentInlinePromptContext: _gs(() => currentInlinePromptContext, (v) => { currentInlinePromptContext = v; }),
+    isInlinePromptSubmitting: _gs(() => isInlinePromptSubmitting, (v) => { isInlinePromptSubmitting = v; }),
     lastInlineBarVoiceAt: _gs(() => lastInlineBarVoiceAt, (v) => { lastInlineBarVoiceAt = v; }),
     askBarFade: _gs(() => askBarFade, (v) => { askBarFade = v; }),
     suspendedAskBarForFind: _gs(() => suspendedAskBarForFind, (v) => { suspendedAskBarForFind = v; }),
