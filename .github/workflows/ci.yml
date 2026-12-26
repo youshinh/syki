@@ -20,7 +20,7 @@ jobs:
   node-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || !contains(github.event.head_commit.message, '[skip ci]')
 
     steps:
       - name: Checkout
@@ -69,7 +69,7 @@ jobs:
   rust-lint-and-test:
     runs-on: windows-latest
     timeout-minutes: 20
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || !contains(github.event.head_commit.message, '[skip ci]')
 
     steps:
       - name: Checkout
@@ -225,7 +225,7 @@ jobs:
   build-release:
     runs-on: windows-latest
     timeout-minutes: 20
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || !contains(github.event.head_commit.message, '[skip ci]')
     outputs:
       release_bins_artifact: release-bins-${{ github.sha }}-${{ github.run_attempt }}
       release_zip_artifact: release-zip-${{ github.sha }}-${{ github.run_attempt }}
@@ -320,7 +320,7 @@ jobs:
   smoke-tests:
     runs-on: windows-latest
     timeout-minutes: 15
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || !contains(github.event.head_commit.message, '[skip ci]')
 
     steps:
       - name: Checkout
@@ -570,7 +570,7 @@ jobs:
   build-macos:
     runs-on: macos-latest
     timeout-minutes: 20
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    if: github.event_name != 'merge_group' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]'))
     outputs:
       release_mac_zip_artifact: release-mac-zip-${{ github.sha }}-${{ github.run_attempt }}
 
