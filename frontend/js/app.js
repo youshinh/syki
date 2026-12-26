@@ -2330,6 +2330,81 @@
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
   }
 
+  // Per-pane view state store: preserves scrollTop and selection range independently
+  // for primary and secondary editors, even when the same tab is open in both panes.
+  const paneViewState = {
+    primary: new Map(),
+    secondary: new Map()
+  };
+
+  function getPaneViewStateMap(pane) {
+    return pane === 'secondary' ? paneViewState.secondary : paneViewState.primary;
+  }
+
+  function capturePaneViewState(pane, tabId, editor) {
+    if (!tabId || !editor) return;
+    const tab = getTab(tabId);
+    if (!tab || tab.needsDiskHydration || tab.needsBackendHydration) return;
+    const scrollTop = Math.max(0, Number(editor.scrollTop) || 0);
+    const selectionStart = Math.max(0, Math.floor(Number(editor.selectionStart) || 0));
+    const rawEnd = Number(editor.selectionEnd);
+    const selectionEnd = Number.isFinite(rawEnd) ? Math.max(selectionStart, Math.floor(rawEnd)) : selectionStart;
+    getPaneViewStateMap(pane).set(tabId, { scrollTop, selectionStart, selectionEnd });
+    if (pane !== 'secondary' || tabId !== activeTabId || activePane === 'secondary') {
+      tab.cursorPos = selectionStart;
+    }
+  }
+
+  function restorePaneViewState(pane, tabId, editor) {
+    if (!tabId || !editor) return;
+    const tab = getTab(tabId);
+    const contentLen = (editor.__sykiVirtualEditor && editor.__sykiVirtualEditor.buffer)
+      ? editor.__sykiVirtualEditor.buffer.totalLength
+      : (typeof editor.value === 'string' ? editor.value.length : String(tab ? (tab.content || '') : '').length);
+    const saved = getPaneViewStateMap(pane).get(tabId);
+    let selStart;
+    let selEnd;
+    let scrollTop;
+    if (saved) {
+      selStart = Math.min(Math.max(0, Math.floor(Number(saved.selectionStart) || 0)), contentLen);
+      const rawEnd = Number(saved.selectionEnd);
+      selEnd = Number.isFinite(rawEnd) ? Math.min(Math.max(selStart, Math.floor(rawEnd)), contentLen) : selStart;
+      scrollTop = Math.max(0, Number(saved.scrollTop) || 0);
+    } else {
+      const rawPos = (tab && Number.isFinite(tab.cursorPos)) ? tab.cursorPos : contentLen;
+      selStart = Math.min(Math.max(0, Math.floor(rawPos)), contentLen);
+      selEnd = selStart;
+      scrollTop = (tab && Number.isFinite(tab.scrollTop)) ? Math.max(0, tab.scrollTop) : 0;
+    }
+    if (typeof editor.setSelectionRange === 'function') {
+      editor.setSelectionRange(selStart, selEnd);
+    } else {
+      editor.selectionStart = selStart;
+      editor.selectionEnd = selEnd;
+    }
+    editor.scrollTop = scrollTop;
+    const appliedScrollTop = Math.max(0, Number(editor.scrollTop) || 0);
+    if (pane === 'secondary') {
+      if (typeof cachedSecondaryScrollTop !== 'undefined') cachedSecondaryScrollTop = appliedScrollTop;
+      if (typeof secondaryLineNumbers !== 'undefined' && secondaryLineNumbers && !editor.__sykiVirtualEditor) {
+        secondaryLineNumbers.scrollTop = appliedScrollTop;
+        if (typeof lastSyncedSecondaryGutterScrollTop !== 'undefined') lastSyncedSecondaryGutterScrollTop = appliedScrollTop;
+      }
+    } else {
+      if (typeof cachedPrimaryScrollTop !== 'undefined') cachedPrimaryScrollTop = appliedScrollTop;
+      if (typeof lineNumbersEl !== 'undefined' && lineNumbersEl && !editor.__sykiVirtualEditor) {
+        lineNumbersEl.scrollTop = appliedScrollTop;
+        if (typeof lastSyncedPrimaryGutterScrollTop !== 'undefined') lastSyncedPrimaryGutterScrollTop = appliedScrollTop;
+      }
+    }
+  }
+
+  function clearPaneViewStateForTab(tabId) {
+    if (!tabId) return;
+    paneViewState.primary.delete(tabId);
+    paneViewState.secondary.delete(tabId);
+  }
+
   function attachTabContentAccessor(tab, initialContent) {
     if (!tab || typeof tab !== 'object') return tab;
     const seed = initialContent !== undefined
@@ -3657,7 +3732,11 @@
         prevTab.content = editorEl.value;
         prevTab._contentDirty = false;
         prevTab._contentDirtyEditor = null;
-        prevTab.cursorPos = editorEl.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('primary', activeTabId, editorEl);
+        } else {
+          prevTab.cursorPos = editorEl.selectionStart;
+        }
       }
     }
 
@@ -3687,9 +3766,13 @@
       tabUndoHistory.flush(tab.id);
     }
     if (!bootInitializing) {
-      const pos = tab.cursorPos !== undefined ? tab.cursorPos : tab.content.length;
-      editorEl.selectionStart = pos;
-      editorEl.selectionEnd = pos;
+      if (typeof restorePaneViewState === 'function') {
+        restorePaneViewState('primary', tab.id, editorEl);
+      } else {
+        const pos = tab.cursorPos !== undefined ? tab.cursorPos : tab.content.length;
+        editorEl.selectionStart = pos;
+        editorEl.selectionEnd = pos;
+      }
     }
 
     statEncoding.textContent = tab.encoding;
@@ -3759,11 +3842,15 @@
         flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
       }
       const prevSecTab = getTab(secondaryTabId);
-      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
+      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor' && !prevSecTab.needsDiskHydration && !prevSecTab.needsBackendHydration) {
         prevSecTab.content = editorSecondary.value;
         prevSecTab._contentDirty = false;
         prevSecTab._contentDirtyEditor = null;
-        prevSecTab.cursorPos = editorSecondary.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+        } else {
+          prevSecTab.cursorPos = editorSecondary.selectionStart;
+        }
       }
     }
 
@@ -4059,6 +4146,7 @@
   }
 
   function cleanupClosedTabResources(tabId) {
+    if (typeof clearPaneViewStateForTab === 'function') clearPaneViewStateForTab(tabId);
     if (tabUndoHistory) tabUndoHistory.deleteTab(tabId);
     settleRequestsOfClosedTab(tabId);
     if (rpcAutoSaveTimers) {
@@ -5930,7 +6018,11 @@
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor' && !prevSecTab.needsDiskHydration && !prevSecTab.needsBackendHydration) {
         prevSecTab.content = editorSecondary.value;
-        prevSecTab.cursorPos = editorSecondary.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+        } else {
+          prevSecTab.cursorPos = editorSecondary.selectionStart;
+        }
       }
     }
     return seq;
@@ -5974,9 +6066,13 @@
         flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
       }
       const secTab = getTab(secondaryTabId);
-      if (secTab && editorSecondary && secondaryViewMode === 'editor') {
+      if (secTab && editorSecondary && secondaryViewMode === 'editor' && !secTab.needsDiskHydration && !secTab.needsBackendHydration) {
         secTab.content = editorSecondary.value;
-        secTab.cursorPos = editorSecondary.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+        } else {
+          secTab.cursorPos = editorSecondary.selectionStart;
+        }
       }
     }
     isSplitMode = false;
@@ -6395,6 +6491,9 @@
       }
       if (typeof syncTabContent === 'function') syncTabContent(secTab);
       editorSecondary.value = secTab.content || '';
+      if (typeof restorePaneViewState === 'function') {
+        restorePaneViewState('secondary', secTab.id, editorSecondary);
+      }
       if (tabUndoHistory) tabUndoHistory.syncBaseline(secTab.id, secTab.content || '');
       cachedSecondaryLineCount = 0;
       updateSecondaryLineNumbers();
@@ -16714,9 +16813,13 @@
       clearGhostText();
       if (secondaryViewMode === 'editor') {
         const secTab = getTab(secondaryTabId);
-        if (secTab && editorSecondary) {
+        if (secTab && editorSecondary && !secTab.needsDiskHydration && !secTab.needsBackendHydration) {
           secTab.content = editorSecondary.value;
-          secTab.cursorPos = editorSecondary.selectionStart;
+          if (typeof capturePaneViewState === 'function') {
+            capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+          } else {
+            secTab.cursorPos = editorSecondary.selectionStart;
+          }
         }
         await ensureRendererLibraries();
         secondaryViewMode = 'preview';
@@ -19352,7 +19455,11 @@
       primaryTab.content = editorEl.value;
       primaryTab._contentDirty = false;
       primaryTab._contentDirtyEditor = null;
-      primaryTab.cursorPos = editorEl.selectionStart;
+      if (typeof capturePaneViewState === 'function') {
+        capturePaneViewState('primary', activeTabId, editorEl);
+      } else {
+        primaryTab.cursorPos = editorEl.selectionStart;
+      }
     }
     if (isSplitMode && secondaryTabId && secondaryViewMode === 'editor' && editorSecondary) {
       const secTab = getTab(secondaryTabId);
@@ -19360,7 +19467,11 @@
         secTab.content = editorSecondary.value;
         secTab._contentDirty = false;
         secTab._contentDirtyEditor = null;
-        secTab.cursorPos = editorSecondary.selectionStart;
+        if (typeof capturePaneViewState === 'function') {
+          capturePaneViewState('secondary', secondaryTabId, editorSecondary);
+        } else {
+          secTab.cursorPos = editorSecondary.selectionStart;
+        }
       }
     }
   }
