@@ -3142,6 +3142,9 @@ console.log('a11y_test: all assertions passed');
 
         const announcements = [];
         const settingsCalls = [];
+        const rootVars = {};
+        let topLayout = null;
+        let syncCalls = 0;
         const fakeWindow = {
           A11y: o.omitA11y ? undefined : {
             bindRecoverySurface: (el, cfg) => A11y.bindRecoverySurface(el, Object.assign({ doc: dom.doc }, cfg)),
@@ -3149,6 +3152,25 @@ console.log('a11y_test: all assertions passed');
           },
           backend: o.backend || {}
         };
+        if (o.withTopLayout) {
+          dom.doc.documentElement = {
+            style: {
+              setProperty: (k, v) => { rootVars[k] = v; },
+              getPropertyValue: (k) => rootVars[k] || ''
+            }
+          };
+          const bannerH = typeof o.bannerHeight === 'function' ? o.bannerHeight : () => (o.bannerHeight || 40);
+          const barH = typeof o.barHeight === 'function' ? o.barHeight : () => (o.barHeight || 46);
+          banner.getBoundingClientRect = () => (banner.isConnected && !banner.classList.contains('hidden') ? { width: 480, height: bannerH() } : { width: 0, height: 0 });
+          bar.getBoundingClientRect = () => (bar.isConnected && !bar.classList.contains('hidden') ? { width: 480, height: barH() } : { width: 0, height: 0 });
+          const chromeOverlaySrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'chrome_overlay.js'), 'utf8');
+          const coBox = { window: {}, document: {} };
+          coBox.window = coBox;
+          vm.runInNewContext(chromeOverlaySrc, coBox);
+          topLayout = coBox.ChromeOverlay.createTopLayout({ doc: dom.doc, win: fakeWindow, ResizeObserver: null });
+          fakeWindow.ChromeOverlay = { topLayout };
+          topLayout.start();
+        }
         const sandbox = {
           document: dom.doc,
           window: fakeWindow,
@@ -3172,12 +3194,19 @@ console.log('a11y_test: all assertions passed');
           },
           console
         };
+        if (topLayout) {
+          sandbox.syncTopOverlayLayout = () => {
+            syncCalls += 1;
+            topLayout.recalculate();
+          };
+        }
         vm.runInNewContext(
           voiceRecoverySrc + '\nthis.showVoiceBanner = showVoiceBanner;\nthis.hideVoiceBanner = hideVoiceBanner;\nthis.checkPendingVoiceCaches = checkPendingVoiceCaches;',
           sandbox
         );
         return {
-          dom, sandbox, announcements, settingsCalls,
+          dom, sandbox, announcements, settingsCalls, rootVars, topLayout,
+          getSyncCalls: () => syncCalls,
           banner, btnInstallLocal, btnBannerSettings, btnBannerClose,
           bar, btnTranscribe, btnRetry, btnBarSettings, btnCancel, btnDiscard, btnBarClose
         };
@@ -3316,6 +3345,53 @@ console.log('a11y_test: all assertions passed');
         h.bar.dispatch('keydown', { key: 'Escape' });
         assert.ok(h.bar.classList.contains('hidden'));
         assert.strictEqual(h.dom.doc.activeElement, h.dom.openerBtn, 'Escape on recovery bar restores focus to opener');
+      }
+
+      // Voice recovery bar top overlay layout sync: renderIdle -> setBarMode -> interleaved voice-inline-banner -> hideBar
+      {
+        const rejectJobs = [];
+        let currentBarHeight = 46;
+        const h = createRecoveryHarness({
+          withTopLayout: true,
+          bannerHeight: 40,
+          barHeight: () => currentBarHeight,
+          backend: {
+            listVoiceCaches: async () => [
+              { path: 'a.wav', timestamp: '10:00', sizeStr: '1MB' }
+            ],
+            transcribeVoiceCache: () => new Promise((_, reject) => { rejectJobs.push(() => reject(new Error('network'))); })
+          }
+        });
+        assert.strictEqual(h.rootVars['--ov-top-banner-h'], '0px', 'initial --ov-top-banner-h starts at 0px');
+
+        // 1. renderIdle() opens #voice-recovery-bar -> --ov-top-banner-h updates to 54px (8px gap + 46px bar)
+        await h.sandbox.checkPendingVoiceCaches();
+        assert.ok(!h.bar.classList.contains('hidden'), 'recovery bar opens on pending caches');
+        assert.strictEqual(h.rootVars['--ov-top-banner-h'], '54px', 'renderIdle() must sync --ov-top-banner-h to 54px');
+
+        // 2. setBarMode('running') recalculates --ov-top-banner-h when progress wrap changes bar height
+        currentBarHeight = 60;
+        const runPromise = h.btnTranscribe.onclick();
+        assert.strictEqual(h.rootVars['--ov-top-banner-h'], '68px', 'setBarMode("running") must recalculate --ov-top-banner-h');
+
+        // 3. runBatch() unhides bar before setBarMode('failed') so layout measures the visible bar even if hidden mid-batch
+        h.bar.classList.add('hidden');
+        currentBarHeight = 52;
+        rejectJobs.splice(0).forEach((fn) => fn());
+        await runPromise;
+        assert.ok(!h.bar.classList.contains('hidden'), 'failed recovery re-shows #voice-recovery-bar');
+        assert.strictEqual(h.rootVars['--ov-top-banner-h'], '60px', 'setBarMode("failed") must measure visible bar height after unhiding');
+
+        // 4. Interleaved #voice-inline-banner open and close, then hideBar() resets --ov-top-banner-h to 0px
+        currentBarHeight = 46;
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Configure speech engine' });
+        assert.strictEqual(h.rootVars['--ov-top-banner-h'], '94px', 'stacked voice banner + recovery bar sets --ov-top-banner-h to 94px');
+        h.sandbox.hideVoiceBanner();
+        assert.strictEqual(h.rootVars['--ov-top-banner-h'], '54px', 'closing voice banner leaves recovery bar height at 54px');
+
+        h.btnBarClose.onclick();
+        assert.ok(h.bar.classList.contains('hidden'), 'hideBar() hides #voice-recovery-bar');
+        assert.strictEqual(h.rootVars['--ov-top-banner-h'], '0px', 'hideBar() must reset --ov-top-banner-h to 0px after interleaved voice banner');
       }
 
       // Voice recovery bar: structured outcomes (full success, partial, noSpeech, hard failure) + legacy string compatibility

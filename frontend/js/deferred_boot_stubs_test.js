@@ -1264,6 +1264,23 @@ async function testPreLoadAiStatusBootstrapAndFallback() {
   console.log('PASS: Pre-load AI status, #stat-ai bootstrap click, describeLlmFailure fallback, and post-load refreshStatusAI work from app.js alone.');
 }
 
+function testDeferredVoiceRecoveryHostWiring() {
+  const deferredHostStart = appSrc.indexOf('  var deferredHost = {');
+  const deferredHostEnd = appSrc.indexOf('  if (typeof window !== \'undefined\') {', deferredHostStart);
+  assert.ok(deferredHostStart > 0 && deferredHostEnd > deferredHostStart, 'must locate deferredHost object in app.js');
+  const deferredHostBlock = appSrc.slice(deferredHostStart, deferredHostEnd);
+  assert.ok(/\bsyncTopOverlayLayout\b/.test(deferredHostBlock), 'deferredHost in app.js must expose syncTopOverlayLayout');
+
+  const deferredSettingsSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'deferred_settings_help.js'), 'utf8');
+  const initStart = deferredSettingsSrc.indexOf('function initDeferredSettingsHelp(H)');
+  const destructEnd = deferredSettingsSrc.indexOf('} = H;', initStart);
+  assert.ok(initStart > 0 && destructEnd > initStart, 'must locate initDeferredSettingsHelp destructuring in deferred_settings_help.js');
+  const destructBlock = deferredSettingsSrc.slice(initStart, destructEnd);
+  assert.ok(/\bsyncTopOverlayLayout\b/.test(destructBlock), 'deferred_settings_help.js must destructure syncTopOverlayLayout from H');
+
+  console.log('PASS: deferredHost exposes syncTopOverlayLayout and deferred_settings_help.js destructures it.');
+}
+
 (async () => {
   await testRpcProxyStubOnDemandLoad();
   await testLazyUiEntryStubsOnDemandLoad();
@@ -1274,6 +1291,7 @@ async function testPreLoadAiStatusBootstrapAndFallback() {
   await testQueryDecisionModelBeforeDeferredBoot();
   await testOnDeferredBootRefreshesStatusAI();
   await testPreLoadAiStatusBootstrapAndFallback();
+  testDeferredVoiceRecoveryHostWiring();
   testBuildRsAndIndexHtmlAlignment();
   console.log('deferred_boot_stubs_test: all assertions passed');
 })().catch((err) => {
