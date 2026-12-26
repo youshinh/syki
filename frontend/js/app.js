@@ -8029,16 +8029,7 @@
     }
 
     // 2. Outside Code:
-    // 2a. Inline backtick: ｀ right before caret becomes `
-    const prevChar = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
-    if (pos >= 1 && prevChar === '｀') {
-      replaceRangeWithUndo(ed, pos - 1, pos, '`');
-      ed.setSelectionRange(pos, pos);
-      onEditorInput(ed);
-      return true;
-    }
-
-    // 2b. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
+    // 2a. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
     if (typeof normalizeZenkakuMarkdownPrefix === 'function') {
       const normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
       if (normPrefix !== linePrefix) {
@@ -8047,6 +8038,15 @@
         onEditorInput(ed);
         return true;
       }
+    }
+
+    // 2b. Inline backtick: ｀ right before caret becomes `
+    const prevChar = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
+    if (pos >= 1 && prevChar === '｀') {
+      replaceRangeWithUndo(ed, pos - 1, pos, '`');
+      ed.setSelectionRange(pos, pos);
+      onEditorInput(ed);
+      return true;
     }
     return false;
   }
