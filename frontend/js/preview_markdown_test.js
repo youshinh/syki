@@ -632,6 +632,80 @@ class MockDocument {
   assert.strictEqual(md.renderInline('あ**「テスト」*い\\*'), 'あ*<em>「テスト」</em>い*');
   assert.strictEqual(md.renderInline('あ**「テスト」*い`*`'), 'あ*<em>「テスト」</em>い<code>*</code>');
 
+  // Nested ASCII emphasis/strikethrough inside mixed-script CJK spans
+  assert.strictEqual(
+    md.renderInline('React**(v19 **beta** release)**で導入された'),
+    'React<strong>(v19 <strong>beta</strong> release)</strong>で導入された'
+  );
+  assert.strictEqual(
+    md.renderInline('React*(v19 *beta* release)*で導入された'),
+    'React<em>(v19 <em>beta</em> release)</em>で導入された'
+  );
+  assert.strictEqual(
+    md.renderInline('React*(v19 **beta** release)*で導入された'),
+    'React<em>(v19 <strong>beta</strong> release)</em>で導入された'
+  );
+  assert.strictEqual(
+    md.renderInline('React**(v19 (**beta**) release)**で導入された'),
+    'React<strong>(v19 (<strong>beta</strong>) release)</strong>で導入された'
+  );
+  assert.strictEqual(
+    md.renderInline('Python~~(v2 ~~old~~ release)~~は非推奨'),
+    'Python<s>(v2 <s>old</s> release)</s>は非推奨'
+  );
+  // Pure-ASCII spans with nested emphasis keep stock CommonMark parity alongside CJK text
+  assert.strictEqual(
+    md.renderInline('foo*(bar *baz*)*qux あいう*斜体*えお'),
+    'foo*(bar <em>baz</em>)<em>qux あいう</em>斜体*えお'
+  );
+  assert.strictEqual(
+    md.renderInline('foo**(bar *baz*)**qux あいう**太字**えお'),
+    'foo**(bar <em>baz</em>)<strong>qux あいう</strong>太字**えお'
+  );
+
+  // Lookahead skips inline KaTeX math ($...$ and $$...$$) and Markdown link destinations ](...)
+  const mathAfterAsym = md.renderInline('あ**「テスト」*い $a*b$');
+  assert.ok(mathAfterAsym.startsWith('あ*<em>「テスト」</em>い <span class="katex">'), 'inline $a*b$ must not block asymmetric CJK closer: ' + mathAfterAsym);
+  const blockMathAfterAsym = md.renderInline('あ**「テスト」*い $$a*b$$');
+  assert.ok(blockMathAfterAsym.startsWith('あ*<em>「テスト」</em>い <div class="katex-block">'), 'inline $$a*b$$ must not block asymmetric CJK closer: ' + blockMathAfterAsym);
+  const mathInsideMixed = md.renderInline('React**(v19 $a**b$)**で導入された');
+  assert.ok(
+    mathInsideMixed.startsWith('React<strong>(v19 <span class="katex">') &&
+      mathInsideMixed.endsWith(')</strong>で導入された'),
+    'inline math with ** inside mixed-script CJK span must still pair: ' + mathInsideMixed
+  );
+  assert.strictEqual(
+    md.renderInline('あ**「テスト」*い [link](https://example.com/a*b)'),
+    'あ*<em>「テスト」</em>い <a href="https://example.com/a*b">link</a>'
+  );
+  assert.strictEqual(
+    md.renderInline('あ**「テスト」*い [link](https://example.com/a(b)*c)'),
+    'あ*<em>「テスト」</em>い <a href="https://example.com/a(b)*c">link</a>'
+  );
+  assert.strictEqual(
+    md.renderInline('あ**「テスト」*い [link](<https://example.com/a)b*c>)'),
+    'あ*<em>「テスト」</em>い <a href="https://example.com/a)b*c">link</a>'
+  );
+  assert.strictEqual(
+    md.renderInline('React**(v19 [link](https://example.com/a**b))**で導入された'),
+    'React<strong>(v19 <a href="https://example.com/a**b">link</a>)</strong>で導入された'
+  );
+  // Unclosed $, currency ($100), and unclosed ]( fall back to advancing one character
+  assert.strictEqual(md.renderInline('あ**「テスト」*い $100'), 'あ*<em>「テスト」</em>い $100');
+  assert.strictEqual(md.renderInline('あ**「テスト」*い $100 - $200'), 'あ*<em>「テスト」</em>い $100 - $200');
+  assert.strictEqual(md.renderInline('あ**「前」*$100*後**い'), 'あ<strong>「前」<em>$100</em>後</strong>い');
+  assert.strictEqual(md.renderInline('あ**「前」*$100 - $200*後**い'), 'あ<strong>「前」<em>$100 - $200</em>後</strong>い');
+  assert.strictEqual(md.renderInline('あ**「テスト」*い ](unclosed'), 'あ*<em>「テスト」</em>い ](unclosed');
+  assert.strictEqual(md.renderInline('あ**「前」*](unclosed*後**い'), 'あ<strong>「前」<em>](unclosed</em>後</strong>い');
+  assert.strictEqual(
+    md.renderInline('React**(v19 $unclosed **beta** release)**で導入された'),
+    'React<strong>(v19 $unclosed <strong>beta</strong> release)</strong>で導入された'
+  );
+  assert.strictEqual(
+    md.renderInline('React**(v19 ](unclosed **beta** release)**で導入された'),
+    'React<strong>(v19 ](unclosed <strong>beta</strong> release)</strong>で導入された'
+  );
+
   // Negative checks: ASCII snake_case, mixed CJK+ASCII snake_case, spaces, and U+3000 full-width spaces
   assert.strictEqual(md.renderInline('foo_bar_baz'), 'foo_bar_baz');
   assert.strictEqual(md.renderInline('日本語_foo_bar_日本語'), '日本語_foo_bar_日本語');

@@ -752,6 +752,100 @@
       return closedAt !== -1 ? closedAt : tickEnd;
     }
 
+    function skipInlineMath(src, pos, posMax) {
+      // Inline display math: $$...$$
+      if (pos + 1 < posMax && src.charCodeAt(pos + 1) === 0x24) {
+        let search = pos + 2;
+        while (search < posMax - 1) {
+          const idx = src.indexOf('$$', search);
+          if (idx === -1 || idx >= posMax - 1) return pos + 1;
+          if (!isEscaped(src, idx)) {
+            if (src.slice(pos + 2, idx).trim() === '') return pos + 1;
+            return idx + 2;
+          }
+          search = idx + 2;
+        }
+        return pos + 1;
+      }
+
+      // Single-dollar inline math: $...$
+      if (pos + 1 >= posMax) return pos + 1;
+      const firstCode = src.charCodeAt(pos + 1);
+      if (firstCode === 0x24 || isWhitespaceChar(firstCode)) return pos + 1;
+
+      let closePos = -1;
+      for (let i = pos + 1; i < posMax; i++) {
+        const c = src.charCodeAt(i);
+        if (c === 0x0A) return pos + 1;
+        if (c === 0x24 && !isEscaped(src, i)) {
+          closePos = i;
+          break;
+        }
+      }
+      if (closePos === -1 || closePos === pos + 1) return pos + 1;
+      if (isWhitespaceChar(src.charCodeAt(closePos - 1))) return pos + 1;
+      if (closePos + 1 < posMax && isAsciiDigit(src.charCodeAt(closePos + 1))) return pos + 1;
+      return closePos + 1;
+    }
+
+    function skipLinkDestination(src, pos, posMax) {
+      let i = pos + 2;
+      while (i < posMax) {
+        const ws = src.charCodeAt(i);
+        if (ws === 0x20 || ws === 0x09) {
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (i < posMax && src.charCodeAt(i) === 0x3C /* < */) {
+        i++;
+        let closedAngle = false;
+        while (i < posMax) {
+          const c = src.charCodeAt(i);
+          if (c === 0x0A || c === 0x0D || c === 0x3C) return pos + 1;
+          if (c === 0x5C && i + 1 < posMax) {
+            const nextC = src.charCodeAt(i + 1);
+            if (nextC === 0x0A || nextC === 0x0D) return pos + 1;
+            i += 2;
+            continue;
+          }
+          if (c === 0x3E /* > */) {
+            i++;
+            closedAngle = true;
+            break;
+          }
+          i++;
+        }
+        if (!closedAngle) return pos + 1;
+      }
+
+      let depth = 1;
+      while (i < posMax) {
+        const c = src.charCodeAt(i);
+        if (c === 0x0A || c === 0x0D) return pos + 1;
+        if (c === 0x5C && i + 1 < posMax) {
+          const nextC = src.charCodeAt(i + 1);
+          if (nextC === 0x0A || nextC === 0x0D) return pos + 1;
+          i += 2;
+          continue;
+        }
+        if (c === 0x28 /* ( */) {
+          depth++;
+          i++;
+          continue;
+        }
+        if (c === 0x29 /* ) */) {
+          depth--;
+          i++;
+          if (depth === 0) return i;
+          continue;
+        }
+        i++;
+      }
+      return pos + 1;
+    }
+
     function hasLaterClosingCandidate(src, fromPos, posMax, marker, minLen) {
       let pos = fromPos;
       while (pos < posMax) {
@@ -762,6 +856,14 @@
         }
         if (ch === 0x60) {
           pos = skipCodeSpan(src, pos, posMax);
+          continue;
+        }
+        if (ch === 0x24) {
+          pos = skipInlineMath(src, pos, posMax);
+          continue;
+        }
+        if (ch === 0x5D && pos + 1 < posMax && src.charCodeAt(pos + 1) === 0x28) {
+          pos = skipLinkDestination(src, pos, posMax);
           continue;
         }
         if (ch === marker) {
@@ -789,6 +891,7 @@
 
     function hasPairedCjkClosingCandidate(src, fromPos, posMax, marker, minLen) {
       let pos = fromPos;
+      let innerOpen = 0;
       while (pos < posMax) {
         const ch = src.charCodeAt(pos);
         if (ch === 0x5C && pos + 1 < posMax) {
@@ -799,6 +902,14 @@
           pos = skipCodeSpan(src, pos, posMax);
           continue;
         }
+        if (ch === 0x24) {
+          pos = skipInlineMath(src, pos, posMax);
+          continue;
+        }
+        if (ch === 0x5D && pos + 1 < posMax && src.charCodeAt(pos + 1) === 0x28) {
+          pos = skipLinkDestination(src, pos, posMax);
+          continue;
+        }
         if (ch === marker) {
           let runEnd = pos;
           while (runEnd < posMax && src.charCodeAt(runEnd) === marker) {
@@ -806,18 +917,51 @@
           }
           const runLen = runEnd - pos;
           const lengthMatches = marker === 0x7E ? runLen === minLen : runLen >= minLen;
-          if (lengthMatches && pos > fromPos) {
-            const prevCode = codePointBefore(src, pos).code;
-            const prevIsSpace = isSpaceOrNewline(prevCode);
-            const nextCode = runEnd < posMax ? codePointAt(src, runEnd, posMax).code : 0x20;
-            const underscoreMidWord =
-              marker === 0x5F && (isAsciiWordCode(prevCode) || isAsciiWordCode(nextCode));
-            if (!prevIsSpace && !isOpeningPunct(prevCode) && !underscoreMidWord) {
-              return (
-                hasCjkAcrossPunctBefore(src, pos) ||
-                hasCjkAcrossPunctAfter(src, runEnd, posMax)
-              );
+          const prevCode = pos > 0 ? codePointBefore(src, pos).code : 0x20;
+          const prevIsSpace = isSpaceOrNewline(prevCode);
+          const nextCode = runEnd < posMax ? codePointAt(src, runEnd, posMax).code : 0x20;
+          const nextIsSpace = isSpaceOrNewline(nextCode);
+          const underscoreMidWord =
+            marker === 0x5F && (isAsciiWordCode(prevCode) || isAsciiWordCode(nextCode));
+          const canCloseHere =
+            pos > fromPos && !prevIsSpace && !isOpeningPunct(prevCode) && !underscoreMidWord;
+          const canOpenHere = !nextIsSpace && !isClosingPunct(nextCode) && !underscoreMidWord;
+          const affectsInner = marker === 0x7E ? runLen === minLen : true;
+
+          if (canCloseHere && lengthMatches) {
+            if (
+              hasCjkAcrossPunctBefore(src, pos) ||
+              hasCjkAcrossPunctAfter(src, runEnd, posMax)
+            ) {
+              return true;
             }
+          }
+
+          if (canCloseHere && innerOpen > 0 && affectsInner) {
+            const used = Math.min(runLen, innerOpen);
+            innerOpen -= used;
+            const remaining = runLen - used;
+            if (remaining === 0) {
+              pos = runEnd;
+              continue;
+            }
+            const remMatches = marker === 0x7E ? remaining === minLen : remaining >= minLen;
+            if (remMatches) {
+              return false;
+            }
+            if (canOpenHere) {
+              innerOpen += remaining;
+            }
+            pos = runEnd;
+            continue;
+          }
+
+          if (canCloseHere && lengthMatches) {
+            return false;
+          }
+
+          if (canOpenHere && !canCloseHere && affectsInner) {
+            innerOpen += runLen;
           }
           pos = runEnd;
           continue;
