@@ -266,17 +266,17 @@ body.zen-mode {
 
 /* Zen floating overlays shift smoothly below peeked top chrome via --ov-live-top without mutating --ov-inset-top. */
 body.zen-mode .find-replace-bar {
-  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--target-min) + 12px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--target-min) + 12px + var(--ov-top-banner-h, 0px));
 }
 
 body.zen-mode .inline-prompt-bar:not(.panel-dock-bottom) {
-  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--panel-top, 16px));
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--panel-top, 16px) + var(--ov-top-banner-h, 0px));
 }
 
 body.zen-mode[data-view="side"] .inline-prompt-bar:not(.panel-dock-bottom),
 body.zen-mode[data-view="pair"] .inline-prompt-bar:not(.panel-dock-bottom),
 body.zen-mode[data-view="agent"] .inline-prompt-bar:not(.panel-dock-bottom) {
-  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--pane-band-h, 28px) + 8px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-live-top, 0px) + var(--pane-band-h, 28px) + 8px + var(--ov-top-banner-h, 0px));
 }
 
 body.zen-mode .find-replace-bar,
