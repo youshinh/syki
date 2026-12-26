@@ -25,11 +25,11 @@
   }
 
   function isWhitespaceChar(code) {
-    return code === 0x20 || code === 0x09 || code === 0x0A || code === 0x0D || code === 0x0C || code === 0x0B;
+    return code === 0x20 || code === 0x09 || code === 0x0A || code === 0x0D || code === 0x0C || code === 0x0B || code === 0x3000;
   }
 
-  function isAsciiDigit(code) {
-    return code >= 0x30 && code <= 0x39;
+  function isDigitChar(code) {
+    return (code >= 0x30 && code <= 0x39) || (code >= 0xFF10 && code <= 0xFF19);
   }
 
   function renderKatexBlock(math, katexLib) {
@@ -62,6 +62,9 @@
     if (!md || !md.block || !md.inline || md.__sykiMathRules) return;
     md.__sykiMathRules = true;
     const katexLib = opts && opts.katex ? opts.katex : null;
+    const isSpace = md.utils && typeof md.utils.isWhiteSpace === 'function'
+      ? md.utils.isWhiteSpace
+      : isWhitespaceChar;
 
     // Block math: $$...$$ (single-line or multi-line block)
     md.block.ruler.after('fence', 'math_block', function (state, startLine, endLine, silent) {
@@ -161,7 +164,7 @@
       // Opening $ cannot be followed by whitespace, newline, or $.
       if (pos + 1 >= max) return false;
       const firstCode = src.charCodeAt(pos + 1);
-      if (firstCode === 0x24 || isWhitespaceChar(firstCode)) return false;
+      if (firstCode === 0x24 || isSpace(firstCode)) return false;
 
       // Scan to the first unescaped $ on the same line.
       let closePos = -1;
@@ -176,8 +179,8 @@
       if (closePos === -1 || closePos === pos + 1) return false;
 
       // Closing $ cannot be preceded by whitespace, and cannot be followed by a digit (avoids $100 - $200).
-      if (isWhitespaceChar(src.charCodeAt(closePos - 1))) return false;
-      if (closePos + 1 < max && isAsciiDigit(src.charCodeAt(closePos + 1))) return false;
+      if (isSpace(src.charCodeAt(closePos - 1))) return false;
+      if (closePos + 1 < max && isDigitChar(src.charCodeAt(closePos + 1))) return false;
 
       const content = src.slice(pos + 1, closePos);
       if (!silent) {
