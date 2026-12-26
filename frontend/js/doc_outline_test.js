@@ -228,4 +228,67 @@ assert.deepEqual(DO.parseHeadings('Just a paragraph.\n\nAnother paragraph.'), []
   assert.equal(DO.stripInlineMarkdown('_ a _'), '_ a _');
 }
 
+// 10. Astral CJK, multi-punctuation, asymmetric delimiters, full-width space, closing-punct, and arithmetic guards
+{
+  const md = [
+    '# **　スペース　**',
+    '## 日本語**　スペース　**日本語',
+    '## 日本語~~　取消　~~日本語',
+    '## あ**）テスト**い',
+    '## あ~~）取消~~い',
+    '## 2 * 3 * 4',
+    '## 𠮷__𠮷__𠮷',
+    '## é__((テスト))__é',
+    '## あ__「テスト」_い',
+    '## あ_「テスト」__い',
+    '## あ**「テスト」*い',
+    '## あ*「テスト」**い',
+    '## foo*(bar)*baz',
+    '## あ~テスト~い と あ~~テスト~~い と あ~~~テスト~~~い',
+    '## English**((v19))**日本語',
+    '## 𠮟**(補足)**𠮟 と 𠮟~~(v2)~~𠮟 と 𠮟_(補足)_𠮟'
+  ].join('\n');
+
+  const headings = DO.parseHeadings(md);
+  assert.deepEqual(headings.map(h => h.text), [
+    '**　スペース　**',
+    '日本語**　スペース　**日本語',
+    '日本語~~　取消　~~日本語',
+    'あ**）テスト**い',
+    'あ~~）取消~~い',
+    '2 * 3 * 4',
+    '𠮷𠮷𠮷',
+    'é((テスト))é',
+    'あ_「テスト」い',
+    'あ「テスト」_い',
+    'あ*「テスト」い',
+    'あ「テスト」*い',
+    'foo*(bar)*baz',
+    'あ~テスト~い と あテストい と あ~テスト~い',
+    'English((v19))日本語',
+    '𠮟(補足)𠮟 と 𠮟(v2)𠮟 と 𠮟(補足)𠮟'
+  ]);
+  assert.deepEqual(headings.map(h => h.slug), [
+    'スペース',
+    '日本語-スペース-日本語',
+    '日本語-取消-日本語',
+    'あテストい',
+    'あ取消い',
+    '2-3-4',
+    '𠮷𠮷𠮷',
+    'éテストé',
+    'あ_テストい',
+    'あテスト_い',
+    'あテストい-1',
+    'あテストい-2',
+    'foobarbaz',
+    'あテストい-と-あテストい-と-あテストい',
+    'englishv19日本語',
+    '𠮟補足𠮟-と-𠮟v2𠮟-と-𠮟補足𠮟'
+  ]);
+  // Lone surrogates must not throw or hang
+  assert.equal(DO.stripInlineMarkdown('\uD800*(a)*\uDC00'), '\uD800*(a)*\uDC00');
+  assert.equal(DO.stripInlineMarkdown('\uDC00*(a)*\uD800'), '\uDC00*(a)*\uD800');
+}
+
 console.log('PASS: doc_outline_test (ATX, Setext, fences, HTML comments, duplicate slugs, Unicode/CRLF, active lookup, code spans & underscores)');

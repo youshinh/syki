@@ -25,12 +25,59 @@
       (code >= 0xF900 && code <= 0xFAFF) ||
       (code >= 0xFF01 && code <= 0xFF60) ||
       (code >= 0xFF61 && code <= 0xFF9F) ||
-      (code >= 0xAC00 && code <= 0xD7AF)
+      (code >= 0xAC00 && code <= 0xD7AF) ||
+      (code >= 0x20000 && code <= 0x2EE5F) ||
+      (code >= 0x2F800 && code <= 0x2FA1F) ||
+      (code >= 0x30000 && code <= 0x323AF)
     );
   }
 
+  function codePointAt(str, pos, posMax) {
+    const limit = typeof posMax === 'number' ? Math.min(posMax, str.length) : str.length;
+    if (pos < 0 || pos >= limit) return { code: 0x20, size: 0 };
+    const first = str.charCodeAt(pos);
+    if (first >= 0xD800 && first <= 0xDBFF && pos + 1 < limit) {
+      const second = str.charCodeAt(pos + 1);
+      if (second >= 0xDC00 && second <= 0xDFFF) {
+        return {
+          code: ((first - 0xD800) << 10) + (second - 0xDC00) + 0x10000,
+          size: 2
+        };
+      }
+    }
+    return { code: first, size: 1 };
+  }
+
+  function codePointBefore(str, pos) {
+    if (pos <= 0 || pos > str.length) return { code: 0x20, size: 0 };
+    const last = str.charCodeAt(pos - 1);
+    if (last >= 0xDC00 && last <= 0xDFFF && pos >= 2) {
+      const prev = str.charCodeAt(pos - 2);
+      if (prev >= 0xD800 && prev <= 0xDBFF) {
+        return {
+          code: ((prev - 0xD800) << 10) + (last - 0xDC00) + 0x10000,
+          size: 2
+        };
+      }
+    }
+    return { code: last, size: 1 };
+  }
+
   function isSpaceCode(code) {
-    return code === 0x20 || code === 0x09 || code === 0x0A || code === 0x0D || code === 0x0C || code === 0x3000;
+    return (
+      code === 0x20 ||
+      code === 0x09 ||
+      code === 0x0A ||
+      code === 0x0B ||
+      code === 0x0C ||
+      code === 0x0D ||
+      code === 0xA0 ||
+      code === 0x1680 ||
+      (code >= 0x2000 && code <= 0x200A) ||
+      code === 0x202F ||
+      code === 0x205F ||
+      code === 0x3000
+    );
   }
 
   function isAsciiPunctChar(ch) {
@@ -39,16 +86,16 @@
 
   function isPunctCode(code, placeholderCode) {
     if (code === placeholderCode) return true;
-    const ch = String.fromCharCode(code);
+    const ch = String.fromCodePoint(code);
     return RE_ASCII_PUNCT.test(ch) || RE_UNICODE_PUNCT.test(ch);
   }
 
   function isOpeningPunctCode(code) {
-    return RE_OPENING_PUNCT.test(String.fromCharCode(code));
+    return RE_OPENING_PUNCT.test(String.fromCodePoint(code));
   }
 
   function isClosingPunctCode(code) {
-    return RE_CLOSING_PUNCT.test(String.fromCharCode(code));
+    return RE_CLOSING_PUNCT.test(String.fromCodePoint(code));
   }
 
   function protectCodeSpans(src, stash) {
@@ -102,21 +149,161 @@
     return out;
   }
 
-  function stripUnderscoreEmphasis(src, placeholderCode) {
-    if (src.indexOf('_') === -1) return src;
+  function hasCjkAcrossPunctBefore(src, pos, placeholderCode) {
+    let p = pos;
+    while (p > 0) {
+      const cp = codePointBefore(src, p);
+      if (cp.size === 0) break;
+      if (isCjkNonSpaceCode(cp.code)) return true;
+      if (isSpaceCode(cp.code) || !isPunctCode(cp.code, placeholderCode)) return false;
+      p -= cp.size;
+    }
+    return false;
+  }
+
+  function hasCjkAcrossPunctAfter(src, pos, posMax, placeholderCode) {
+    let p = pos;
+    while (p < posMax) {
+      const cp = codePointAt(src, p, posMax);
+      if (cp.size === 0) break;
+      if (isCjkNonSpaceCode(cp.code)) return true;
+      if (isSpaceCode(cp.code) || !isPunctCode(cp.code, placeholderCode)) return false;
+      p += cp.size;
+    }
+    return false;
+  }
+
+  function getUnmatchedOpenerRuns(runs, marker) {
+    const stack = [];
+    let open = 0;
+    for (let i = 0; i < runs.length; i++) {
+      const r = runs[i];
+      if (r.marker !== marker) continue;
+      const runLen = r.origLen;
+      if (r.canClose && open > 0) {
+        let used = Math.min(runLen, open);
+        open -= used;
+        const remaining = runLen - used;
+        while (used > 0 && stack.length > 0) {
+          const top = stack[stack.length - 1];
+          if (top.count <= used) {
+            used -= top.count;
+            stack.pop();
+          } else {
+            top.count -= used;
+            used = 0;
+          }
+        }
+        if (r.canOpen && remaining > 0) {
+          open += remaining;
+          stack.push({ count: remaining, start: r.start, end: r.end });
+        }
+      } else if (r.canOpen) {
+        open += runLen;
+        stack.push({ count: runLen, start: r.start, end: r.end });
+      }
+    }
+    return stack;
+  }
+
+  function countOpenerRuns(runs) {
+    let total = 0;
+    for (let i = 0; i < runs.length; i++) {
+      total += runs[i].count;
+    }
+    return total;
+  }
+
+  function hasCjkOpenerRun(unmatchedRuns, src, len, placeholderCode) {
+    for (let i = unmatchedRuns.length - 1; i >= 0; i--) {
+      const r = unmatchedRuns[i];
+      if (
+        hasCjkAcrossPunctBefore(src, r.start, placeholderCode) ||
+        hasCjkAcrossPunctAfter(src, r.end, len, placeholderCode)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasLaterClosingCandidate(src, fromPos, posMax, marker, minLen) {
+    let pos = fromPos;
+    while (pos < posMax) {
+      if (src.charCodeAt(pos) === marker) {
+        let runEnd = pos;
+        while (runEnd < posMax && src.charCodeAt(runEnd) === marker) {
+          runEnd++;
+        }
+        const runLen = runEnd - pos;
+        if (runLen >= minLen && pos > fromPos) {
+          const prevCode = codePointBefore(src, pos).code;
+          const prevIsSpace = isSpaceCode(prevCode);
+          const nextCode = runEnd < posMax ? codePointAt(src, runEnd, posMax).code : 0x20;
+          const underscoreMidWord = marker === 0x5F && isAsciiWordCode(nextCode);
+          if (!prevIsSpace && !isOpeningPunctCode(prevCode) && !underscoreMidWord) {
+            return true;
+          }
+        }
+        pos = runEnd;
+        continue;
+      }
+      pos++;
+    }
+    return false;
+  }
+
+  function hasPairedCjkClosingCandidate(src, fromPos, posMax, marker, minLen, placeholderCode) {
+    let pos = fromPos;
+    while (pos < posMax) {
+      if (src.charCodeAt(pos) === marker) {
+        let runEnd = pos;
+        while (runEnd < posMax && src.charCodeAt(runEnd) === marker) {
+          runEnd++;
+        }
+        const runLen = runEnd - pos;
+        const lengthMatches = marker === 0x7E ? runLen === minLen : runLen >= minLen;
+        if (lengthMatches && pos > fromPos) {
+          const prevCode = codePointBefore(src, pos).code;
+          const prevIsSpace = isSpaceCode(prevCode);
+          const nextCode = runEnd < posMax ? codePointAt(src, runEnd, posMax).code : 0x20;
+          const underscoreMidWord =
+            marker === 0x5F && (isAsciiWordCode(prevCode) || isAsciiWordCode(nextCode));
+          if (!prevIsSpace && !isOpeningPunctCode(prevCode) && !underscoreMidWord) {
+            return (
+              hasCjkAcrossPunctBefore(src, pos, placeholderCode) ||
+              hasCjkAcrossPunctAfter(src, runEnd, posMax, placeholderCode)
+            );
+          }
+        }
+        pos = runEnd;
+        continue;
+      }
+      pos++;
+    }
+    return false;
+  }
+
+  // Unified flanking-aware delimiter pass for `*`, `_`, and `~` mirroring
+  // preview_markdown.js installCjkEmphasisRules and CommonMark / markdown-it pairing.
+  function stripEmphasisAndStrikethrough(src, placeholderCode) {
+    if (src.indexOf('*') === -1 && src.indexOf('_') === -1 && src.indexOf('~') === -1) {
+      return src;
+    }
     const len = src.length;
     const runs = [];
     let i = 0;
     while (i < len) {
-      if (src.charCodeAt(i) !== 0x5F) {
+      const marker = src.charCodeAt(i);
+      if (marker !== 0x2A && marker !== 0x5F && marker !== 0x7E) {
         i++;
         continue;
       }
       let end = i;
-      while (end < len && src.charCodeAt(end) === 0x5F) end++;
+      while (end < len && src.charCodeAt(end) === marker) end++;
       const runLen = end - i;
-      const prevCode = i > 0 ? src.charCodeAt(i - 1) : 0x20;
-      const nextCode = end < len ? src.charCodeAt(end) : 0x20;
+      const prevCode = i > 0 ? codePointBefore(src, i).code : 0x20;
+      const nextCode = end < len ? codePointAt(src, end, len).code : 0x20;
       const prevIsSpace = isSpaceCode(prevCode);
       const nextIsSpace = isSpaceCode(nextCode);
       const prevIsPunct = !prevIsSpace && isPunctCode(prevCode, placeholderCode);
@@ -125,35 +312,67 @@
       const leftFlanking = !nextIsSpace && (!nextIsPunct || prevIsSpace || prevIsPunct);
       const rightFlanking = !prevIsSpace && (!prevIsPunct || nextIsSpace || nextIsPunct);
 
-      let canOpen = leftFlanking && (!rightFlanking || prevIsPunct);
-      let canClose = rightFlanking && (!leftFlanking || nextIsPunct);
+      const isUnderscore = marker === 0x5F;
+      let canOpen = isUnderscore
+        ? leftFlanking && (!rightFlanking || prevIsPunct)
+        : leftFlanking;
+      let canClose = isUnderscore
+        ? rightFlanking && (!leftFlanking || nextIsPunct)
+        : rightFlanking;
 
       // Mirror preview_markdown.js installCjkEmphasisRules: never relax `_` when either
       // adjacent character is an ASCII word character so snake_case identifiers stay intact.
-      if (!isAsciiWordCode(prevCode) && !isAsciiWordCode(nextCode)) {
-        const directCjk = isCjkNonSpaceCode(prevCode) || isCjkNonSpaceCode(nextCode);
-        const openTouchesCjk = directCjk || (
-          !nextIsSpace &&
-          nextIsPunct &&
-          end + 1 < len &&
-          isCjkNonSpaceCode(src.charCodeAt(end + 1))
-        );
-        const closeTouchesCjk = directCjk || (
-          !prevIsSpace &&
-          prevIsPunct &&
-          i >= 2 &&
-          isCjkNonSpaceCode(src.charCodeAt(i - 2))
-        );
-        if (openTouchesCjk && !canOpen && !nextIsSpace && !isClosingPunctCode(nextCode)) {
-          canOpen = true;
+      if (!isUnderscore || (!isAsciiWordCode(prevCode) && !isAsciiWordCode(nextCode))) {
+        const origCanOpen = canOpen;
+        const origCanClose = canClose;
+        const directOrPunctCjk =
+          hasCjkAcrossPunctBefore(src, i, placeholderCode) ||
+          hasCjkAcrossPunctAfter(src, end, len, placeholderCode);
+
+        let openTouchesCjk = directOrPunctCjk;
+        let closeTouchesCjk = directOrPunctCjk;
+
+        if (!openTouchesCjk && !origCanOpen && !nextIsSpace && nextIsPunct && !isClosingPunctCode(nextCode)) {
+          openTouchesCjk = hasPairedCjkClosingCandidate(src, end, len, marker, runLen, placeholderCode);
         }
-        if (closeTouchesCjk && !canClose && !prevIsSpace && !isOpeningPunctCode(prevCode)) {
-          canClose = true;
+
+        let unmatchedRuns = null;
+        if (!closeTouchesCjk && !origCanClose && !prevIsSpace && prevIsPunct && !isOpeningPunctCode(prevCode)) {
+          unmatchedRuns = getUnmatchedOpenerRuns(runs, marker);
+          closeTouchesCjk = hasCjkOpenerRun(unmatchedRuns, src, len, placeholderCode);
+        }
+
+        if (openTouchesCjk || closeTouchesCjk) {
+          if (!unmatchedRuns) {
+            unmatchedRuns = getUnmatchedOpenerRuns(runs, marker);
+          }
+          const unmatchedOpen = countOpenerRuns(unmatchedRuns);
+
+          if (!origCanOpen && !nextIsSpace && !isClosingPunctCode(nextCode) && openTouchesCjk) {
+            canOpen = true;
+            if (unmatchedOpen === 0) {
+              canClose = false;
+            }
+          }
+          if (!origCanClose && !prevIsSpace && !isOpeningPunctCode(prevCode) && closeTouchesCjk) {
+            if (origCanOpen || unmatchedOpen > 0 || runs.length > 0) {
+              canClose = true;
+              if (
+                origCanOpen &&
+                unmatchedOpen > 0 &&
+                isClosingPunctCode(prevCode) &&
+                !hasLaterClosingCandidate(src, end, len, marker, runLen)
+              ) {
+                canOpen = false;
+              }
+            }
+          }
         }
       }
 
       if (canOpen || canClose) {
         runs.push({
+          marker: marker,
           start: i,
           end: end,
           len: runLen,
@@ -172,17 +391,22 @@
     for (let c = 0; c < runs.length; c++) {
       const closer = runs[c];
       if (!closer.canClose || closer.len <= 0) continue;
-      for (let o = c - 1; o >= 0 && closer.len > 0; o--) {
+      const isTilde = closer.marker === 0x7E;
+      if (isTilde && closer.len < 2) continue;
+      for (let o = c - 1; o >= 0 && closer.len > 0 && (!isTilde || closer.len >= 2); o--) {
         const opener = runs[o];
+        if (opener.marker !== closer.marker) continue;
         if (!opener.canOpen || opener.len <= 0) continue;
-        if (
+        if (isTilde) {
+          if (opener.len < 2) continue;
+        } else if (
           (opener.canClose || closer.canOpen) &&
           (opener.origLen + closer.origLen) % 3 === 0 &&
           (opener.origLen % 3 !== 0 || closer.origLen % 3 !== 0)
         ) {
           continue;
         }
-        const useLen = (opener.len >= 2 && closer.len >= 2) ? 2 : 1;
+        const useLen = isTilde ? 2 : ((opener.len >= 2 && closer.len >= 2) ? 2 : 1);
         opener.len -= useLen;
         opener.trimRight += useLen;
         closer.len -= useLen;
@@ -191,8 +415,8 @@
         for (let m = o + 1; m < c; m++) {
           runs[m].len = 0;
         }
-        if (closer.len > 0) {
-          // Re-check from the same opener (e.g. ___bold italic___).
+        if (closer.len > 0 && (!isTilde || closer.len >= 2)) {
+          // Re-check from the same opener (e.g. ___bold italic___ or ~~~~double strike~~~~).
           o++;
         }
       }
@@ -244,12 +468,9 @@
     s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
     // 5. Reference links: [text][ref] -> text
     s = s.replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1');
-    // 6. Bold / italic / strikethrough markers (*, **, ~~)
-    s = s.replace(/(\*\*|~~)(.*?)\1/g, '$2');
-    s = s.replace(/(\*)(.*?)\1/g, '$2');
-    // 7. Underscore emphasis (_, __) with CommonMark & CJK flanking checks
-    s = stripUnderscoreEmphasis(s, placeholderCode);
-    // 8. Restore protected code spans and unescaped punctuation
+    // 6. Bold / italic / strikethrough markers (*, **, _, __, ~~) with CommonMark & CJK flanking checks
+    s = stripEmphasisAndStrikethrough(s, placeholderCode);
+    // 7. Restore protected code spans and unescaped punctuation
     if (placeholders.length > 0) {
       let restored = '';
       let pos = 0;
@@ -271,7 +492,7 @@
       }
       s = restored;
     }
-    return s.replace(/\s+/g, ' ').trim();
+    return s.replace(/[ \t\r\n\f\v]+/g, ' ').replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '');
   }
 
   const HeadingSlug =
