@@ -2067,20 +2067,22 @@ function makeLayoutEl(id, rect, hidden) {
 
     // Hidden at startup: zero getBoundingClientRect calls, zero observers, zero resize listeners
     const r0 = tl.recalculate();
-    assert.deepStrictEqual(r0, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0 });
+    assert.deepStrictEqual(r0, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0, findBarHeight: 0 });
     assert.strictEqual(banner.getRectCalls(), 0, 'hidden voice banner must not trigger getBoundingClientRect');
     assert.strictEqual(recovery.getRectCalls(), 0, 'hidden voice recovery bar must not trigger getBoundingClientRect');
     assert.strictEqual(roInstances.length, 0, 'no ResizeObserver created while voice bars are hidden');
     assert.strictEqual(resizeListeners.length, 0, 'no window resize listener attached while voice bars are hidden');
     assert.strictEqual(cssProps['--ov-top-banner-h'], '0px');
     assert.strictEqual(cssProps['--ov-voice-banner-h'], '0px');
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '0px');
 
     // Show #voice-inline-banner alone
     banner.classList.remove('hidden');
     const r1 = tl.notifyOpen();
-    assert.deepStrictEqual(r1, { bannerHeight: 39, recoveryHeight: 0, topBannerHeight: 39 });
+    assert.deepStrictEqual(r1, { bannerHeight: 39, recoveryHeight: 0, topBannerHeight: 39, findBarHeight: 0 });
     assert.strictEqual(cssProps['--ov-voice-banner-h'], '39px');
     assert.strictEqual(cssProps['--ov-top-banner-h'], '39px');
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '0px');
     assert.strictEqual(roInstances.length, 1);
     assert.deepStrictEqual(roInstances[0].observed, [banner]);
     assert.strictEqual(resizeListeners.length, 1);
@@ -2088,7 +2090,7 @@ function makeLayoutEl(id, rect, hidden) {
     // Show #voice-recovery-bar simultaneously -> stacks below banner with OVERLAY_GAP (8px)
     recovery.classList.remove('hidden');
     const r2 = tl.notifyOpen();
-    assert.deepStrictEqual(r2, { bannerHeight: 39, recoveryHeight: 46, topBannerHeight: 39 + CO.OVERLAY_GAP + 46 });
+    assert.deepStrictEqual(r2, { bannerHeight: 39, recoveryHeight: 46, topBannerHeight: 39 + CO.OVERLAY_GAP + 46, findBarHeight: 0 });
     assert.strictEqual(cssProps['--ov-voice-banner-h'], '39px');
     assert.strictEqual(cssProps['--ov-top-banner-h'], `${39 + CO.OVERLAY_GAP + 46}px`);
     assert.strictEqual(roInstances[0].disconnected, true, 'previous observer disconnected when target set changes');
@@ -2108,7 +2110,7 @@ function makeLayoutEl(id, rect, hidden) {
     // Hide #voice-inline-banner while #voice-recovery-bar stays open
     banner.classList.add('hidden');
     const r3 = tl.notifyClose();
-    assert.deepStrictEqual(r3, { bannerHeight: 0, recoveryHeight: 72, topBannerHeight: CO.OVERLAY_GAP + 72 });
+    assert.deepStrictEqual(r3, { bannerHeight: 0, recoveryHeight: 72, topBannerHeight: CO.OVERLAY_GAP + 72, findBarHeight: 0 });
     assert.strictEqual(cssProps['--ov-voice-banner-h'], '0px');
     assert.strictEqual(cssProps['--ov-top-banner-h'], `${CO.OVERLAY_GAP + 72}px`);
     assert.deepStrictEqual(roInstances[2].observed, [recovery]);
@@ -2116,13 +2118,154 @@ function makeLayoutEl(id, rect, hidden) {
     // Hide #voice-recovery-bar -> resets CSS vars to 0px and detaches observer & resize listener
     recovery.classList.add('hidden');
     const r4 = tl.notifyClose();
-    assert.deepStrictEqual(r4, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0 });
+    assert.deepStrictEqual(r4, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0, findBarHeight: 0 });
     assert.strictEqual(cssProps['--ov-voice-banner-h'], '0px');
     assert.strictEqual(cssProps['--ov-top-banner-h'], '0px');
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '0px');
     assert.strictEqual(roInstances[2].disconnected, true, 'ResizeObserver disconnected when all voice bars close');
     assert.strictEqual(resizeListeners.length, 0, 'window resize listener removed when all voice bars close');
 
     console.log('PASS: ChromeOverlay.createTopLayout measures visible voice bars, stacks dynamically, and detaches watchers when closed.');
+  }
+
+  // Test: createTopLayout() measures #find-replace-bar clearance into --ov-find-bar-h (open, replace expand, wrap resize, voice banner combo, Zen mode, close)
+  {
+    const cssProps = {};
+    const roInstances = [];
+    const resizeListeners = [];
+    const bodyClasses = createMockClassList([]);
+    let computedInsetTop = '38px';
+    let computedLiveTop = '0px';
+
+    function makeNode(id, top, height) {
+      let t = top;
+      let h = height;
+      let rectCalls = 0;
+      const cl = createMockClassList(['hidden']);
+      return {
+        id,
+        classList: cl,
+        style: {},
+        isConnected: true,
+        setRect(nextTop, nextH) { t = nextTop; h = nextH; },
+        getRectCalls: () => rectCalls,
+        getBoundingClientRect() {
+          rectCalls++;
+          if (cl.contains('hidden')) return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+          return { left: 200, right: 640, top: t, bottom: t + h, width: 440, height: h };
+        }
+      };
+    }
+
+    const banner = makeNode('voice-inline-banner', 38, 39);
+    const findBar = makeNode('find-replace-bar', 78, 42);
+    let findBarHydrated = false;
+
+    const fakeDoc = {
+      body: { classList: bodyClasses },
+      documentElement: {
+        style: {
+          setProperty(k, v) { cssProps[k] = v; }
+        }
+      },
+      getElementById(id) {
+        if (id === 'voice-inline-banner') return banner;
+        if (id === 'find-replace-bar') return findBarHydrated ? findBar : null;
+        return null;
+      }
+    };
+    const fakeWin = {
+      getComputedStyle(el) {
+        return {
+          display: 'flex',
+          visibility: 'visible',
+          getPropertyValue(prop) {
+            if (prop === '--ov-inset-top') return computedInsetTop;
+            if (prop === '--ov-live-top') return computedLiveTop;
+            return '';
+          }
+        };
+      },
+      addEventListener(type, fn) { if (type === 'resize') resizeListeners.push(fn); },
+      removeEventListener(type, fn) {
+        if (type === 'resize') {
+          const idx = resizeListeners.indexOf(fn);
+          if (idx >= 0) resizeListeners.splice(idx, 1);
+        }
+      }
+    };
+    class FakeRO {
+      constructor(cb) { this.cb = cb; this.observed = []; this.disconnected = false; roInstances.push(this); }
+      observe(el) { this.observed.push(el); }
+      disconnect() { this.disconnected = true; }
+    }
+
+    const tl = CO.createTopLayout({ doc: fakeDoc, win: fakeWin, ResizeObserver: FakeRO });
+
+    // Unhydrated #find-replace-bar at startup: zero rect calls, zero watchers, --ov-find-bar-h: 0px
+    const r0 = tl.recalculate();
+    assert.deepStrictEqual(r0, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0, findBarHeight: 0 });
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '0px');
+    assert.strictEqual(roInstances.length, 0);
+    assert.strictEqual(resizeListeners.length, 0);
+
+    // Hydrated but hidden: still zero rect calls and zero watchers
+    findBarHydrated = true;
+    tl.recalculate();
+    assert.strictEqual(findBar.getRectCalls(), 0, 'hidden #find-replace-bar must not trigger getBoundingClientRect');
+    assert.strictEqual(roInstances.length, 0);
+
+    // Open #find-replace-bar (top=78, h=42, bottom=120; baseline=38 -> clearance=82)
+    findBar.classList.remove('hidden');
+    const r1 = tl.notifyOpen();
+    assert.deepStrictEqual(r1, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0, findBarHeight: 82 });
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '82px');
+    assert.strictEqual(tl.getLastFindBarHeight(), 82);
+    assert.strictEqual(roInstances.length, 1);
+    assert.deepStrictEqual(roInstances[0].observed, [findBar]);
+    assert.strictEqual(resizeListeners.length, 1);
+
+    // Expand replace row (top=78, h=84, bottom=162 -> clearance=124)
+    findBar.setRect(78, 84);
+    const r2 = tl.notifyChange();
+    assert.strictEqual(r2.findBarHeight, 124);
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '124px');
+
+    // Narrow-viewport wrap triggers ResizeObserver (top=78, h=112, bottom=190 -> clearance=152)
+    findBar.setRect(78, 112);
+    roInstances[0].cb();
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '152px');
+    assert.strictEqual(tl.getLastFindBarHeight(), 152);
+
+    // Open #voice-inline-banner simultaneously (bannerH=39; findBar shifts to top=117, bottom=229; baseline=38+39=77 -> clearance=152)
+    banner.classList.remove('hidden');
+    findBar.setRect(117, 112);
+    const r3 = tl.notifyOpen();
+    assert.deepStrictEqual(r3, { bannerHeight: 39, recoveryHeight: 0, topBannerHeight: 39, findBarHeight: 152 });
+    assert.strictEqual(cssProps['--ov-top-banner-h'], '39px');
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '152px');
+    assert.deepStrictEqual(roInstances[1].observed, [banner, findBar]);
+
+    // Zen mode with peeked top chrome (--ov-live-top=38px, banner hidden, findBar top=78, h=42, bottom=120 -> clearance=82)
+    banner.classList.add('hidden');
+    bodyClasses.add('zen-mode');
+    computedInsetTop = '0px';
+    computedLiveTop = '38px';
+    findBar.setRect(78, 42);
+    const r4 = tl.recalculate();
+    assert.deepStrictEqual(r4, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0, findBarHeight: 82 });
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '82px');
+
+    // Close #find-replace-bar -> resets --ov-find-bar-h to 0px and detaches watchers
+    findBar.classList.add('hidden');
+    const r5 = tl.notifyClose();
+    assert.deepStrictEqual(r5, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0, findBarHeight: 0 });
+    assert.strictEqual(cssProps['--ov-find-bar-h'], '0px');
+    assert.strictEqual(tl.getLastFindBarHeight(), 0);
+    assert.strictEqual(roInstances[2].disconnected, true, 'ResizeObserver disconnected when #find-replace-bar closes');
+    assert.strictEqual(resizeListeners.length, 0, 'window resize listener removed when #find-replace-bar closes');
+
+    console.log('PASS: ChromeOverlay.createTopLayout measures #find-replace-bar clearance into --ov-find-bar-h and resets on close.');
   }
 
   console.log('\nAll chrome_overlay tests PASSED!');
