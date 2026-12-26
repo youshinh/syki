@@ -3211,7 +3211,7 @@
       return;
     }
     if (!block.closed) {
-      showMessage(t('resultUnclosed'), 5000);
+      showMessage(t('resultUnclosed'), 5000, { important: true });
       return;
     }
 
@@ -3275,7 +3275,7 @@
       else if (r.reason === 'marker') msg = t('commentToggleMarker');
       else if (r.reason === 'overlap') msg = t('commentToggleOverlap');
       else if (r.reason === 'tags') msg = t('commentToggleTags');
-      showMessage(msg, 4500);
+      showMessage(msg, 4500, { important: true });
       return;
     }
     if (r.status === 'commented' || r.status === 'uncommented') {
@@ -7853,7 +7853,7 @@
       editorEl.setSelectionRange(plan.start, plan.end);
       insertTextWithUndo(p.hiragana);
       const why = imeRetypeReasonText(reason);
-      showMessage(t('imeRetypeFellBack') + (why ? ' (' + why + ')' : ''), 5000);
+      showMessage(t('imeRetypeFellBack') + (why ? ' (' + why + ')' : ''), 5000, { important: true });
     }
     if (window.backend?.setIMEMode) {
       try { window.backend.setIMEMode(true); } catch (_) {}
@@ -11844,7 +11844,7 @@
       { baseUrl: (config.text && config.text.baseUrl) || 'http://localhost:11434', apiKey: config.text && config.text.apiKey }
     ]);
     if (!apiKey && (!window.backend || !window.backend.generateImageAsync)) {
-      showMessage(t('geminiKeyRequired'), 4000);
+      showMessage(t('geminiKeyRequired'), 4000, { important: true });
       return null;
     }
 
@@ -14803,7 +14803,7 @@
           showMessage(t('scrapAppended', { command: data.command || 'CLI Pipe' }), 2500);
           return;
         }
-        showMessage(t('scrapKeptUnsavedEdits'), 4000);
+        showMessage(t('scrapKeptUnsavedEdits'), 4000, { important: true });
         return;
       }
       selectTab(targetTab.id);
