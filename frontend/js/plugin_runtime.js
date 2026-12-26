@@ -183,7 +183,42 @@
     const err = new Error('Plugin "' + pluginId + '" initialization timed out after ' + timeoutMs + 'ms');
     err.name = 'TimeoutError';
     err.code = 'INIT_TIMEOUT';
+    err.timeoutMs = timeoutMs;
     return err;
+  }
+
+  function createRuntimeError(code, message, meta) {
+    const err = new Error(message);
+    err.code = code;
+    if (meta && typeof meta === 'object') {
+      if (meta.exitCode !== undefined) err.exitCode = meta.exitCode;
+      if (meta.timeoutMs !== undefined) err.timeoutMs = meta.timeoutMs;
+    }
+    return err;
+  }
+
+  const KNOWN_RUNTIME_ERROR_CODES = new Set([
+    'PLUGIN_WORKER_ERROR',
+    'PLUGIN_WORKER_EXITED_PREMATURELY',
+    'PLUGIN_WORKER_EXITED_UNEXPECTEDLY',
+    'PLUGIN_MISSING_INIT',
+    'INIT_TIMEOUT',
+    'PLUGIN_LOAD_ERROR',
+  ]);
+
+  function extractRuntimeErrorInfo(err, fallbackCode) {
+    const rawCode = (err && typeof err === 'object' && typeof err.code === 'string') ? err.code.trim() : '';
+    const code = KNOWN_RUNTIME_ERROR_CODES.has(rawCode) ? rawCode : (fallbackCode || null);
+    let meta = null;
+    if (err && typeof err === 'object') {
+      if (err.exitCode !== undefined && err.exitCode !== null) {
+        meta = Object.assign(meta || {}, { exitCode: err.exitCode });
+      }
+      if (err.timeoutMs !== undefined && err.timeoutMs !== null) {
+        meta = Object.assign(meta || {}, { timeoutMs: err.timeoutMs });
+      }
+    }
+    return { code, meta };
   }
 
   function resolveTimeoutMs(val, fallback) {
@@ -456,7 +491,16 @@
       }
       if (!disposed && typeof host.toast === 'function') {
         try {
-          host.toast('[' + pluginId + '] ' + entry.message, 'error');
+          const errInfo = extractRuntimeErrorInfo(err, null);
+          const toastMeta = {
+            pluginId,
+            errorCode: errInfo.code,
+            detail: entry.message,
+          };
+          if (errInfo.meta && errInfo.meta.exitCode !== undefined) {
+            toastMeta.exitCode = errInfo.meta.exitCode;
+          }
+          host.toast('[' + pluginId + '] ' + entry.message, 'error', toastMeta);
         } catch (_) {}
       }
       return entry;
@@ -1491,10 +1535,13 @@
         status: 'pending',
         loadMs: 0,
         lastError: null,
+        lastErrorCode: null,
+        lastErrorMeta: null,
         devMode: Boolean(entry.devMode),
         sha256: entry.sha256 ? String(entry.sha256) : null,
         requestedPermissions: filterAllowedPermissions(entry.requestedPermissions),
         grantedPermissions: filterAllowedPermissions(entry.grantedPermissions),
+        policyRuleId: null,
         policyReason: null,
       };
       if (entry.name) rec.name = entry.name;
@@ -1519,6 +1566,8 @@
         disposePluginResources(id);
         rec.status = 'disabled';
         rec.lastError = null;
+        rec.lastErrorCode = null;
+        rec.lastErrorMeta = null;
         return Object.assign({}, rec);
       }
 
@@ -1646,10 +1695,15 @@
               rec.requestedPermissions = filterAllowedPermissions(decision.requestedPermissions);
             }
             rec.grantedPermissions = [];
+            rec.policyRuleId = (decision && typeof decision === 'object' && typeof decision.ruleId === 'string' && decision.ruleId.trim())
+              ? decision.ruleId.trim()
+              : null;
             rec.policyReason = (decision && decision.reason)
               ? String(decision.reason)
               : (isPendingApproval ? 'Approval required' : 'Blocked by policy');
             rec.lastError = rec.policyReason;
+            rec.lastErrorCode = null;
+            rec.lastErrorMeta = null;
             return Object.assign({}, rec);
           }
           if (decision && typeof decision === 'object' && decision.sha256) {
@@ -1661,6 +1715,9 @@
             grantedPermissions = filterAllowedPermissions(entry.grantedPermissions);
           }
           rec.grantedPermissions = grantedPermissions.slice();
+          rec.policyRuleId = (decision && typeof decision === 'object' && typeof decision.ruleId === 'string' && decision.ruleId.trim())
+            ? decision.ruleId.trim()
+            : null;
           rec.policyReason = null;
         } catch (err) {
           if (isSuperseded()) {
@@ -1669,8 +1726,13 @@
           rec.status = 'blocked';
           rec.loadMs = 0;
           rec.grantedPermissions = [];
+          rec.policyRuleId = (err && typeof err === 'object' && typeof err.ruleId === 'string' && err.ruleId.trim())
+            ? err.ruleId.trim()
+            : 'plugin.policy.backend_unavailable';
           rec.policyReason = formatError(err);
           rec.lastError = rec.policyReason;
+          rec.lastErrorCode = null;
+          rec.lastErrorMeta = null;
           return Object.assign({}, rec);
         }
 
@@ -1692,13 +1754,18 @@
         }
 
         rec.lastError = null;
+        rec.lastErrorCode = null;
+        rec.lastErrorMeta = null;
         try {
           scope = createPluginScope(id, hostApi, {
             permissions: grantedPermissions,
             callbackTimeoutMs,
             onError(err) {
               if (isCurrentGeneration(id, token) && records.get(id) === rec) {
+                const errInfo = extractRuntimeErrorInfo(err, null);
                 rec.lastError = formatError(err);
+                rec.lastErrorCode = errInfo.code;
+                rec.lastErrorMeta = errInfo.meta;
               }
             },
           });
@@ -1718,7 +1785,7 @@
               if (modName) rec.name = modName;
               const initFn = resolveInitFn(mod);
               if (!initFn) {
-                throw new Error('Plugin module does not export an init(api) function');
+                throw createRuntimeError('PLUGIN_MISSING_INIT', 'Plugin module does not export an init(api) function');
               }
               const maybeDisposable = await initFn(scope.api);
               if (maybeDisposable) {
@@ -1775,15 +1842,28 @@
                 activeScopes.delete(id);
               }
               if (records.get(id) !== rec) return;
+              const errInfo = extractRuntimeErrorInfo(err, 'PLUGIN_WORKER_ERROR');
               rec.status = 'error';
               rec.lastError = formatError(err);
+              rec.lastErrorCode = errInfo.code;
+              rec.lastErrorMeta = errInfo.meta;
               if (typeof hostApi.toast === 'function') {
-                try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error'); } catch (_) {}
+                const toastMeta = {
+                  pluginId: id,
+                  pluginName: rec.name || id,
+                  errorCode: rec.lastErrorCode,
+                  detail: rec.lastError,
+                };
+                if (rec.lastErrorMeta && rec.lastErrorMeta.exitCode !== undefined) {
+                  toastMeta.exitCode = rec.lastErrorMeta.exitCode;
+                }
+                try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error', toastMeta); } catch (_) {}
               }
             }
 
             const onWorkerError = function (ev) {
               const err = ev instanceof Error ? ev : new Error((ev && ev.message) || 'Plugin worker error');
+              if (!err.code) err.code = 'PLUGIN_WORKER_ERROR';
               if (!initSettled) {
                 initSettled = true;
                 initReject(err);
@@ -1797,9 +1877,17 @@
               spawned.worker.on('exit', function (code) {
                 if (!initSettled) {
                   initSettled = true;
-                  initReject(new Error('Plugin worker exited prematurely (code ' + code + ')'));
+                  initReject(createRuntimeError(
+                    'PLUGIN_WORKER_EXITED_PREMATURELY',
+                    'Plugin worker exited prematurely (code ' + code + ')',
+                    { exitCode: code }
+                  ));
                 } else {
-                  handlePostInitFailure(new Error('Plugin worker exited unexpectedly (code ' + code + ')'));
+                  handlePostInitFailure(createRuntimeError(
+                    'PLUGIN_WORKER_EXITED_UNEXPECTEDLY',
+                    'Plugin worker exited unexpectedly (code ' + code + ')',
+                    { exitCode: code }
+                  ));
                 }
               });
             } else if (typeof spawned.worker.addEventListener === 'function') {
@@ -1853,11 +1941,26 @@
           if (superseded) {
             return Object.assign({}, records.get(id) || rec);
           }
+          const errInfo = extractRuntimeErrorInfo(err, 'PLUGIN_LOAD_ERROR');
           rec.status = 'error';
           rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
           rec.lastError = formatError(err);
+          rec.lastErrorCode = errInfo.code;
+          rec.lastErrorMeta = errInfo.meta;
           if (typeof hostApi.toast === 'function') {
-            try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error'); } catch (_) {}
+            const toastMeta = {
+              pluginId: id,
+              pluginName: rec.name || id,
+              errorCode: rec.lastErrorCode,
+              detail: rec.lastError,
+            };
+            if (rec.lastErrorMeta && rec.lastErrorMeta.exitCode !== undefined) {
+              toastMeta.exitCode = rec.lastErrorMeta.exitCode;
+            }
+            if (rec.lastErrorMeta && rec.lastErrorMeta.timeoutMs !== undefined) {
+              toastMeta.timeoutMs = rec.lastErrorMeta.timeoutMs;
+            }
+            try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error', toastMeta); } catch (_) {}
           }
         }
       } finally {
@@ -1967,6 +2070,8 @@
       if (rec && rec.status === 'isolated') {
         rec.status = 'pending';
         rec.lastError = null;
+        rec.lastErrorCode = null;
+        rec.lastErrorMeta = null;
       }
     }
 
@@ -1992,10 +2097,13 @@
           status: rec.status,
           loadMs: rec.loadMs,
           lastError: rec.lastError,
+          lastErrorCode: rec.lastErrorCode || null,
+          lastErrorMeta: rec.lastErrorMeta ? Object.assign({}, rec.lastErrorMeta) : null,
           devMode: rec.devMode,
           sha256: rec.sha256 || null,
           requestedPermissions: Array.isArray(rec.requestedPermissions) ? rec.requestedPermissions.slice() : [],
           grantedPermissions: Array.isArray(rec.grantedPermissions) ? rec.grantedPermissions.slice() : [],
+          policyRuleId: rec.policyRuleId || null,
           policyReason: rec.policyReason || null,
         });
       }

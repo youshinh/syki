@@ -51,6 +51,7 @@ fn handle_evaluate_plugin_load(state: &CoreState, req: &RpcRequest) -> RpcRespon
             json!({
                 "allowed": false,
                 "verdict": PolicyVerdict::Deny,
+                "ruleId": "plugin.load.invalid_id",
                 "reason": "pluginId is required",
                 "sha256": ""
             }),
@@ -67,6 +68,7 @@ fn handle_evaluate_plugin_load(state: &CoreState, req: &RpcRequest) -> RpcRespon
             json!({
                 "allowed": false,
                 "verdict": PolicyVerdict::Deny,
+                "ruleId": "plugin.load.not_found",
                 "reason": format!("plugin file not found: {id}"),
                 "sha256": ""
             }),
@@ -78,6 +80,7 @@ fn handle_evaluate_plugin_load(state: &CoreState, req: &RpcRequest) -> RpcRespon
             json!({
                 "allowed": false,
                 "verdict": PolicyVerdict::Deny,
+                "ruleId": "plugin.load.dir_error",
                 "reason": format!("failed to resolve plugin directory: {id}"),
                 "sha256": ""
             }),
@@ -89,6 +92,7 @@ fn handle_evaluate_plugin_load(state: &CoreState, req: &RpcRequest) -> RpcRespon
             json!({
                 "allowed": false,
                 "verdict": PolicyVerdict::Deny,
+                "ruleId": "plugin.load.hash_error",
                 "reason": format!("failed to hash plugin directory: {id}"),
                 "sha256": ""
             }),

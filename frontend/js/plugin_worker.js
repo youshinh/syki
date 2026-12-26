@@ -613,7 +613,9 @@
           : ((mod && typeof mod.name === 'string' && mod.name.trim()) ? mod.name.trim() : '');
         const initFn = resolveInitFn(mod);
         if (!initFn) {
-          throw new Error('Plugin module does not export an init(api) function');
+          const missingInitErr = new Error('Plugin module does not export an init(api) function');
+          missingInitErr.code = 'PLUGIN_MISSING_INIT';
+          throw missingInitErr;
         }
         const maybeDisposable = await initFn(api);
         if (typeof maybeDisposable === 'function') {
