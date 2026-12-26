@@ -2322,6 +2322,9 @@
   let lastSyncedSecondaryGutterScrollTop = 0;
   const pendingBeforeInput = new WeakMap();
   const pendingCompositionSnap = new WeakMap();
+  const pendingAnchorReplacements = new WeakMap();
+  const flushingAnchorEditors = new WeakSet();
+  let bypassAnchorCompositionDefer = false;
 
   function getCachedScrollTop(editor) {
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
@@ -2939,14 +2942,124 @@
   // baseline ({ content, dirty }, optional): the note as it was before the request put its waiting text in, and whether it was
   // modified then. When the replacement brings the note back to exactly that text (a failure, a cancel), it is as unmodified as it
   // was; a note the person changed meanwhile, or whose waiting text moved, stays modified.
+  function isEditorComposing(editor) {
+    if (!editor) return false;
+    if (editor.isComposing) return true;
+    if (editor.__sykiVirtualEditor && editor.__sykiVirtualEditor.isComposing) return true;
+    if (typeof pendingCompositionSnap !== 'undefined' && pendingCompositionSnap && pendingCompositionSnap.has(editor)) return true;
+    if (typeof isComposing === 'undefined' || !isComposing) return false;
+    const other = editor === editorEl ? editorSecondary : (editor === editorSecondary ? editorEl : null);
+    const otherComposing = !!(other && (
+      other.isComposing ||
+      (other.__sykiVirtualEditor && other.__sykiVirtualEditor.isComposing) ||
+      (typeof pendingCompositionSnap !== 'undefined' && pendingCompositionSnap && pendingCompositionSnap.has(other))
+    ));
+    return !otherComposing;
+  }
+
+  function enqueueDeferredAnchorReplacement(editor, item) {
+    if (!editor || !item) return;
+    let queue = pendingAnchorReplacements.get(editor);
+    if (!queue) {
+      queue = [];
+      pendingAnchorReplacements.set(editor, queue);
+    }
+    if (item.type === 'mirror') {
+      const last = queue[queue.length - 1];
+      if (last && last.type === 'mirror' && last.tabId === item.tabId && last.srcEditor === item.srcEditor) {
+        return;
+      }
+    }
+    queue.push(item);
+  }
+
+  function flushDeferredAnchorReplacements(editor, flushOpts) {
+    if (!editor) return 0;
+    const queue = pendingAnchorReplacements.get(editor);
+    if (!queue || queue.length === 0) return 0;
+    if (flushingAnchorEditors.has(editor)) return 0;
+    const force = !!(flushOpts && flushOpts.force);
+    flushingAnchorEditors.add(editor);
+    let flushed = 0;
+    try {
+      while (queue.length > 0) {
+        if (!force && isEditorComposing(editor)) break;
+        const item = queue.shift();
+        if (!item) continue;
+        if (item.type === 'mirror') {
+          if (
+            isSplitMode &&
+            secondaryViewMode === 'editor' &&
+            activeTabId === item.tabId &&
+            secondaryTabId === item.tabId &&
+            item.srcEditor &&
+            editor.value !== item.srcEditor.value
+          ) {
+            mirrorEditorText(editor, item.srcEditor);
+            if (editor === editorSecondary) {
+              scheduleUpdateSecondaryLineNumbers();
+            } else {
+              cachedLineCount = 0;
+              scheduleUpdateLineNumbers();
+              if (isPreviewMode) renderPreview();
+            }
+          }
+          flushed++;
+        } else {
+          const prevBypass = bypassAnchorCompositionDefer;
+          if (force) bypassAnchorCompositionDefer = true;
+          try {
+            applyAnchorReplacement(item.tabId, item.anchorId, item.replacement, item.baseline, item.opts);
+          } finally {
+            bypassAnchorCompositionDefer = prevBypass;
+          }
+          flushed++;
+        }
+      }
+    } finally {
+      if (queue.length === 0) {
+        pendingAnchorReplacements.delete(editor);
+      }
+      flushingAnchorEditors.delete(editor);
+    }
+    return flushed;
+  }
+
+  function flushDeferredAnchorReplacementsBeforeTabLeave(editor) {
+    if (!editor) return 0;
+    const ve = editor.__sykiVirtualEditor;
+    if (ve && ve.isComposing && typeof ve._resetCompositionState === 'function') {
+      ve._resetCompositionState();
+    }
+    if (typeof clearCompositionState === 'function') {
+      clearCompositionState(editor);
+    }
+    return flushDeferredAnchorReplacements(editor, { force: true });
+  }
+
   function applyAnchorReplacement(tabId, anchorId, replacement, baseline, opts) {
     const targetTab = getTab(tabId);
     if (!targetTab) return false;
+
+    const canDefer = !(typeof bypassAnchorCompositionDefer !== 'undefined' && bypassAnchorCompositionDefer)
+      && typeof isEditorComposing === 'function'
+      && typeof enqueueDeferredAnchorReplacement === 'function';
 
     // The same note in both panes: the answer lands in the pane the person is working in, so the highlight (a few seconds of amber
     // band) is drawn where they are looking - not always in the left one. The other pane is brought up to date either way.
     const inSecondaryEditor = isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId && !!editorSecondary;
     if (tabId === activeTabId && !(inSecondaryEditor && getActiveEditor() === editorSecondary)) {
+      if (canDefer && isEditorComposing(editorEl)) {
+        enqueueDeferredAnchorReplacement(editorEl, {
+          type: 'anchor',
+          tabId,
+          anchorId,
+          replacement,
+          baseline,
+          opts,
+        });
+        return true;
+      }
       replaceAnchorWithUndo(anchorId, replacement, editorEl, opts);
 
       targetTab.content = editorEl.value;
@@ -2958,11 +3071,30 @@
         if (secondaryViewMode === 'preview') {
           renderSecondaryPreview();
         } else if (editorSecondary && editorSecondary.value !== editorEl.value) {
-          mirrorEditorText(editorSecondary, editorEl);
-          scheduleUpdateSecondaryLineNumbers();
+          if (canDefer && isEditorComposing(editorSecondary)) {
+            enqueueDeferredAnchorReplacement(editorSecondary, {
+              type: 'mirror',
+              tabId: targetTab.id,
+              srcEditor: editorEl,
+            });
+          } else {
+            mirrorEditorText(editorSecondary, editorEl);
+            scheduleUpdateSecondaryLineNumbers();
+          }
         }
       }
     } else if (inSecondaryEditor) {
+      if (canDefer && isEditorComposing(editorSecondary)) {
+        enqueueDeferredAnchorReplacement(editorSecondary, {
+          type: 'anchor',
+          tabId,
+          anchorId,
+          replacement,
+          baseline,
+          opts,
+        });
+        return true;
+      }
       replaceAnchorWithUndo(anchorId, replacement, editorSecondary, opts);
 
       targetTab.content = editorSecondary.value;
@@ -2970,7 +3102,15 @@
       scheduleUpdateStatusBar();
       if (targetTab.id === activeTabId) {
         if (editorEl.value !== editorSecondary.value) {
-          mirrorEditorText(editorEl, editorSecondary);
+          if (canDefer && isEditorComposing(editorEl)) {
+            enqueueDeferredAnchorReplacement(editorEl, {
+              type: 'mirror',
+              tabId: targetTab.id,
+              srcEditor: editorSecondary,
+            });
+          } else {
+            mirrorEditorText(editorEl, editorSecondary);
+          }
         }
         cachedLineCount = 0;
         scheduleUpdateLineNumbers();
@@ -3509,6 +3649,9 @@
     if (!getTab(tabId)) return;
     clearGhostText();
     if (activeTabId) {
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function') {
+        flushDeferredAnchorReplacementsBeforeTabLeave(editorEl);
+      }
       const prevTab = getTab(activeTabId);
       if (prevTab && editorEl && !prevTab.needsDiskHydration && !prevTab.needsBackendHydration) {
         prevTab.content = editorEl.value;
@@ -3612,6 +3755,9 @@
   function selectSecondaryTab(tabId) {
     clearGhostText();
     if (secondaryTabId) {
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function' && secondaryViewMode === 'editor') {
+        flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+      }
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
         prevSecTab.content = editorSecondary.value;
@@ -3839,6 +3985,13 @@
     const tab = getTab(tabId);
     if (!tab) return;
 
+    if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function') {
+      if (tabId === activeTabId) flushDeferredAnchorReplacementsBeforeTabLeave(editorEl);
+      if (isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId) {
+        flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+      }
+    }
+
     let discarded = false;
     if (tab.isDirty) {
       const outcome = await askToSaveBeforeClosing(tab);
@@ -3918,6 +4071,12 @@
 
     const tab = tabs[tabIndex];
     if (tab) {
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function') {
+        if (tab.id === activeTabId) flushDeferredAnchorReplacementsBeforeTabLeave(editorEl);
+        if (isSplitMode && secondaryViewMode === 'editor' && tab.id === secondaryTabId) {
+          flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+        }
+      }
       if (tab.id === activeTabId && editorEl) {
         tab.content = editorEl.value;
         tab.cursorPos = editorEl.selectionStart;
@@ -3970,6 +4129,13 @@
       const tabId = uniqueIds[i];
       const tab = getTab(tabId);
       if (!tab) continue;
+
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function') {
+        if (tabId === activeTabId) flushDeferredAnchorReplacementsBeforeTabLeave(editorEl);
+        if (isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId) {
+          flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+        }
+      }
 
       let discarded = false;
       if (tab.isDirty) {
@@ -5792,6 +5958,9 @@
   function closeSecondaryPane() {
     secondaryPaneSeq++;
     if (secondaryTabId) {
+      if (typeof flushDeferredAnchorReplacementsBeforeTabLeave === 'function' && secondaryViewMode === 'editor') {
+        flushDeferredAnchorReplacementsBeforeTabLeave(editorSecondary);
+      }
       const secTab = getTab(secondaryTabId);
       if (secTab && editorSecondary && secondaryViewMode === 'editor') {
         secTab.content = editorSecondary.value;
@@ -10331,9 +10500,13 @@
   });
 
   function commitImeComposition(editor, tabId, scrollTop, e, offerRetype) {
-    isComposing = false;
     const compSnap = pendingCompositionSnap.get(editor);
-    pendingCompositionSnap.delete(editor);
+    if (typeof clearCompositionState === 'function') {
+      clearCompositionState(editor);
+    } else {
+      isComposing = false;
+      pendingCompositionSnap.delete(editor);
+    }
     const ve = editor.__sykiVirtualEditor;
     const committedSel = { start: editor.selectionStart, end: editor.selectionEnd };
     const compScrollTop = compSnap ? compSnap.scrollTop : scrollTop;
@@ -10392,14 +10565,23 @@
       agentBridge.scheduleLiveLoopInstructionSync(getTab(tabId));
     }
     triggerCursorAuraDebounced();
+    if (typeof flushDeferredAnchorReplacements === 'function') {
+      flushDeferredAnchorReplacements(editor);
+    }
   }
 
   editorEl.addEventListener('compositionend', (e) => {
     commitImeComposition(editorEl, activeTabId, cachedPrimaryScrollTop, e, offerEnglishRetype);
   });
 
+  editorEl.addEventListener('compositioncancel', () => {
+    clearCompositionState(editorEl);
+    flushDeferredAnchorReplacements(editorEl);
+  });
+
   editorEl.addEventListener('compositionreset', () => {
     clearCompositionState(editorEl);
+    flushDeferredAnchorReplacements(editorEl);
   });
 
   function updateImeGuardianFenceCacheOnInput(editor, e) {
@@ -10548,11 +10730,16 @@
   });
   editorEl.addEventListener('blur', () => {
     clearCompositionState(editorEl);
+    flushDeferredAnchorReplacements(editorEl);
     hideCursorAura(true);
   });
   window.addEventListener('blur', () => {
     clearCompositionState(editorEl);
-    if (editorSecondary) clearCompositionState(editorSecondary);
+    flushDeferredAnchorReplacements(editorEl);
+    if (editorSecondary) {
+      clearCompositionState(editorSecondary);
+      flushDeferredAnchorReplacements(editorSecondary);
+    }
     hideCursorAura(true);
   });
 
@@ -10576,8 +10763,13 @@
     editorSecondary.addEventListener('compositionend', (e) => {
       commitImeComposition(editorSecondary, secondaryTabId, cachedSecondaryScrollTop, e, null);
     });
+    editorSecondary.addEventListener('compositioncancel', () => {
+      clearCompositionState(editorSecondary);
+      flushDeferredAnchorReplacements(editorSecondary);
+    });
     editorSecondary.addEventListener('compositionreset', () => {
       clearCompositionState(editorSecondary);
+      flushDeferredAnchorReplacements(editorSecondary);
     });
     editorSecondary.addEventListener('input', (e) => {
       if (isComposing || isApplyingUndoRedo || isMirroringEditor) return;
@@ -10642,6 +10834,7 @@
 
     editorSecondary.addEventListener('blur', () => {
       clearCompositionState(editorSecondary);
+      flushDeferredAnchorReplacements(editorSecondary);
       hideCursorAura(true);
     });
 
