@@ -6047,8 +6047,7 @@ fn transcribe_voice_cache_returns_structured_outcomes_and_preserves_wav_on_disk(
 
 #[test]
 fn evaluate_plugin_load_early_return_denials_include_stable_rule_ids() {
-    let root = make_temp_dir("evaluate_plugin_load_rule_ids");
-    let state = make_state(&root);
+    let (root, state) = temp_env("evaluate_plugin_load_rule_ids");
 
     // 1. Empty / whitespace pluginId -> plugin.load.invalid_id
     let empty_resp = state.dispatch(&req("evaluatePluginLoad", json!(["   "])));
