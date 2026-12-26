@@ -84,6 +84,23 @@ fn handle_fetch_models(_state: &CoreState, req: &RpcRequest) -> RpcResponse {
     }
 }
 
+fn cascade_value_endpoints_are_loopback(cascade_val: &Value) -> bool {
+    for field in ["fastEndpoint", "strongEndpoint"] {
+        if let Some(val) = cascade_val.get(field) {
+            if val.is_null() {
+                continue;
+            }
+            let Some(endpoint) = val.as_str() else {
+                return false;
+            };
+            if llm::validate_cascade_endpoint_loopback(field, endpoint).is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn inject_cascade_config_if_enabled(state: &CoreState, config_json: String) -> String {
     let Ok(raw) = state.config_store().load_raw() else {
         return config_json;
@@ -95,6 +112,9 @@ fn inject_cascade_config_if_enabled(state: &CoreState, config_json: String) -> S
         return config_json;
     };
     if cascade_val.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return config_json;
+    }
+    if !cascade_value_endpoints_are_loopback(cascade_val) {
         return config_json;
     }
     let mut cfg_val = serde_json::from_str::<Value>(&config_json)
@@ -376,3 +396,55 @@ pub(super) const ROUTES: &[RpcRoute] = &[
     RpcRoute::new("generateImageAsync", RpcLane::Fast, handle_generate_image_async),
     RpcRoute::new("generateCliCommandAsync", RpcLane::Fast, handle_generate_cli_command_async),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cascade_value_endpoints_are_loopback_rejects_remote_and_non_string_values() {
+        assert!(cascade_value_endpoints_are_loopback(&json!({
+            "enabled": true,
+            "fastEndpoint": "",
+            "strongEndpoint": ""
+        })));
+        assert!(cascade_value_endpoints_are_loopback(&json!({
+            "enabled": true,
+            "fastEndpoint": "http://127.0.0.1:8081/v1",
+            "strongEndpoint": "http://[::1]:8082/v1"
+        })));
+        assert!(cascade_value_endpoints_are_loopback(&json!({
+            "enabled": true,
+            "fastEndpoint": "http://localhost:8081/v1",
+            "strongEndpoint": null
+        })));
+
+        for bad in [
+            json!({
+                "enabled": true,
+                "fastEndpoint": "https://192.0.2.1/v1",
+                "strongEndpoint": "https://192.0.2.2/v1"
+            }),
+            json!({
+                "enabled": true,
+                "fastEndpoint": "http://127.0.0.1:8081/v1",
+                "strongEndpoint": "https://192.0.2.2/v1"
+            }),
+            json!({
+                "enabled": true,
+                "fastEndpoint": "ftp://127.0.0.1:8081/v1",
+                "strongEndpoint": "http://127.0.0.1:8082/v1"
+            }),
+            json!({
+                "enabled": true,
+                "fastEndpoint": 12345,
+                "strongEndpoint": "http://127.0.0.1:8082/v1"
+            }),
+        ] {
+            assert!(
+                !cascade_value_endpoints_are_loopback(&bad),
+                "expected cascade config {bad} to be rejected"
+            );
+        }
+    }
+}
