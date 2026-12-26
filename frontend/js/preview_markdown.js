@@ -787,7 +787,7 @@
       }
       if (closePos === -1 || closePos === pos + 1) return pos + 1;
       if (isWhitespaceChar(src.charCodeAt(closePos - 1))) return pos + 1;
-      if (closePos + 1 < posMax && isAsciiDigit(src.charCodeAt(closePos + 1))) return pos + 1;
+      if (closePos + 1 < posMax && isDigitChar(src.charCodeAt(closePos + 1))) return pos + 1;
       return closePos + 1;
     }
 

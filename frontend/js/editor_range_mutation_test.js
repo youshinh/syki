@@ -537,8 +537,9 @@ function createHarness(opts) {
 // 12. Static contract: app.js delegates range mutations to BulkInsert.mutateRange and uses execCommand only for insertText/undo/redo
 (function staticCheckExecCommandSitesInAppJs() {
   assert.ok(!/\bfunction\s+takesInsertCommand\b/.test(APP_SRC), 'takesInsertCommand should be removed');
-  const matches = [...APP_SRC.matchAll(/\b(?:document|doc)\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
-  assert.deepStrictEqual(matches, ['insertText', 'undo', 'redo']);
+  const appCodeOnly = APP_SRC.replace(/\/\/.*$/gm, '');
+  const matches = [...appCodeOnly.matchAll(/\b(?:document|doc)\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  assert.deepStrictEqual(matches, ['undo', 'redo']);
   const bulkSrc = fs.readFileSync(path.join(__dirname, 'bulk_insert.js'), 'utf8').replace(/\/\/.*$/gm, '');
   const bulkMatches = [...bulkSrc.matchAll(/\b(?:document|doc)\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
   assert.deepStrictEqual(bulkMatches, ['insertHTML', 'insertText', 'delete']);
