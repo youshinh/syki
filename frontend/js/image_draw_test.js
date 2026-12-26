@@ -2535,6 +2535,58 @@ async function runDomPointermoveTests() {
       assert.strictEqual(toasts[3].ms, 4000);
       assert.deepStrictEqual(toasts[3].opts, { important: true });
     }
+
+    // 17. Broken, failed, and stripped images are skipped by enhancePreviewImages while valid siblings are wrapped
+    {
+      const root = new FakeEl('div');
+
+      const missingSrcImg = new FakeEl('img');
+      // No src and no localImagePath (e.g., stripped image)
+
+      const emptySrcImg = new FakeEl('img');
+      emptySrcImg.setAttribute('src', '');
+      emptySrcImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\empty_src.png';
+
+      const failedFlagImg = new FakeEl('img');
+      failedFlagImg.src = '/api/image?path=failed.png';
+      failedFlagImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\failed.png';
+      failedFlagImg.dataset.previewImageFailed = '1';
+
+      const cachedBrokenImg = new FakeEl('img');
+      cachedBrokenImg.src = '/api/image?path=missing.png';
+      cachedBrokenImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\missing.png';
+      cachedBrokenImg.complete = true;
+      cachedBrokenImg.naturalWidth = 0;
+
+      const validImg = new FakeEl('img');
+      validImg.src = '/api/image?path=valid.png';
+      validImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\valid.png';
+      validImg.complete = true;
+      validImg.naturalWidth = 320;
+
+      root.appendChild(missingSrcImg);
+      root.appendChild(emptySrcImg);
+      root.appendChild(failedFlagImg);
+      root.appendChild(cachedBrokenImg);
+      root.appendChild(validImg);
+
+      let loadCalled = 0;
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\a',
+        loadImageDrawing: () => { loadCalled++; return Promise.resolve(null); },
+        saveImageDrawing: () => Promise.resolve(true)
+      });
+
+      const wraps = root.querySelectorAll('.img-draw-wrap');
+      assert.strictEqual(wraps.length, 1, 'only the valid image should be wrapped in .img-draw-wrap');
+      assert.strictEqual(loadCalled, 1, 'loadImageDrawing should only run for the valid image');
+      assert.strictEqual(missingSrcImg.closest('.img-draw-wrap'), null, 'stripped image must not be wrapped');
+      assert.strictEqual(emptySrcImg.closest('.img-draw-wrap'), null, 'empty src image must not be wrapped');
+      assert.strictEqual(failedFlagImg.closest('.img-draw-wrap'), null, 'failed-flagged image must not be wrapped');
+      assert.strictEqual(cachedBrokenImg.closest('.img-draw-wrap'), null, 'cached broken image must not be wrapped');
+      assert.ok(validImg.closest('.img-draw-wrap'), 'valid sibling image must still be wrapped');
+    }
   } finally {
     global.document = prevDoc;
     global.window = prevWin;

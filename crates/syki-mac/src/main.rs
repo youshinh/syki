@@ -81,6 +81,7 @@ mod mac {
     };
     use crate::speech_mac;
     use std::borrow::Cow;
+    use std::collections::HashSet;
     use std::path::{Component, Path, PathBuf};
     use std::process::Command;
     use std::sync::{mpsc, Arc, Mutex};
@@ -94,7 +95,9 @@ mod mac {
     use syki_core::notes::save_note_checked;
     use syki_core::rpc::{RpcRequest, RpcResponse, RuntimeEnv};
     use syki_core::rpc_router::{dispatch_core_rpc, param_str, param_u64, PlatformRpcHost};
-    use syki_core::storage::{JsonConfigStore, SessionStore, StorageError};
+    use syki_core::storage::{
+        ConfigStore, JsonConfigStore, ScrapStore, SessionStore, StorageError,
+    };
     use syki_core::APP_VERSION;
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -457,6 +460,7 @@ mod mac {
         config: JsonConfigStore,
         session: SessionStore,
         session_lane: SessionLane,
+        authorized_note_dirs: Mutex<HashSet<PathBuf>>,
         pty: pty_mac::PtyManager,
         proxy: Option<EventLoopProxy<UserEvent>>,
     }
@@ -479,14 +483,87 @@ mod mac {
             }
             let config = JsonConfigStore::new(env.data_dir.join("config.json"));
             let session = SessionStore::new(env.data_dir.join("session.json"));
-            Self {
+            let state = Self {
                 env,
                 config,
                 session,
                 session_lane: SessionLane::new(),
+                authorized_note_dirs: Mutex::new(HashSet::new()),
                 pty: pty_mac::PtyManager::new(),
                 proxy,
+            };
+            if let Ok(raw_session) = state.session.load_raw() {
+                state.record_authorized_note_dirs_from_session_json(&raw_session);
             }
+            state
+        }
+
+        fn authorize_note_dir(&self, dir: &Path) {
+            if dir.as_os_str().is_empty() {
+                return;
+            }
+            if let Ok(canon) = std::fs::canonicalize(dir) {
+                if canon.is_dir() {
+                    self.authorized_note_dirs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(canon);
+                }
+            }
+        }
+
+        fn authorize_note_dir_from_file(&self, path: &Path) {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                self.authorize_note_dir(parent);
+            }
+        }
+
+        fn record_authorized_note_dirs_from_session_json(&self, raw: &str) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+                return;
+            };
+            let Some(tabs) = parsed.get("tabs").and_then(Value::as_array) else {
+                return;
+            };
+            for tab in tabs {
+                let Some(raw_path) = tab.get("path").and_then(Value::as_str) else {
+                    continue;
+                };
+                let path_str = raw_path.trim();
+                if path_str.is_empty() {
+                    continue;
+                }
+                self.authorize_note_dir_from_file(Path::new(path_str));
+            }
+        }
+
+        fn authorized_note_roots(&self) -> Vec<PathBuf> {
+            let mut roots = Vec::new();
+            let base_candidates = [
+                self.env.data_dir.clone(),
+                ScrapStore::resolve_scrap_dir(&self.config.scrap_dir()),
+            ];
+            for root in base_candidates {
+                if let Ok(canon) = std::fs::canonicalize(&root) {
+                    if !roots.contains(&canon) {
+                        roots.push(canon);
+                    }
+                }
+            }
+            let guard = self
+                .authorized_note_dirs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for dir in guard.iter() {
+                if !roots.contains(dir) {
+                    roots.push(dir.clone());
+                }
+            }
+            roots
         }
 
         fn send_response(&self, resp: RpcResponse) {
@@ -571,6 +648,32 @@ mod mac {
             Ok(())
         }
 
+        fn on_session_loaded(&self, raw: &str) {
+            self.record_authorized_note_dirs_from_session_json(raw);
+        }
+
+        fn on_note_opened(&self, path: &Path) {
+            self.authorize_note_dir_from_file(path);
+        }
+
+        fn save_note(
+            &self,
+            id: &str,
+            path: &Path,
+            content: &str,
+            encoding: &str,
+            expected_sig: Option<&str>,
+            err_prefix: &str,
+        ) -> RpcResponse {
+            match save_note_checked(path, content, encoding, expected_sig.unwrap_or("")) {
+                Ok(val) => {
+                    self.authorize_note_dir_from_file(path);
+                    RpcResponse::ok(id, val)
+                }
+                Err(e) => RpcResponse::err(id, format!("{err_prefix}: {e}")),
+            }
+        }
+
         fn take_startup_file(&self) -> Option<PathBuf> {
             std::env::args().nth(1).map(PathBuf::from)
         }
@@ -584,10 +687,14 @@ mod mac {
         fn pick_folder(&self, start_dir: Option<&str>) -> Result<Option<PathBuf>, String> {
             let start_dir =
                 start_dir.and_then(|s| dialogs_mac::parse_open_folder_start_dir(&json!([s])));
-            self.run_dialog(dialogs_mac::DialogRequest::OpenFolder {
+            let picked = self.run_dialog(dialogs_mac::DialogRequest::OpenFolder {
                 locale: self.ui_locale(),
                 start_dir,
-            })
+            })?;
+            if let Some(ref dir) = picked {
+                self.authorize_note_dir(dir);
+            }
+            Ok(picked)
         }
 
         fn allow_empty_scan_dir(&self) -> bool {
@@ -896,8 +1003,10 @@ mod mac {
                     suggested_path: parsed.suggested_path,
                 });
                 return DispatchOutcome::Raw(dialogs_mac::map_dialog_result(id, outcome, |path| {
-                    save_note_checked(&path, &parsed.content, &parsed.encoding, "")
-                        .map_err(|e| e.to_string())
+                    let saved = save_note_checked(&path, &parsed.content, &parsed.encoding, "")
+                        .map_err(|e| e.to_string())?;
+                    state.authorize_note_dir_from_file(&path);
+                    Ok(saved)
                 }));
             }
             MacRpcMethod::CreateNoteInFolder => {
@@ -905,9 +1014,11 @@ mod mac {
                 let name = param_str(params, 1, "name").unwrap_or_default();
                 let content = param_str(params, 2, "content").unwrap_or_default();
                 match resolve_confined_note_path(&folder, &name) {
-                    Ok(target) => {
-                        save_note_checked(&target, &content, "UTF-8", "").map_err(|e| e.to_string())
-                    }
+                    Ok(target) => save_note_checked(&target, &content, "UTF-8", "")
+                        .inspect(|_| {
+                            state.authorize_note_dir_from_file(&target);
+                        })
+                        .map_err(|e| e.to_string()),
                     Err(err) => Err(err),
                 }
             }
@@ -1108,8 +1219,18 @@ mod mac {
             }
             MacRpcMethod::KeepVoiceCache => {
                 let cache_path = param_str(params, 0, "cachePath").unwrap_or_default();
-                speech_mac::keep_voice_cache(&state.env.data_dir, Path::new(cache_path.trim()))
-                    .map(|_| json!(true))
+                let note_dir = param_str(params, 1, "noteDir").unwrap_or_default();
+                let note_dir_trimmed = note_dir.trim();
+                let note_dir_opt =
+                    (!note_dir_trimmed.is_empty()).then(|| Path::new(note_dir_trimmed));
+                let allowed_roots = state.authorized_note_roots();
+                speech_mac::keep_voice_cache_to_note_dir(
+                    &state.env.data_dir,
+                    Path::new(cache_path.trim()),
+                    note_dir_opt,
+                    &allowed_roots,
+                )
+                .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string()))
             }
             MacRpcMethod::DiscardVoiceCache => {
                 let cache_path = param_str(params, 0, "cachePath").unwrap_or_default();
@@ -2103,6 +2224,78 @@ mod mac {
                 script.contains(&format!("Object.freeze({expected_json})")),
                 "init script must embed frozen manifest JSON"
             );
+        }
+
+        #[test]
+        fn keep_voice_cache_rpc_returns_rel_path_and_file_url_and_enforces_roots() {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!("syki_mac_keep_voice_{nanos}"));
+            let data_dir = root.join("data");
+            let note_dir = root.join("notes");
+            let untrusted_dir = root.join("untrusted");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::fs::create_dir_all(&note_dir).unwrap();
+            std::fs::create_dir_all(&untrusted_dir).unwrap();
+
+            let state = MacCoreState::new(
+                RuntimeEnv {
+                    data_dir: data_dir.clone(),
+                    instance_id: "mac-keep-voice-test".to_string(),
+                },
+                None,
+            );
+            state.authorize_note_dir(&note_dir);
+
+            let cached = syki_core::speech::voice_cache::save_audio_bytes_to_cache(
+                &data_dir,
+                b"RIFF1234WAVE",
+                "audio/wav",
+            )
+            .unwrap();
+            let cached_str = cached.to_string_lossy().into_owned();
+
+            // 1. Unsaved note (empty noteDir): writes .kept sidecar and returns { relPath: "", fileUrl }.
+            let kept_resp = call(&state, "keepVoiceCache", json!([&cached_str, ""]));
+            assert!(kept_resp.ok, "unsaved keep failed: {:?}", kept_resp.error);
+            let kept_val = kept_resp.result.expect("result");
+            assert_eq!(kept_val["relPath"], json!(""));
+            assert!(kept_val["fileUrl"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("file://"));
+            assert!(cached.with_extension("kept").is_file());
+
+            // 2. Untrusted noteDir is rejected and source cache remains intact.
+            let untrusted_resp = call(
+                &state,
+                "keepVoiceCache",
+                json!([&cached_str, untrusted_dir.to_string_lossy()]),
+            );
+            assert!(!untrusted_resp.ok, "expected untrusted noteDir to fail");
+            assert!(cached.is_file());
+
+            // 3. Authorized noteDir copies to <noteDir>/assets/ and removes source cache + .kept.
+            let copy_resp = call(
+                &state,
+                "keepVoiceCache",
+                json!([&cached_str, note_dir.to_string_lossy()]),
+            );
+            assert!(copy_resp.ok, "saved keep failed: {:?}", copy_resp.error);
+            let copy_val = copy_resp.result.expect("result");
+            let rel_path = copy_val["relPath"].as_str().unwrap_or("");
+            assert!(rel_path.starts_with("./assets/"), "relPath={rel_path}");
+            assert!(copy_val["fileUrl"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("file://"));
+            assert!(note_dir.join(rel_path.trim_start_matches("./")).is_file());
+            assert!(!cached.exists());
+            assert!(!cached.with_extension("kept").exists());
+
+            let _ = std::fs::remove_dir_all(&root);
         }
     }
 }

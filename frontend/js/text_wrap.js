@@ -13,7 +13,7 @@
 
   // Kinsoku: characters that should not start a wrapped line (no break before).
   const NO_BREAK_BEFORE = new Set(Array.from(
-    '、。，．・：；？！゛゜ゝゞヽヾ々ー）〕］｝〉》」』】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ' +
+    '、。，．・：；？！\u3099\u309A゛゜ゝゞヽヾ々ー）〕］｝〉》」』】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ' +
     '｡｣､･ｧｨｩｪｫｬｭｮｯｰﾞﾟ' +
     '.,;:!?)]}'
   ));
@@ -21,16 +21,33 @@
   // Kinsoku: opening brackets that should not end a wrapped line (no break after).
   const NO_BREAK_AFTER = new Set(Array.from('（〔［｛〈《「『【｢([{'));
 
+  // Zero-width combining marks and variation selectors (BMP + astral IVS) that attach to their base glyph.
+  function isCombiningOrVariationCode(cp) {
+    if (cp < 0x0300) return false;
+    return (
+      cp === 0x3099 || cp === 0x309A ||         // Combining Katakana-Hiragana Voiced/Semi-Voiced Sound Marks
+      (cp >= 0xFE00 && cp <= 0xFE0F) ||         // Variation Selectors
+      (cp >= 0xE0100 && cp <= 0xE01EF) ||       // Variation Selectors Supplement (IVS)
+      (cp >= 0x0300 && cp <= 0x036F) ||         // Combining Diacritical Marks
+      (cp >= 0x1AB0 && cp <= 0x1AFF) ||         // Combining Diacritical Marks Extended
+      (cp >= 0x1DC0 && cp <= 0x1DFF) ||         // Combining Diacritical Marks Supplement
+      (cp >= 0x20D0 && cp <= 0x20FF) ||         // Combining Diacritical Marks for Symbols
+      (cp >= 0xFE20 && cp <= 0xFE2F)            // Combining Half Marks
+    );
+  }
+
   // CJK / fullwidth characters that allow line breaking before and after (subject to Kinsoku rules).
   function isCjkCode(code) {
     return (
-      (code >= 0x3040 && code <= 0x30FF) || // Hiragana, Katakana
+      (code >= 0x3040 && code <= 0x30FF && code !== 0x3099 && code !== 0x309A) || // Hiragana, Katakana (excl. combining sound marks)
       (code >= 0x3400 && code <= 0x4DBF) || // CJK Unified Ideographs Ext A
       (code >= 0x4E00 && code <= 0x9FFF) || // CJK Unified Ideographs
       (code >= 0xF900 && code <= 0xFAFF) || // CJK Compatibility Ideographs
       (code >= 0xFF00 && code <= 0xFFEF) || // Halfwidth & Fullwidth Forms
       (code >= 0x3000 && code <= 0x303F) || // CJK Symbols & Punctuation
-      (code >= 0xAC00 && code <= 0xD7AF)    // Hangul Syllables
+      (code >= 0xAC00 && code <= 0xD7AF) || // Hangul Syllables
+      (code >= 0x20000 && code <= 0x2FA1F) || // Astral CJK Extensions B-F/I & Compatibility Supplement
+      (code >= 0x30000 && code <= 0x3FFFF)    // Astral CJK Extensions G-H (TIP)
     );
   }
 
@@ -42,7 +59,12 @@
     );
   }
 
+  function isNoBreakBeforeAt(str, idx, cp, step) {
+    return isCombiningOrVariationCode(cp) || (step === 1 && NO_BREAK_BEFORE.has(str.charAt(idx)));
+  }
+
   function fallbackGlyphWidth(code, step, fontSize, spaceW) {
+    if (isCombiningOrVariationCode(code)) return 0;
     if (step === 2) return fontSize;
     if (code >= 0xFF61 && code <= 0xFF9F) return spaceW;
     if (code >= 0xFF00 && code <= 0xFFEF && !(code >= 0xFF01 && code <= 0xFF60) && !(code >= 0xFFE0 && code <= 0xFFE6)) {
@@ -56,30 +78,78 @@
   function scanNonCjkWordRun(str, startIdx, end) {
     let segEnd = startIdx;
     while (segEnd < end) {
-      const nc = str.charCodeAt(segEnd);
-      if (nc === 32 || nc === 9) break;
-      const nch = str.charAt(segEnd);
-      if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(str.charAt(segEnd - 1))) {
+      const step = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
+      const cp = step === 2 ? str.codePointAt(segEnd) : str.charCodeAt(segEnd);
+      if (cp === 32 || cp === 9) break;
+      if (
+        isCjkCode(cp) &&
+        !isNoBreakBeforeAt(str, segEnd, cp, step) &&
+        !(segEnd > 0 && NO_BREAK_AFTER.has(str.charAt(segEnd - 1)))
+      ) {
         break;
       }
-      const step = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
       segEnd += step;
       // Break opportunity after hyphen if followed by non-closing char.
-      if (nc === 45 && segEnd < end && !NO_BREAK_BEFORE.has(str.charAt(segEnd))) {
-        break;
+      if (cp === 45 && segEnd < end) {
+        const nextStep = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
+        const nextCp = nextStep === 2 ? str.codePointAt(segEnd) : str.charCodeAt(segEnd);
+        if (!isNoBreakBeforeAt(str, segEnd, nextCp, nextStep)) {
+          break;
+        }
       }
     }
     return segEnd;
+  }
+
+  // Collects one unbreakable soft-wrap segment starting at non-whitespace `startIdx`
+  // (CJK cluster with Kinsoku/combining/variation marks, or non-CJK word run).
+  function scanWrapSegment(str, startIdx, end) {
+    if (startIdx >= end) return end;
+    const firstStep = isSurrogatePairAt(str, startIdx, end) ? 2 : 1;
+    const firstCp = firstStep === 2 ? str.codePointAt(startIdx) : str.charCodeAt(startIdx);
+    let segEnd = startIdx + firstStep;
+    if (isCjkCode(firstCp)) {
+      // Opening bracket attaches to following char; if that char starts a non-CJK/Latin word,
+      // absorb the complete following word instead of only its first character.
+      let attachedNonCjk = false;
+      while (segEnd < end && NO_BREAK_AFTER.has(str.charAt(segEnd - 1))) {
+        const step = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
+        const cp = step === 2 ? str.codePointAt(segEnd) : str.charCodeAt(segEnd);
+        if (cp === 32 || cp === 9) break;
+        segEnd += step;
+        if (!isCjkCode(cp)) {
+          attachedNonCjk = true;
+          break;
+        }
+      }
+      if (attachedNonCjk) {
+        segEnd = scanNonCjkWordRun(str, segEnd, end);
+      }
+      // Combining marks, variation selectors, and closing punctuation / small kana attach to preceding char.
+      while (segEnd < end) {
+        const step = isSurrogatePairAt(str, segEnd, end) ? 2 : 1;
+        const cp = step === 2 ? str.codePointAt(segEnd) : str.charCodeAt(segEnd);
+        if (isNoBreakBeforeAt(str, segEnd, cp, step)) {
+          segEnd += step;
+        } else {
+          break;
+        }
+      }
+      return segEnd;
+    }
+    return scanNonCjkWordRun(str, segEnd, end);
   }
 
   const api = {
     WIDE_CHARS: WIDE_CHARS,
     NO_BREAK_BEFORE: NO_BREAK_BEFORE,
     NO_BREAK_AFTER: NO_BREAK_AFTER,
+    isCombiningOrVariationCode: isCombiningOrVariationCode,
     isCjkCode: isCjkCode,
     isSurrogatePairAt: isSurrogatePairAt,
     fallbackGlyphWidth: fallbackGlyphWidth,
-    scanNonCjkWordRun: scanNonCjkWordRun
+    scanNonCjkWordRun: scanNonCjkWordRun,
+    scanWrapSegment: scanWrapSegment
   };
 
   global.SykiTextWrap = api;

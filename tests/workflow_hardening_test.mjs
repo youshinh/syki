@@ -165,8 +165,8 @@ steps:
   );
   assert.match(
     ci,
-    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ \(github\.event_name == 'pull_request' && github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'push' && github\.sha\) \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/m,
-    'ci.yml must define event-aware workflow-level concurrency isolating pushes per commit and cancelling superseded PR runs only'
+    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ \(github\.event_name == 'pull_request' && github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'push' && format\('\{0\}-\{1\}', github\.ref, github\.sha\)\) \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/m,
+    'ci.yml must define event-aware workflow-level concurrency isolating pushes per ref and commit and cancelling superseded PR runs only'
   );
   assert.match(
     ci,

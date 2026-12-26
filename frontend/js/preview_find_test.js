@@ -474,6 +474,7 @@ function createMockDocument() {
   const findReplaceBarHtml = fs.readFileSync(path.join(repoRoot, 'frontend', 'partials', 'find-replace-bar.html'), 'utf8');
   const i18nJs = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(repoRoot, 'frontend', 'js', f), 'utf8')).join('\n');
   const chromeCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'chrome.css'), 'utf8');
+  const panelsCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'panels.css'), 'utf8');
   const previewCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'preview.css'), 'utf8');
   const tokensCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'tokens.css'), 'utf8');
 
@@ -483,6 +484,8 @@ function createMockDocument() {
   assert.ok(tokensCss.includes('--preview-find-match-bg:'), 'tokens.css defines --preview-find-match-bg');
   assert.ok(previewCss.includes('mark.preview-find-match.active'), 'preview.css styles active preview find matches');
   assert.ok(chromeCss.includes('mark.preview-find-match.active'), 'chrome.css adds forced-colors support for preview find matches');
+  assert.ok(panelsCss.includes('.find-count.is-error') && panelsCss.includes('pointer-events: auto') && panelsCss.includes('cursor: help'), 'panels.css styles hoverable .find-count.is-error');
+  assert.ok(panelsCss.includes('.find-input-wrap input[aria-invalid="true"]') && panelsCss.includes('var(--status-error)'), 'panels.css styles invalid #find-input border');
 
   // Verify replaceOne and replaceAll use getActivePaneTarget, expandReplacement, and refresh live preview
   const replaceOneMatch = appJs.match(/async function replaceOne\(\)[\s\S]*?\n  \}/);
@@ -499,7 +502,17 @@ function createMockDocument() {
 
   // Verify invalid regex tooltip helpers and closeFindBar preview focus restoration
   const setErrMatch = appJs.match(/function setFindCountRegexError\([\s\S]*?\n  \}/);
-  assert.ok(setErrMatch && setErrMatch[0].includes("t('findInvalidRegex')") && setErrMatch[0].includes("setAttribute('title'") && setErrMatch[0].includes("setAttribute('aria-label'"), 'setFindCountRegexError sets localized title and aria-label');
+  assert.ok(
+    setErrMatch &&
+    setErrMatch[0].includes("t('findInvalidRegex')") &&
+    setErrMatch[0].includes("setAttribute('title'") &&
+    setErrMatch[0].includes("setAttribute('aria-label'") &&
+    setErrMatch[0].includes("add('is-error')") &&
+    setErrMatch[0].includes("'aria-invalid', 'true'"),
+    'setFindCountRegexError sets localized title, aria-label, is-error, and aria-invalid'
+  );
+  assert.ok(replaceOneMatch[0].includes('setFindCountRegexError('), 'replaceOne surfaces regex errors via setFindCountRegexError');
+  assert.ok(replaceAllMatch[0].includes('setFindCountRegexError('), 'replaceAll surfaces regex errors via setFindCountRegexError');
   const closeFindMatch = appJs.match(/function closeFindBar\(\)[\s\S]*?\n  \}/);
   assert.ok(closeFindMatch && closeFindMatch[0].includes('clearFindCountError()'), 'closeFindBar clears error tooltip');
   assert.ok(closeFindMatch && closeFindMatch[0].includes('previewPane.focus()'), 'closeFindBar restores focus to previewPane in preview mode');
@@ -582,6 +595,7 @@ function createMockDocument() {
     const attrs = {};
     const findCount = {
       textContent: '0/0',
+      classList: createMockClassList(),
       setAttribute(k, v) { attrs[k] = String(v); },
       getAttribute(k) { return k in attrs ? attrs[k] : null; },
       removeAttribute(k) { delete attrs[k]; },
@@ -636,10 +650,14 @@ function createMockDocument() {
       setAttribute(k, v) { toggleAttrs[k] = String(v); },
       getAttribute(k) { return k in toggleAttrs ? toggleAttrs[k] : null; },
     };
+    const findInputAttrs = {};
     const findInput = {
       value: opts.query || '',
       focus() { inputFocusCalls.push('findInput'); },
       select() {},
+      setAttribute(k, v) { findInputAttrs[k] = String(v); },
+      getAttribute(k) { return k in findInputAttrs ? findInputAttrs[k] : null; },
+      removeAttribute(k) { delete findInputAttrs[k]; },
     };
     const replaceInput = {
       value: opts.replace || '',
@@ -726,7 +744,7 @@ function createMockDocument() {
       sandbox
     );
     return {
-      sandbox, tabA, tabB, editorEl, editorSecondary, findCount, replaceRow, btnToggleReplace,
+      sandbox, tabA, tabB, editorEl, editorSecondary, findInput, findCount, replaceRow, btnToggleReplace,
       previewFocusCalls, editorFocusCalls, inputFocusCalls,
       getStats: () => ({ clearPreviewHighlightCalls, paneFocusCalls, livePreviewCalls }),
     };
@@ -806,35 +824,110 @@ function createMockDocument() {
     assert.strictEqual(h.tabB.isDirty, false);
   }
 
-  // 3d. searchMatches sets localized title/aria-label on invalid regex and clears on valid search / empty / close
+  // 3d. searchMatches, replaceOne, and replaceAll surface invalid regex errors with .is-error, aria-invalid, and showMessage, and clear on recovery / close
   {
     const h = makeHarness({ primaryText: 'hello', query: '[unclosed', isRegex: true });
+    const messages = [];
+    h.sandbox.showMessage = (msg) => messages.push(msg);
+
     h.sandbox.searchMatches();
     assert.strictEqual(h.findCount.textContent, '!');
+    assert.strictEqual(h.findCount.classList.contains('is-error'), true, 'adds is-error class on #find-count');
     assert.ok(h.findCount.getAttribute('title').startsWith('Invalid regular expression:'), 'sets title on invalid regex');
     assert.strictEqual(h.findCount.getAttribute('aria-label'), h.findCount.getAttribute('title'), 'sets matching aria-label');
+    assert.strictEqual(h.findInput.getAttribute('aria-invalid'), 'true', 'sets aria-invalid on #find-input');
+    assert.strictEqual(h.findInput.getAttribute('aria-describedby'), 'find-count', 'links #find-input aria-describedby to find-count');
+    assert.strictEqual(h.findInput.getAttribute('title'), h.findCount.getAttribute('title'), 'sets matching title on #find-input');
 
+    // replaceOne and replaceAll surface the active regex error via showMessage when ensureFreshMatches finds 0 matches
+    await h.sandbox.replaceOne();
+    assert.strictEqual(messages.length, 1, 'replaceOne shows error message on invalid regex');
+    assert.strictEqual(messages[0], h.findCount.getAttribute('title'));
+
+    await h.sandbox.replaceAll();
+    assert.strictEqual(messages.length, 2, 'replaceAll shows error message on invalid regex');
+    assert.strictEqual(messages[1], h.findCount.getAttribute('title'));
+
+    // Turning off regex mode clears error state
+    h.sandbox.isRegex = false;
+    h.sandbox.searchMatches();
+    assert.strictEqual(h.findCount.classList.contains('is-error'), false, 'clears is-error when regex mode is disabled');
+    assert.strictEqual(h.findInput.getAttribute('aria-invalid'), null, 'clears aria-invalid when regex mode is disabled');
+    assert.strictEqual(h.findInput.getAttribute('aria-describedby'), null, 'clears aria-describedby when regex mode is disabled');
+    assert.strictEqual(h.findInput.getAttribute('title'), null, 'clears title on #find-input when regex mode is disabled');
+
+    // Valid search clears error state
+    h.sandbox.isRegex = true;
+    h.sandbox.findInput.value = '[unclosed';
+    h.sandbox.searchMatches();
+    assert.strictEqual(h.findCount.classList.contains('is-error'), true);
     h.sandbox.findInput.value = 'hello';
     h.sandbox.searchMatches();
     assert.strictEqual(h.findCount.textContent, '1/1');
+    assert.strictEqual(h.findCount.classList.contains('is-error'), false, 'clears is-error on valid search');
     assert.strictEqual(h.findCount.getAttribute('title'), null, 'clears title on valid search');
     assert.strictEqual(h.findCount.getAttribute('aria-label'), null, 'clears aria-label on valid search');
+    assert.strictEqual(h.findInput.getAttribute('aria-invalid'), null, 'clears aria-invalid on valid search');
+    assert.strictEqual(h.findInput.getAttribute('aria-describedby'), null, 'clears aria-describedby on valid search');
+    assert.strictEqual(h.findInput.getAttribute('title'), null, 'clears title on #find-input on valid search');
 
+    // Empty query clears error state
     h.sandbox.findInput.value = '[bad';
     h.sandbox.searchMatches();
     assert.ok(h.findCount.getAttribute('title'));
+    assert.strictEqual(h.findCount.classList.contains('is-error'), true);
     h.sandbox.findInput.value = '';
     h.sandbox.searchMatches();
+    assert.strictEqual(h.findCount.classList.contains('is-error'), false, 'clears is-error on empty query');
     assert.strictEqual(h.findCount.getAttribute('title'), null, 'clears title on empty query');
+    assert.strictEqual(h.findInput.getAttribute('aria-invalid'), null, 'clears aria-invalid on empty query');
 
+    // closeFindBar clears error state
     h.sandbox.findInput.value = '[bad';
     h.sandbox.searchMatches();
     assert.ok(h.findCount.getAttribute('title'));
+    assert.strictEqual(h.findCount.classList.contains('is-error'), true);
     h.sandbox.isPreviewMode = true;
     h.sandbox.closeFindBar();
+    assert.strictEqual(h.findCount.classList.contains('is-error'), false, 'clears is-error on closeFindBar');
     assert.strictEqual(h.findCount.getAttribute('title'), null, 'clears title on closeFindBar');
     assert.strictEqual(h.findCount.getAttribute('aria-label'), null, 'clears aria-label on closeFindBar');
+    assert.strictEqual(h.findInput.getAttribute('aria-invalid'), null, 'clears aria-invalid on closeFindBar');
+    assert.strictEqual(h.findInput.getAttribute('aria-describedby'), null, 'clears aria-describedby on closeFindBar');
+    assert.strictEqual(h.findInput.getAttribute('title'), null, 'clears title on #find-input on closeFindBar');
     assert.deepStrictEqual(h.previewFocusCalls, ['preview'], 'closeFindBar focuses previewPane in preview mode');
+
+    // Edge cases: empty error message and already-prefixed error message
+    const hEdge = makeHarness({ primaryText: 'hello', query: 'hello', isRegex: true });
+    const edgeMessages = [];
+    hEdge.sandbox.showMessage = (msg) => edgeMessages.push(msg);
+    let throwCount = 0;
+    hEdge.sandbox.window.FindReplaceEngine = Object.assign({}, Engine, {
+      expandReplacement() {
+        throwCount++;
+        if (throwCount === 1) throw new Error('');
+        throw new Error('Invalid regular expression: bad group');
+      },
+    });
+    hEdge.sandbox.searchMatches();
+    assert.strictEqual(hEdge.sandbox.findMatches.length, 1);
+    await hEdge.sandbox.replaceOne();
+    assert.strictEqual(hEdge.findCount.textContent, '!');
+    assert.strictEqual(hEdge.findCount.classList.contains('is-error'), true, 'replaceOne catch sets is-error');
+    assert.strictEqual(hEdge.findInput.getAttribute('aria-invalid'), 'true', 'replaceOne catch sets aria-invalid');
+    assert.strictEqual(hEdge.findCount.getAttribute('title'), 'Invalid regular expression', 'empty err.message falls back to localized prefix');
+    assert.strictEqual(edgeMessages[0], 'Invalid regular expression', 'replaceOne catch notifies via showMessage');
+
+    // replaceAll catch block also updates error UI and calls showMessage without duplicating prefix
+    hEdge.sandbox.isWholeWord = true;
+    hEdge.sandbox.searchMatches();
+    assert.strictEqual(hEdge.sandbox.findMatches.length, 1);
+    await hEdge.sandbox.replaceAll();
+    assert.strictEqual(hEdge.findCount.textContent, '!');
+    assert.strictEqual(hEdge.findCount.classList.contains('is-error'), true, 'replaceAll catch sets is-error');
+    assert.strictEqual(hEdge.findInput.getAttribute('aria-invalid'), 'true', 'replaceAll catch sets aria-invalid');
+    assert.strictEqual(hEdge.findCount.getAttribute('title'), 'Invalid regular expression: bad group', 'already-prefixed err.message is not duplicated');
+    assert.strictEqual(edgeMessages[1], 'Invalid regular expression: bad group', 'replaceAll catch notifies via showMessage');
   }
 
   // 3e. searchMatches passes skipClear: true to highlightPreviewMatches in preview mode
