@@ -173,9 +173,16 @@
   }
 
   // The i18n key of what an empty list says. With a filter chosen the list is empty because of it, which the person must be able to tell.
-  function emptyMessageKey(filter, hasQuery) {
-    if (!hasQuery) return 'scrapsSearchEmpty';
-    return filter ? 'scrapsFilterNoResults' : 'scrapsSearchNoResults';
+  function emptyMessageKey(filter, hasQuery, scope) {
+    if (!hasQuery) {
+      if (scope === 'folder') return 'scrapsSearchEmptyFolder';
+      if (scope === 'all') return 'scrapsSearchEmptyAll';
+      return 'scrapsSearchEmpty';
+    }
+    if (filter) return 'scrapsFilterNoResults';
+    if (scope === 'folder') return 'scrapsSearchNoResultsFolder';
+    if (scope === 'all') return 'scrapsSearchNoResultsAll';
+    return 'scrapsSearchNoResults';
   }
 
   // ---- the area ----------------------------------------------------------------------------------
