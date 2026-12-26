@@ -34,17 +34,12 @@
   let ghostSuggestion = '';
   let ghostTargetCursor = 0;
   // Set by the global keydown handler on Ctrl/Cmd+Shift+V (without Alt), consumed by the
-  // shared paste handler within SPECIAL_PASTE_WINDOW_MS: this is how "special paste" (paste
-  // as Markdown / save image) is told apart from a normal paste, since both fire the same
-  // browser 'paste' event.
   let specialPasteArmedAt = 0;
   const SPECIAL_PASTE_WINDOW_MS = 1000;
   let cursorAuraTimer = null;
   const CURSOR_AURA_IDLE_DELAY = 700;
 
   // Hidden off-screen caret-measurement mirrors, one per editor (see
-  // getCharPixelCoords). Declared here so early callers such as applyFontSize()
-  // can invalidate them before that function is reached.
   const charMirrors = new WeakMap(); // editor -> { mirror, span, width, generation, paddingY, lineHeight, rowPitch, cachedText, cachedLineText, textNode, range, idleTimer }
   const CHAR_MIRROR_IDLE_CLEAR_MS = 3000;
   let charMirrorGeneration = 0;
@@ -92,9 +87,6 @@
 
   let pendingLLMRequests = new Map();
   // Watchdog timers for pendingLLMRequests. The Go side gives up on an LLM call
-  // after 120s (pkg/llm client timeout) plus up to ~6s of Ollama cold start, so a
-  // 180s guard can never fire before a legitimately slow local model finishes; it
-  // only catches a callback that never arrives at all, which would otherwise leave
   // the [AI生成中...] anchor in the note and the indicator spinning forever.
   const LLM_REQUEST_TIMEOUT_MS = 180000;
   let llmRequestTimers = new Map();
@@ -153,7 +145,6 @@
       silence_timeout_sec: 5,
       barSilenceSec: 1.5, // the pause that ends a recording made in a bar
       // Second stage: tidy the transcript (or apply it to a selection as an edit instruction). Keep in
-      // step with resolveRefineConfig in voice_input.js and llm.RefineSettings.
       refine: { enabled: true, model: 'gemini-flash-lite-latest', timeoutSec: 5 },
       // Windows: also record the sound this PC plays (Zoom's other participants), mixed with the microphone
       includeSystemAudio: false
@@ -223,7 +214,6 @@
       aiChoiceMade: false, // the ask bar's one-time model choice was answered (first_run.js); false / absent = not yet
       commentStyle: 'line', // Ctrl+/ writes one <!-- --> per line ('line') or one around the lines ('block'): comment_toggle.js
       // Toolbar icons / right-click menu items that are hidden, and their order (chrome_layout.js).
-      // Empty = the built-in layout.
       toolbarLayout: { order: [], hidden: [] },
       contextMenuLayout: { order: [], hidden: [] }
     },
@@ -235,30 +225,16 @@
   };
 
   // Prefer the shared platform.js detection (loaded first in index.html) so every
-  // frontend file agrees on the current platform; fall back to the same raw
-  // expression when platform.js hasn't run (e.g. a test harness that extracts
-  // and evaluates app.js source in isolation without loading index.html).
   const isMac = (typeof window !== 'undefined' && window.SykiPlatform)
     ? window.SykiPlatform.isMac
     : (typeof navigator !== 'undefined' && !!navigator && /Mac|iPhone|iPod|iPad/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.userAgent || ''));
 
   // Runtime OS capabilities, fetched (once, best-effort) from the Go backend via
-  // window.backend.getPlatformCapabilities(). Conservative defaults (everything
-  // supported) are assumed until/unless that call resolves, and forever if the
-  // bound helper isn't present at all (older backend build) or the call rejects.
   let platformCapabilities = { os: isMac ? 'darwin' : 'win32', nativeImeSwitch: true, tray: true, globalHotkey: true };
   // True once we've seen a persisted config that already had an explicit
-  // general.imeGuardian value (from localStorage or the backend config file).
-  // Used to distinguish a genuinely first-ever run (nothing persisted yet) from
-  // every subsequent launch, since savePersistentConfig() always serializes the
-  // whole `config` object once the user has saved anything at all.
   let hasPersistedImeGuardianSetting = false;
   // A new profile starts with the calm header (ChromeLayout.calmToolbarLayout: seven icons, the rest reachable from the command
-  // palette and the Settings list). "New" means nothing saved anywhere and no sign that this WebView was used before: an existing
   // config keeps the layout it has (an empty one means "show everything"), and so does someone who never saved a setting but has
-  // a session or a workspace folder here, so nobody's toolbar changes on an upgrade. A new profile leaves one mark of its own
-  // (CALM_TOOLBAR_MARK), so its second start, before it has saved anything, is calm too without waiting for config.json.
-  // hasSavedConfig is set once localStorage or config.json is found.
   const CALM_TOOLBAR_MARK = 'syki_calm_toolbar_v1';
   let hasSavedConfig = false;
   let calmToolbarApplied = false;
@@ -315,13 +291,11 @@
     // Takes the focus round the note, the header and the status bar (F6 is the Windows habit for "next pane"); the bars come back for it.
     focusChrome: 'F6',
     // F11 is full screen (the whole monitor, no title bar or taskbar); it is fixed, this entry is a second key for it.
-    // Maximize / restore has no key of its own any more (the title bar's button and a double click do it).
     toggleFullscreen: 'F11',
     toggleMaximize: '',
     minimize: '',
     globalSummon: 'Ctrl+Alt+M',
     // Global (OS-level) hotkey for the native quick-capture popup; Windows only. Keep in step with
-    // defaultQuickCaptureShortcut in quickcapture.go.
     quickCapture: 'Ctrl+Shift+Q',
     inlinePrompt: 'Ctrl+L',
     rewriteSelection: 'Ctrl+K',
@@ -387,9 +361,6 @@
     previewToSide: 'Cmd+Option+V',
     toggleSplit: 'Cmd+\\',
     // NOT 'Cmd+Shift+Z': that's the native Edit menu's Redo, which consumes the
-    // key equivalent before the WKWebView ever sees the keydown, making Zen
-    // Mode permanently unreachable on macOS. See migrateMacShortcuts() for the
-    // one-time migration of configs saved under the old (broken) default.
     zenMode: 'Ctrl+Cmd+Z',
     // F6 like Windows; on a Mac keyboard it may need Fn, so it can be changed in Settings > Shortcuts (open question for the owner).
     focusChrome: 'F6',
@@ -467,25 +438,8 @@
   }
 
   // Pure decision table for the clipboard paste branch (机能 1): normal paste (Ctrl/Cmd+V) vs
-  // special paste (Ctrl/Cmd+Shift+V), crossed with what the clipboard actually holds. Kept
-  // free of the DOM/editor so it can be unit tested directly (see
-  // tests/rev3_wiring_test.mjs), and so the paste handler itself is just "look up the action,
-  // then do it".
-  // Ctrl+V makes Markdown of what it is given: HTML with structure (a table, headings, lists, links ...) becomes Markdown and
-  // a picture on its own is transcribed by OCR. Ctrl+Shift+V pastes as it is: plain text, or the picture kept as a file.
-  // With the setting general.pasteHtmlAsMarkdown off (htmlAsMarkdown false) the old split applies: Ctrl+V plain,
-  // Ctrl+Shift+V converts.
-  //   'ocr'       - a picture on its own, OCR-on-paste enabled and set up (Ctrl+V)
-  //   'saveImage' - a picture on its own: save to ./assets, insert link. Ctrl+Shift+V always; Ctrl+V when the picture
   //                 cannot be transcribed (OCR off, or no API setup: visionReady false), the way Mobile Drop keeps
-  //                 what it cannot transcribe
-  //   'htmlToMd'  - HTML with structure (structured true) that does not come from an editor (editorOrigin false):
-  //                 convert to Markdown, insert
-  //   'readClipboard' - Ctrl+Shift+V whose event holds no picture and no plain text (Chromium strips everything but
-  //                 text/plain from it): ask the async clipboard for the picture / HTML. Old split: also without HTML.
-  //   'insertFiles' - files copied in a file manager (hasFiles, and no text, HTML or picture beside them): handled like a drop of the
   //                 same files on the note (a link, the file copied beside the note). The paste did nothing at all before.
-  //   'default'   - let the browser perform its normal paste unmodified (plain text)
   function decidePasteAction(opts) {
     const o = opts || {};
     const types = o.types || [];
@@ -506,7 +460,6 @@
     if (o.special) {
       if (pictureOnly) return 'saveImage';
       // Chromium gives "paste as plain text" (Ctrl+Shift+V) an event that carries text/plain and nothing else, so a
-      // picture (or a page's HTML) is invisible to it. With no plain text in the event, ask the real clipboard.
       return (!hasPlain && !o.hasImage && o.canReadClipboard) ? 'readClipboard' : 'default';
     }
     if (pictureOnly) return (o.ocrEnabled && o.visionReady !== false) ? 'ocr' : 'saveImage';
@@ -515,8 +468,6 @@
   }
 
   // Whether the image (vision) model can answer at all. Mirrors QueryVision in pkg/llm: Gemini (also the default when the
-  // URL is empty) needs an API key, and so do the hosted OpenAI-style services; a local server (Ollama, LM Studio, a LAN
-  // box) does not.
   function isVisionConfigured() {
     const cfg = config.vision || {};
     if (String(cfg.apiKey || '').trim()) return true;
@@ -538,7 +489,6 @@
   }
 
   // Settings text <-> list conversion for the voice fields (language codes, custom vocabulary).
-  // A hand-edited config may hold a plain string instead of an array: it is shown as it is.
   function listToText(value, sep) {
     if (Array.isArray(value)) return value.join(sep);
     return typeof value === 'string' ? value : '';
@@ -550,9 +500,6 @@
   }
 
   // Clamps a settings numeric input's raw value into [min, max], falling back
-  // to `fallback` when the value is empty/NaN. Used at every numeric settings
-  // save site so an out-of-range or garbage value (e.g. a negative timeout)
-  // can never reach the persisted config or a live backend call.
   function clampNumber(value, min, max, fallback, isFloat) {
     const num = isFloat ? parseFloat(value) : parseInt(value, 10);
     if (isNaN(num)) return fallback;
@@ -563,16 +510,12 @@
   }
 
   // Generates a request/tab id as `${prefix}${Date.now()}_${random}`. Several
-  // call sites key off the prefix (e.g. an LLM callback checks reqId.startsWith
   // ('vision_')), so callers must keep passing their own existing prefix
-  // unchanged; only the random-suffix boilerplate is deduplicated here.
   function genReqId(prefix) {
     return prefix + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
   }
 
   // The look (ink / paper), the accent and the editor font (js/appearance.js): config.appearance, with config.general.theme as the
-  // accent of a config that has none. Applying writes only what differs, so the default look writes nothing at start-up.
-  // True while the Settings dialog shows a look, accent or font that is not saved (Cancel puts the saved one back).
   let appearancePreviewing = false;
 
   function refreshEditorFontMetrics() {
@@ -755,7 +698,6 @@
   let tabDock = null; // the magnification of the index tabs (js/tab_dock.js), made on the first hover
   let tabDockLoading = false;
   // The thin width of the index strips (Settings): --tab-fill-w is the fill, --tab-hit-w (half as wide again) is what the pointer can aim at. The style
-  // sheet's own 24px / 36px stand when it is the default, so nothing is written at start-up for most people.
   const TAB_STRIP_DEFAULT = 24;
   function applyTabStripWidth() {
     const root = document.documentElement;
@@ -835,8 +777,6 @@
   }
 
   // The saved look is kept under a small key of its own (syki_look) so that the first script of index.html can put it on the page before
-  // the first paint (the scripts at the end of the page run after it, and a paper profile would show the ink look for a moment). Written only
-  // when it differs from what is there, and removed for the default look: an ordinary profile has no such key and writes nothing.
   function rememberLook(ap) {
     try {
       const want = window.Appearance.markerFor(ap);
@@ -847,7 +787,6 @@
   }
 
   // Diagrams drawn in the tone "follow the look" change with the look: draw them again (nothing when no diagram is on screen
-  // or the tone is a fixed one).
   function refreshDiagramsForLook() {
     if (!window.MermaidTone || !config.general || mermaidAppliedTone === null) return; // Mermaid has not drawn anything yet
     if (window.MermaidTone.normalizeTone(config.general.mermaidTone) !== 'auto') return;
@@ -1242,14 +1181,9 @@
   const getConfirmModalCancel = () => document.getElementById('confirm-modal-cancel');
 
   // The Save / Don't Save / Cancel dialog and customConfirm show the same modal, so only one of them can own it at a time.
-  // confirmModalRelease closes the owner (as Cancel). A second request while the modal is up (a repeated Ctrl+W, key repeat, a
-  // second close request) is refused instead of stacking another key listener and taking the buttons over: the first dialog would
-  // be orphaned, its window listener would stay, and it would answer a later Enter, discarding a tab.
   let confirmModalRelease = null;
   let confirmModalHydrating = false;
   // A plain Enter does not answer the Save dialog in its first moments: when something other than the person's own
-  // keystroke opened it (an agent's tab.close while they type), the keys they were already typing would answer it unseen.
-  // Clicks and Esc work at once.
   const CONFIRM_KEY_GRACE_MS = 400;
 
   function reorderConfirmFooterButtons(buttons) {
@@ -1400,7 +1334,6 @@
   }
 
   // opts (all optional): okLabel (the OK button's text), multiline (keep the message's line breaks), safeDefault (focus
-  // Cancel; Enter presses the focused button and Ctrl/Cmd+Enter does nothing, so a repeated shortcut cannot confirm).
   async function customConfirm(message, opts) {
     const o = opts || {};
     // The modal is already asking something (see confirmModalRelease): this request is declined, never stacked on top of it.
@@ -1825,13 +1758,11 @@
   let mermaidAppliedTone = null;
 
   // The look that is on screen now ('ink' | 'paper'): what the window is painted with, which a Settings preview may have changed
-  // before it is saved.
   function currentLook() {
     return document.body && document.body.classList && document.body.classList.contains('look-paper') ? 'paper' : 'ink';
   }
 
   // The three colours Mermaid's dark tone is drawn with, from the page's own tokens (Mermaid cannot take var(); read only here,
-  // when a diagram is about to be drawn, so nothing is measured at start-up).
   function readMermaidPalette() {
     const cs = window.getComputedStyle ? window.getComputedStyle(document.body) : null;
     if (!cs) return null;
@@ -1908,7 +1839,6 @@
     pendingMermaidFocusRestore = captureMermaidFocusTarget();
     mermaidAppliedTone = null;
     // The note text did not change, so the incremental preview would treat every section as clean and skip
-    // the diagrams: drop its cache so the next render redraws them with the new style.
     if (typeof window.PreviewIncremental?.resetPaneState === 'function') {
       window.PreviewIncremental.resetPaneState(previewPane);
       if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane) {
@@ -2017,8 +1947,6 @@
   }
 
   // The SVG to export. Mermaid draws labels as HTML inside <foreignObject>; the webview marks a canvas that an SVG with a
-  // <foreignObject> was drawn on as tainted, so toBlob()/toDataURL() throw and nothing can be copied or saved. The diagram is
-  // drawn once more from its source with plain SVG text labels (same theme), and that one is exported. The on-screen diagram is untouched.
   async function mermaidExportSvg(container) {
     const shown = container.querySelector('.mermaid-card-body svg, svg[id^="mermaid"], svg[id^="agent-mmd"]') || container.querySelector('svg');
     const src = container.dataset && container.dataset.mermaidSrc;
@@ -2042,7 +1970,6 @@
   }
 
   // A diagram that fails to render leaves Mermaid's own error element ("Syntax error in text") at the end of the page, under the status bar.
-  // Mermaid names it after the id it was given (d + id).
   function removeMermaidLeftovers(id) {
     ['d' + id, id].forEach((x) => { const el = document.getElementById(x); if (el && el.parentNode) el.parentNode.removeChild(el); });
   }
@@ -2292,7 +2219,6 @@
   }
 
   // Schedule hidden-window trim as a fallback and cancel pending timers on return
-  // so warm standby summon stays instant.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       scheduleMemoryTrim(60000);
@@ -2309,8 +2235,6 @@
   });
 
   // Per-tab undo/redo history manager (js/tab_undo_history.js).
-  // Preserves independent undo/redo stacks across tab switches and split-pane views
-  // without relying on Chromium's shared-textarea undo buffer.
   const tabUndoHistory = (typeof window !== 'undefined' && typeof window.TabUndoHistory?.createManager === 'function')
     ? window.TabUndoHistory.createManager()
     : null;
@@ -2332,7 +2256,6 @@
   }
 
   // Per-pane view state store: preserves scrollTop and selection range independently
-  // for primary and secondary editors, even when the same tab is open in both panes.
   const paneViewState = {
     primary: new Map(),
     secondary: new Map()
@@ -2670,10 +2593,6 @@
   }
 
   // Replaces [start, end) of `editor`. On a focused editable textarea, routes large multi-line edits
-  // through BulkInsert.exec (execCommand('insertHTML')) and small edits through
-  // document.execCommand('insertText' / 'delete') so Chromium patches the shadow DOM incrementally.
-  // Deduplicates native `input` events, verifies exact value fidelity, falls back to setRangeText or
-  // .value slicing on failure, and preserves TabUndoHistory atomic/selBefore hints in a finally block.
   function mutateEditorRange(editor, start, end, text, opts) {
     if (!window.BulkInsert || typeof window.BulkInsert.mutateRange !== 'function') return false;
     const o = Object.assign({}, opts, {
@@ -2774,7 +2693,6 @@
   }
 
   // Restore what an asynchronously arriving LLM result would otherwise disturb:
-  // the user's focus target, selection (incl. direction) and editor scroll.
   function restoreEditorUserContext(editor, snap, newStart, newEnd) {
     const len = editor.value.length;
     const s = Math.max(0, Math.min(len, newStart));
@@ -2804,12 +2722,7 @@
   }
 
   // The same "a few seconds of amber glow" cue slot_agent.js uses for {{ }} / {{ @agent }}
-  // task results (ghost_diff.js: a band over just the rows that changed), reused here so every
   // place AI-generated text lands via an anchor — Ctrl+L, [[ @llm ]] Auto Selector tasks (both
-  // go through startLlmTask below), Ctrl+K rewrite, Alt+C correction, voice, OCR, Mermaid, ...
-  // — gets the same visual confirmation, not just slot/agent tasks. See replaceAnchorWithUndo.
-  // [start, end) is the text that landed, as the textarea now holds it. Harmless wherever
-  // there is no layout (tests, a tab that never made it onto a real pane): then there is no cue.
   function flashGhostDiff(editor, start, end) {
     if (!editor || !window.GhostDiff) return;
     // Nothing was added (a cancelled or failed request put the note back): there is no changed row to mark.
@@ -2818,9 +2731,6 @@
   }
 
   // What really goes in when the waiting text \`anchor\` (found at \`at\` in \`text\`) is taken out for \`replacement\`. An ask under a line waits
-  // with its own line breaks in front ("\n\n[AI Generating: x...]\n"). Taking it out for nothing (a failure, a cancel) also takes the
-  // break that kept whatever follows on its own line: another request's waiting text, or a line typed on the empty line the ask
-  // opened, would be glued to the line above it, and the answer that comes later would be appended to that line. One break stays then.
   function anchorGap(text, at, anchor, replacement) {
     if (replacement !== '' || anchor.charAt(0) !== '\n') return replacement;
     const before = at > 0 ? text.charAt(at - 1) : '';
@@ -2831,8 +2741,6 @@
 
   // What goes on the end of the note for a result whose waiting text is gone (deleted, or taken out by Ctrl+Z): on lines of its own, a
   // blank line after what is there. The line breaks already there count: the note's own last ones, and those a result brings with it
-  // (an ask's answer opens with a blank line and closes with a break; a task's result block too). They used to be added on top of
-  // each other, and the result landed after three or four blank lines.
   function endOfNoteInsertion(text, replacement) {
     const own = (/^\n*/.exec(replacement) || [''])[0].length; // breaks the result opens with
     const have = text === '' ? 2 : (/\n*$/.exec(text) || [''])[0].length; // breaks the note ends with (an empty note needs none)
@@ -2850,7 +2758,6 @@
 
     // Snapshot BEFORE focus()/setSelectionRange clobber it. The status text
     // promises "typing enabled", so the merge must be invisible to a user who
-    // has moved on (Find box, CLI bar, settings, the other pane...).
     const snap = {
       activeEl: document.activeElement,
       start: editor.selectionStart,
@@ -2877,7 +2784,6 @@
         const delta = replacementText.length - anchorId.length;
         // Before the anchor: untouched. After it: slide by the length delta.
         // At/inside it (the user is waiting right there): keep today's behavior of
-        // landing just after the inserted text.
         const mapOffset = (off) => {
           if (off < anchorIdx) return off;
           if (off >= anchorEnd) return off + delta;
@@ -2957,7 +2863,6 @@
   // ---- The waiting text of an AI request: one per request, and never part of a saved file ----
 
   // The label of the text a request leaves in the note while it waits ("AI Correcting...", "Transcribing Image (Gemini)...").
-  // Every rewrite says the same, and an answer, a cancel and a restore all find their text with indexOf, i.e. the FIRST such text in
   // the note: with two waiting in one note the answers landed on each other's place. A label that is already taken in this note (in
   // its text, or by a request still waiting there) therefore gets a number ("AI Correcting... 2"); the first one keeps the plain look.
   function uniqueAnchorLabel(tabId, label) {
@@ -2976,8 +2881,6 @@
   }
 
   // True when `text` (the span a rewrite or correction is about to take) holds the waiting text of a request in this note that has not
-  // been answered yet: an ask, a rewrite, an image being read, a command task. The words are compared without the line breaks an
-  // ask's waiting text carries, so a selection that starts or ends on the label itself counts too.
   function holdsWaitingAnchor(tabId, text) {
     if (!text) return false;
     const holds = (info) => {
@@ -2991,8 +2894,6 @@
   // The text of a note as it belongs on disk and in the saved session. The waiting text of an ask, rewrite, correction or pasted
   // image whose answer has not come yet is not the person's note: it is swapped back for what it replaced (their own words, or
   // nothing). Otherwise the file kept "[AI Correcting...]" where their sentence had been when the answer never arrived (the note
-  // closed, the app quit, the request lost), and the sentence was nowhere. Requests register what to put back as `persistRestore`
-  // (and `persistedText` when more than the anchor was inserted). Returns tab.content itself when nothing is waiting.
   function persistedContent(tab) {
     const content = typeof syncTabContent === 'function' ? syncTabContent(tab) : tab.content;
     if (pendingLLMRequests.size === 0 || typeof content !== 'string') return content;
@@ -3009,12 +2910,6 @@
   }
 
   // Finds anchorId in the tab identified by tabId and replaces it with replacement (or
-  // appends replacement if the anchor is no longer there), wherever that tab currently lives:
-  // the active pane, the secondary pane, or neither (a background tab, edited as a plain
-  // string). This is __onLLMResult's own three-branch dispatch, pulled out so
-  // SykiBridge.replaceAnchor (used by voice_input.js / file_anchor.js) shares the exact
-  // same behavior instead of re-implementing it. Returns false only when tabId names a tab
-  // that no longer exists.
   // baseline ({ content, dirty }, optional): the note as it was before the request put its waiting text in, and whether it was
   // modified then. When the replacement brings the note back to exactly that text (a failure, a cancel), it is as unmodified as it
   // was; a note the person changed meanwhile, or whose waiting text moved, stays modified.
@@ -3122,7 +3017,6 @@
       && typeof enqueueDeferredAnchorReplacement === 'function';
 
     // The same note in both panes: the answer lands in the pane the person is working in, so the highlight (a few seconds of amber
-    // band) is drawn where they are looking - not always in the left one. The other pane is brought up to date either way.
     const inSecondaryEditor = isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId && !!editorSecondary;
     if (tabId === activeTabId && !(inSecondaryEditor && getActiveEditor() === editorSecondary)) {
       if (canDefer && isEditorComposing(editorEl)) {
@@ -3370,11 +3264,9 @@
 
   // --- Result blocks (result_blocks.js): go to the next / previous one, copy, delete or confirm the one at the caret ---
   // "Confirm" drops the two marker lines and keeps the text; "delete" drops the whole block. Each is ONE undo step
-  // (Ctrl+Z brings the block back). The commands are in the palette and can be given keys in Settings -> Shortcuts.
   const RESULT_ACTIONS = ['resultNext', 'resultPrev', 'resultCopy', 'resultDelete', 'resultConfirm'];
 
   // Replaces text[start, end) of the editor as one atomic TabUndoHistory step, then tells the app the
-  // text changed (line numbers, tab state, autosave).
   function replaceEditorRange(editor, start, end, replacement) {
     if (!editor || editor.disabled || editor.readOnly) return;
     const before = editor.value;
@@ -3473,7 +3365,6 @@
   }
 
   // Ctrl+/ (Cmd+/): the lines of the selection become HTML comments, or back. comment_toggle.js decides (style:
-  // general.commentStyle, 'line' or 'block'); the edit is one undo step. Lines left alone and refusals are told.
   function executeToggleComment(editor) {
     if (!editor) return;
     if (!window.CommentToggle) {
@@ -3609,7 +3500,6 @@
   }
 
   // Zero-Taxonomy: Derive clean filename / tab title (no ".md") from the note; the rules live in note_title.js.
-  // This runs on every keystroke for auto-titled unsaved tabs; the module reads at most 200 lines.
 
   function deriveTitleFromContent(text) {
     if (!text || !window.NoteTitle) return '';
@@ -3617,11 +3507,7 @@
   }
 
   // Tab Operations
-  // background (RPC tab.new --background): the tab is added to the bar and nothing else moves (no selection, no focus).
-  // A file that is already open is not opened twice (Ctrl+O, the palette, a drop, the file given at start-up, `syki file.md` on a
   // running instance): its tab is brought forward and comes back instead. A second copy would keep its own text and later save
-  // it over the first copy's edits. The text the caller has just read from the file goes into that tab when the tab holds no unsaved
-  // text (the file may have changed on disk since the tab was filled: a Git pull, another editor, a session restored after a change,
   // and the next save would write the older text over it); a tab with unsaved text keeps it (see adoptDiskText).
   let bootInitializing = false;
 
@@ -3721,7 +3607,6 @@
 
   function selectTab(tabId) {
     // An id that names no tab changes nothing: it used to be stored in activeTabId before the lookup, which left the
-    // app with no valid active tab until the user clicked one.
     if (!getTab(tabId)) return;
     clearGhostText();
     if (activeTabId) {
@@ -3893,7 +3778,6 @@
   }
 
   // A note was chosen: a click on a tab, Enter on one, a row of the list of all tabs. `pane` is the page the choice is for: the strip that was
-  // clicked says it ('primary' = the left strip, 'secondary' = the right one); the list of all tabs and Ctrl+Tab say nothing and get the
   // page you are working in (paneForSelect). Alt+click always opens the note in the right page, from either strip.
   function handleTabClick(tabId, altKey = false, pane) {
     if (altKey) {
@@ -4107,7 +3991,6 @@
 
   // What a closed note's waiting requests can never do is put their answer anywhere: they are settled now, so the task list does not
   // keep showing them as "Running" (and the status bar counting them) until the answer or the 180 s watchdog arrives. A late answer
-  // finds nothing waiting for it.
   function settleRequestsOfClosedTab(tabId) {
     Array.from(pendingLLMRequests.entries()).forEach(([reqId, info]) => {
       if (!info || info.tabId !== tabId) return;
@@ -4160,7 +4043,6 @@
   }
 
   // Takes a tab out without asking anything (closeTab asks; the RPC tab.close decides for itself). The index is
-  // looked up now, not before a dialog: tabs may have come and gone while the prompt was open.
   function removeTab(tabId, opts) {
     const tabIndex = tabs.findIndex(t => t.id === tabId);
     if (tabIndex === -1) return false;
@@ -4380,7 +4262,6 @@
   }
 
   // Resolve the active pane's paired { pane, editor, tab, previewPane } from a single
-  // condition so editor reads/writes and tab state updates always target the same pane.
   function getActivePaneTarget() {
     if (isSplitMode && activePane === 'secondary' && secondaryViewMode === 'editor' && editorSecondary) {
       const secondaryTab = secondaryTabId ? getTab(secondaryTabId) : null;
@@ -4405,7 +4286,6 @@
 
   // Which page a choice of a note goes to (a click on a tab with no strip of its own to say, Ctrl+Tab, the list of all tabs, a note that
   // has just been opened): the right page only when it is a second note page and the person is working in it. A preview beside the note
-  // is never chosen from: it follows the left page (design D5), so with it on screen this is always the left.
   function paneForSelect() {
     return isSplitMode && secondaryViewMode === 'editor' && activePane === 'secondary' ? 'secondary' : 'primary';
   }
@@ -4466,7 +4346,6 @@
   }
 
   // The file name of the note on screen (the left page's), in the header (#header-title; css/chrome.css lays it out). The text is written
-  // when it changed.
   let headerTitleEl = null;
   let headerTitleText = null;
   function updateHeaderTitle() {
@@ -4480,7 +4359,6 @@
   }
 
   // Where the text of the note starts (the width of the number gutter plus the margin), for the title in the header: css/chrome.css works
-  // --linenum-w out from these two numbers. They are set on the header, not on the page: a property that changes on the root restyles
   // every element of the page, and the page of a long note has a hundred thousand of them.
   let headerGutterDigits = -1;
   function noteHeaderGutterDigits(digits) {
@@ -4491,11 +4369,7 @@
   }
 
   // ---- The index tabs (v2): one element per note, made once, written only when its note changed (js/tab_strip.js, css/style.css) ----
-  // renderTabs() is called from ~40 places (every open, close, switch, save and rename). It used to throw the list away and build it
-  // again each time; now it brings the elements it already has to the state of tabs[] and writes only what differs: a call that
   // changes nothing writes nothing, a tab with the keyboard focus keeps it, and typing never pays for it (the dot of a note that turns
-  // unsaved is patchTabItem, once).
-  // Which strips the view shows (TabStrip.stripsFor): <main id="workspace" data-tabs> says it for the stylesheet (none: the preview alone, no
   // strip at all), and the right strip is hidden unless there are two note pages. Cheap to repeat: it writes only when the view changed.
   function syncStripMode() {
     const view = window.TabStrip
@@ -4512,7 +4386,6 @@
   }
 
   // The right strip stands left of the scrollbar of the right page, which is as wide as the system draws it (15px on Windows, nothing
-  // for a Mac's overlay scrollbars): measured once, the first time the strip is shown, on a box made for it and thrown away (nothing is
   // measured at start). The stylesheet's --tab-strip-gap-right is the least room it keeps; the strip only ever moves further out.
   function measureStripGap() {
     if (stripGapMeasured || bootInitializing) return;
@@ -4577,7 +4450,6 @@
     }
 
     // The unsaved dot and the "!" are elements that exist only while they apply (flows and tests look for them); the stylesheet puts
-    // them after the name (flex order), so they are appended here.
     const hostEl = v.selectEl || el;
     if (dirty !== !!v.dotEl) {
       if (dirty) {
@@ -4591,7 +4463,6 @@
       }
     }
     // the file changed on disk under this note's unsaved text (Ctrl+S asks what to do), or the last save did not work (the text is
-    // only in this tab until a save does)
     const warnTitle = conflict ? t(tab.diskConflict ? 'diskConflictTabTitle' : 'saveFailedTabTitle') : '';
     if (warnTitle !== v.warnTitle) {
       if (!conflict) {
@@ -4696,7 +4567,6 @@
   }
 
   // Brings the strips to the state of tabs[]: the left one always, the right one while it is shown. Returns nothing; does not touch the
-  // title in the header, the autosave item or the overflow module (renderTabs does).
   function drawTabs() {
     const view = syncStripMode();
     tabStrips.forEach((strip) => {
@@ -4719,7 +4589,6 @@
       : selectedId;
     const selectedIndex = tabs.findIndex((x) => x.id === effectiveId);
     // A tab with the keyboard focus keeps it when the list had to change shape (a tab closed or moved): the element is the same, but
-    // taking it out of the list and putting it back drops the focus.
     const focused = document.activeElement;
     const focusedId = focused ? tabIdOfNode(focused, strip) : null;
     const focusedClose = !!(focusedId !== null && focused && focused.closest && focused.closest('.tab-close'));
@@ -4753,7 +4622,6 @@
   }
 
   // The note's own tab, brought up to date in every strip that has one: the dot of a note that has just turned unsaved, its name while the
-  // first line is being typed. One element per strip is written, and only the first time something changes.
   function patchTabItem(tabId) {
     const tab = getTab(tabId);
     if (!tab) return;
@@ -4775,9 +4643,7 @@
   }
 
   // Reordering by dragging a tab (the pointer events of WebView2 are reliable where HTML5 drag and drop is not): a press that moves 4px
-  // is a drag, a press that does not is a click. The strip is a column, so it is the pointer's height that picks the place. The order is
   // the notes' order, so both strips show the move. A drag is let go of (nothing moves) by Esc, by the pointer leaving the strip by more
-  // than DRAG_LEAVE_PX, or by the system taking the pointer away (pointercancel); a press that did not become a drag is a click.
   const DRAG_LEAVE_PX = 56;
   function onTabPointerDown(e, tabEl, tabId, strip) {
     // Only primary mouse button and not clicking on the close button
@@ -4896,7 +4762,6 @@
 
   // The keyboard in a strip (one handler per list; the focus moves with the arrow keys and nothing is chosen until Enter, because
   // choosing a note is not free). Esc is the page's: it takes the focus back to the note (chrome_overlay.js leaveBar). Enter chooses for
-  // the page this strip belongs to.
   tabStrips.forEach((strip) => {
     if (!strip.listEl) return;
     strip.listEl.addEventListener('keydown', (e) => {
@@ -4951,13 +4816,10 @@
 
   // Line-number gutter. The numbers are always 1..N, so adding or removing lines anywhere in the
   // note only changes the tail of the column. They are kept as blocks of GUTTER_BLOCK_LINES lines
-  // ("1\n2\n...\n" in one <div> each) so that a change lays out one block instead of the whole
-  // column: at 80,000 lines one text node cost ~200 ms per Enter, the blocks cost ~1 ms.
   const GUTTER_BLOCK_LINES = 1000;
   const lineGutters = new WeakMap(); // gutter element -> { blocks: [<div>], lines: rendered line count }
 
   // Virtualized line gutter: renders only visible + overscan line numbers from VirtualEditor's
-  // unified viewport window inside a single fixed-height viewport container translated with translate3d.
   function renderVirtualLineGutter(el, vp) {
     if (!el || !vp) return false;
     let gutter = lineGutters.get(el);
@@ -5068,8 +4930,6 @@
   bindSecondaryVirtualGutter();
 
   // `rows` (from LineGutter.rowsFor) is how many screen rows each logical line takes when some lines
-  // wrap; the number then sits on the line's first row and the wrapped rows stay blank. Without it
-  // the gutter is the plain 1..N.
   function renderLineGutter(el, lines, rows) {
     let changed = false;
     let gutter = lineGutters.get(el);
@@ -5080,8 +4940,6 @@
       changed = true;
     }
     // The 44px of style.css holds four digits (the last one may reach into the padding). From 10,000 lines on, the last digit of a
-    // number was cut off (99999 read as 9999), so the gutter is at least as wide as its digits then: 13px is its padding and border,
-    // 1ch one digit of its monospace font.
     const digits = String(lines).length;
     if (el.style && gutter.digits !== digits) {
       gutter.digits = digits;
@@ -5239,7 +5097,6 @@
   // Ultra-Fast Zero-HTML Line Numbers
   function updateLineNumbers() {
     // Every place that sets the note's text itself (tab switch, replace, LLM merge...) passes through
-    // here, so this is where the link underlines are told the text may have changed (a no-op unless
     // the note has links; the work happens once typing pauses).
     if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter?.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
@@ -5266,7 +5123,6 @@
       ? rows.length
       : (cachedLayout ? cachedLayout.lineCount : (unwrappedLines > 0 ? unwrappedLines : (ve ? ve.getLineCount() : (editorEl.value ? countNewlines(editorEl.value) + 1 : 1))));
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
-    // wraps differently (typing, a resize, a zoom), so it is re-checked every time.
     let gutterChanged = false;
     if (rows || lines !== cachedLineCount || isGutterWrapped(lineNumbersEl)) {
       cachedLineCount = lines;
@@ -5294,16 +5150,10 @@
   }
 
   // Result blocks (result_blocks.js) show in the gutter as a 3px green bar: bright on the line that opens a block, light
-  // on the lines of the result, dark on the line that closes it. The bars live in one overlay element inside the gutter,
-  // so they scroll with the numbers, and take their rows from the same line height (and wrapped-row counts) as the
   // numbers. A note with no block has no overlay: the whole check is one indexOf inside findResultBlocks, and an
-  // overlay left from an earlier text is removed. The bars are only rewritten when a position changed.
   const resultAccents = new WeakMap(); // gutter element -> { overlay: <div> | null, sig: string }
 
   // The height of one screen row as the layout really stacks the rows, or NaN when that cannot be read. The layout
-  // cuts a fractional line height (14px * 1.6 = 22.4px) to 1/64px per row, so rows * 22.4 drifts from the real rows
-  // by about a pixel per hundred rows (the bars would sit two lines off at line 5,000). The height of the first block of
-  // numbers divided by the rows in it does not drift: the numbers are laid out by the same engine as the text.
   function gutterRowPitch(el, rows) {
     if (el === lineNumbersEl && editorEl && editorEl.__sykiVirtualEditor) {
       return editorEl.__sykiVirtualEditor._lineHeight || NaN;
@@ -5356,7 +5206,6 @@
       st.cb = ve ? { ve, sv: ve._syntaxVersion, lv: ve._lineStructureVersion, b: blocks } : null;
     }
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
-    // refreshes the numbers).
     if (!(el.clientWidth > 0)) return;
     let cachedPitch = st ? st.pitch : NaN;
     let cachedFontSize = st ? st.fontSize : 0;
@@ -5410,7 +5259,6 @@
   // Coalesce the full-buffer newline scan into one run per animation frame for
   // the typing paths. Call sites that must be correct synchronously (tab switch,
   // programmatic replace, scroll sync, LLM merge...) keep calling the immediate
-  // updateLineNumbers() / updateSecondaryLineNumbers().
   const __perfKbTop = (typeof window !== 'undefined' && window.__sykiPreload && window.__sykiPreload.perf && window.__sykiPreload.perf.keyboard) || {};
   const LINE_NUMBERS_THROTTLE_MS = (__perfKbTop.lineNumbersThrottleMs >= 0 && __perfKbTop.lineNumbersThrottleMs <= 120)
     ? __perfKbTop.lineNumbersThrottleMs
@@ -5559,7 +5407,6 @@
       lastLineCountVal = nlCount;
       lineNum = 1 + nlCount;
       // NB: lastIndexOf clamps a negative fromIndex to 0, so start === 0 must be
-      // special-cased or a leading "\n" would report Col 0.
       const lastNewline = start > 0 ? text.lastIndexOf('\n', start - 1) : -1;
       colNum = start - lastNewline;
 
@@ -5669,7 +5516,6 @@
   }
 
   // The wheel turned over the desk: the sheet is what scrolls. A wheel over the sheet or over the editor is the browser's own business. An HTML
-  // page scrolls inside its frame: not forwarded.
   function onDeskWheel(e) {
     if (e.ctrlKey || e.defaultPrevented || !e.deltaY || !isDesk(e.target)) return;
     const sheet = isPreviewMode ? previewPane : secondaryPreviewPane;
@@ -5786,10 +5632,6 @@
   }
 
   // --- Flexible Split View & Pane Management (VS Code Style) ---
-  // splitRatio is the left page's share of the room the two pages SHARE: the window minus the divider's own width (js/view_layout.js). The
-  // divider's width is a custom property of the stylesheet (--split-w: the gutter, the grip, the thin line, a narrow window's smaller one), so
-  // the pages stay equal whatever the divider looks like, and a window that is resized needs no script. The divider says the same to a
-  // screen reader as aria-valuenow (a percent).
   function isSplitStacked() {
     if (!isSplitMode || !workspaceEl) return false;
     if (window.getComputedStyle) {
@@ -5818,8 +5660,6 @@
   }
 
   // The divider is a separator the keyboard can move: F6 reaches it (the editors keep Tab for indenting; the round of chromeOverlay stops
-  // here); the arrows move it two points (Shift: ten), Home and End to the ends, Enter back to half and half (the double click's job).
-  // The mouse works as it always did.
   function initPaneResizer() {
     if (!paneResizer) return;
     const VL = window.ViewLayout;
@@ -6653,8 +6493,6 @@
 
   // Pictures of an HTML page that are files on this PC. The page runs in a frame that has no address of its own, so <img src="assets/x.png">
   // or <img src="C:\pics\x.png"> finds nothing. Before the frame is filled, each such picture (a path next to the note, above it, or an
-  // absolute one, a file:// address too) is read (through the same /api/image the Markdown preview uses: only image files, never a network
-  // share) and put in the page as a data: URI. These are the person's own pages: any picture on this PC may be named.
   const HTML_PREVIEW_IMG_MAX = 12;
   const HTML_PREVIEW_IMG_BYTES = 8 * 1024 * 1024;
   const HTML_PREVIEW_IMG_TOTAL = 24 * 1024 * 1024;
@@ -6810,7 +6648,6 @@
     frame.title = frameTitle;
 
     // A page with pictures next to it is shown once they are read in; any other at once. A newer render makes an older one that is still
-    // reading pictures give up.
     const seq = (targetPane.__htmlPreviewSeq = (targetPane.__htmlPreviewSeq || 0) + 1);
     if (!hasHtmlPreviewImages(fullDoc)) {
       frame.srcdoc = fullDoc;
@@ -6967,7 +6804,6 @@
               return;
             }
             // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
-            // "Application Support", non-ASCII file names) so /api/image gets the real path.
             const fullPath = window.PreviewImages.resolveLocalImagePath(rawSrc, noteDir);
             if (fullPath === '') {
               window.PreviewImages.replacePreviewImageWithFallback(img, t('previewImageBlocked'), detailText, 'blocked');
@@ -7928,8 +7764,6 @@
   }, { passive: true });
 
   // The preview moves the editor only when the person is moving the preview (the wheel, a touch, a key, the scrollbar dragged). A preview that is
-  // drawn again changes its own height (a diagram is a few lines of text for a moment and then a picture), the browser clamps its scroll position,
-  // and that scroll event used to carry the editor away from the line being typed on, which is then out of sight.
   let previewUserActive = false;
   let previewUserTimer = 0;
   const markPreviewUser = (hold) => {
@@ -7973,7 +7807,6 @@
   window.addEventListener('message', (e) => {
     if (e.data && e.data.type === 'previewScroll') {
       // The page scrolls inside its iframe, where no scroll event reaches this document: that is the person reading it (not the
-      // echo of the editor's own scroll), so the bars go away.
       if (!isSyncingPreviewScroll && chromeOverlay) chromeOverlay.scrolled();
       if (!shouldSyncScroll() || isSyncingPreviewScroll) return;
       const activeSecondaryFrame = secondaryPreviewPane ? secondaryPreviewPane.querySelector('.html-preview-frame') : null;
@@ -8002,7 +7835,6 @@
   // Ghost Text & Autocomplete Engine
   let isAcceptingGhost = false;
   // The overlay mirrors the whole text before the caret so the suggestion lands
-  // exactly on the real caret. Rebuilding it from an HTML string re-parsed and
   // re-laid-out a full copy of the note on every suggestion and on every
   // accepted word; keep the spans alive and write textContent instead.
   let ghostInnerEl = null;
@@ -8038,15 +7870,7 @@
   }
 
   // The overlay has to lay out and scroll exactly like the textarea, or the suggestion
-  // lands away from the caret:
-  //  * Scroll: the overlay only holds the text BEFORE the caret, so its own scroll range
   //    is shorter than the textarea's whenever the note continues below the caret.
-  //    Assigning scrollTop gets clamped to that shorter range and draws the suggestion
-  //    N lines too low (N = lines below the caret). The inner block is translated
-  //    instead: a transform has no range to clamp against.
-  //  * Width: a textarea with a vertical scrollbar wraps a scrollbar-width narrower than
-  //    the scrollbar-less overlay, which shifts every wrapped line above the caret. The
-  //    overlay reserves the same gutter.
   function syncGhostScroll() {
     if (!ghostInnerEl) return;
     ghostInnerEl.style.transform = `translate(${-editorEl.scrollLeft}px, ${-editorEl.scrollTop}px)`;
@@ -8134,8 +7958,6 @@
   }
 
   // IME retype (Windows, opt-in): instead of committing the hiragana, remove the romaji and have the OS input method
-  // type the same keys again, so the word arrives as an unconfirmed composition and Space offers kanji. If no
-  // composition starts (the IME did not react, the window lost focus), the hiragana is committed as before.
   const IME_RETYPE_WAIT_MS = 900;
   let pendingImeRetype = null;
   let imeRetypeSeq = 0;
@@ -8146,7 +7968,6 @@
   }
 
   // Why the retype gave up, for the short message that follows a fall-back: 'timeout' (no composition started) or
-  // what the Go side said (the window was not in front, the keys could not be sent).
   function imeRetypeReasonText(reason) {
     if (reason === 'timeout') return t('imeRetypeReasonTimeout');
     return String(reason || '').slice(0, 80);
@@ -8203,7 +8024,6 @@
   };
 
   // English typed with the IME on (opt-in): the keys of each composition are logged, and when it ends as kana that cannot be
-  // romaji, "[Tab: hello]" offers the English back (see englishRetypeCandidate in ime_guardian.js).
   let imeKeyLog = null;
   function getImeKeyLog() {
     if (!imeKeyLog && typeof newImeKeyLog === 'function') imeKeyLog = newImeKeyLog();
@@ -8338,7 +8158,6 @@
     }
 
     // 2. Outside Code:
-    // 2a. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
     if (typeof normalizeZenkakuMarkdownPrefix === 'function') {
       const normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
       if (normPrefix !== linePrefix) {
@@ -8643,9 +8462,6 @@
 
       if (prefix.trim().length < 2) return;
       // renderGhostText refuses to show a suggestion when real text follows the caret on
-      // the SAME LINE (see its own comment): asking for one here would just be a wasted
-      // round trip. Text on later lines is fine, so this checks only up to the next
-      // newline, not the whole suffix (that would also skip requesting a suggestion for
       // nearly every position in a multi-paragraph note).
       const nextNewlineInSuffix = suffix.indexOf('\n');
       const restOfLine = nextNewlineInSuffix === -1 ? suffix : suffix.slice(0, nextNewlineInSuffix);
@@ -8762,7 +8578,6 @@
     if (errMsg) {
       if (!activeImeSuggestion) clearGhostText();
       // In words (the same sorting as the ask bar's failure), not the Go client's raw line: that one is Japanese, cut at 160
-      // characters in the tooltip and shown to someone who never asked the AI for anything. The model asked is the prediction's own.
       setPredictStatus('error', describeLlmFailure(errMsg, config.autocomplete).summary);
       return;
     }
@@ -8778,8 +8593,6 @@
 
     // A suggestion continues the note exactly as it was when it was requested. If the
     // caret or the text before it has changed since (Enter pressed, caret moved, note
-    // switched), it no longer belongs at the caret: drawing it there is what put
-    // "ございます" on the line below "おはよう". Drop it; the next pause asks again.
     const cursor = editorEl.selectionStart;
     if (!asked || asked.tabId !== activeTabId ||
         editorEl.selectionEnd !== cursor || cursor !== asked.prefix.length ||
@@ -8798,7 +8611,6 @@
   };
 
   // Pure AI configuration and cloud/PII classification helpers kept in boot so startup status
-  // and fail-closed PII checks remain accurate before /__boot_deferred.js loads.
   const LLM_KEY_HOSTS = ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'];
 
   function isLlmConfigured(showToast, modelCfg) {
@@ -8987,7 +8799,6 @@
   }
 
   // markdownOnly: for free-form answers, where an untagged or ```text fence may be a real code
-  // block the user asked for. Only a wrapper explicitly tagged markdown/md is removed.
   let nativeDialogBusy = false;
   async function withNativeDialog(open) {
     if (nativeDialogBusy) {
@@ -9006,13 +8817,10 @@
   }
 
   // File Operations (Save as-is / Export Plain Text / Open)
-  //
   // One write per note at a time: a save that starts while another is still writing this note waits for it, so an older text can
-  // never land after a newer one (an autosave that fires during a slow write, Ctrl+S during an autosave). Costs nothing when saves
   // do not overlap: the first one runs at once.
   const saveInFlight = new WeakMap();
   // opts.auto (the autosave timer): if it had to wait and the write it waited for left nothing unsaved (or the tab was closed with
-  // "Don't save" meanwhile), there is nothing left to write.
   async function saveTab(tab, forceSaveAs, opts) {
     if (!tab) return false;
     let waited = false;
@@ -9029,7 +8837,6 @@
   }
 
   // Marks a tab saved up to `sent`, the text that was handed to the backend. Whatever was typed while the write was in flight is
-  // not on disk: the tab stays unsaved, so the next autosave and the close prompt still cover it.
   function markSavedUpTo(tab, sent) {
     const now = getTabText(tab.id);
     tab.saveFailed = false; // this write worked (see the catch of saveTabNow)
@@ -9050,9 +8857,6 @@
   }
 
   // The tab's text written to its file with the file's own line ending. A file the tab already knows is written through
-  // saveFileChecked, which first makes sure it still holds what the tab last read or wrote (`force` skips that check: the person chose
-  // to overwrite). Without that, a Git pull, a sync client or another editor changed the file and the next save wrote the older
-  // text over it. Backends without saveFileChecked (a test mock) and tabs that never learned the file save plainly.
   function writeTabToItsFile(tab, force) {
     const body = window.DiskSync ? window.DiskSync.applyEol(persistedContent(tab), tab.eol) : persistedContent(tab);
     if (!force && tab.diskSig && (window.backend.saveFileCheckedAsync || window.backend.saveFileChecked)) {
@@ -9064,7 +8868,6 @@
   }
 
   // What the file holds after a write of the tab's text: the Go side fingerprints what it wrote; a backend that does not say gets
-  // the page's own fingerprint of the same text.
   function rememberWritten(tab, res) {
     if (!window.DiskSync) return;
     tab.diskSig = (res && res.sig) || window.DiskSync.sum(persistedContent(tab));
@@ -9072,7 +8875,6 @@
   }
 
   // The file changed on disk under a tab that has unsaved text. Autosave stops for this note (it would ask, in the middle of typing)
-  // and the person is told once; Ctrl+S asks what to do (see saveTabNow).
   function flagDiskConflict(tab) {
     if (tab.diskConflict) return;
     tab.diskConflict = true;
@@ -9081,8 +8883,6 @@
   }
 
   // What to do with a file that changed on disk when the person saves: 'saveas', 'reload' (or 'discard' when closing), 'overwrite'
-  // or 'cancel'. The same modal as the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels,
-  // and Enter presses the focused button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
     const diffSummary = arguments.length > 1 ? arguments[1] : null;
     const opts = arguments.length > 2 && arguments[2] ? arguments[2] : null;
@@ -9171,7 +8971,6 @@
   }
 
   // "Load the file": the tab shows the file as it is on disk. The person's own text is not thrown away: it goes into a new unsaved
-  // tab next to this one. Resolves to true when the tab was switched.
   async function reloadTabFromDisk(tab, mine) {
     let res = null;
     try {
@@ -9313,7 +9112,6 @@
   }
 
   // The name a new note is saved under: "YYYY-MM-DD_<summary>.md" (the note's own date heading, else today) for a note that still has its
-  // automatic title, else the title it has.
   function suggestedNoteName(tab) {
     let suggestedName = tab.title;
     const isDefaultUntitled = !suggestedName ||
@@ -9365,7 +9163,6 @@
       syncTabContent(tab);
     }
     // The file changed under this note's unsaved text: an automatic save would have to ask in the middle of typing, so it waits for
-    // Ctrl+S (see flagDiskConflict).
     if (opts && opts.auto && tab.diskConflict && tab.path && !forceSaveAs) return false;
     // The last save failed: pause repeating background autosaves until the user retries or saves under another name.
     if (opts && opts.auto && tab.saveFailed && !forceSaveAs) return false;
@@ -9407,7 +9204,6 @@
         const asBody = window.DiskSync ? window.DiskSync.applyEol(persistedContent(tab), tab.eol) : persistedContent(tab);
         // A note that has a file: Save As starts next to that file, with its name (a full path says where the dialog starts). A new
         // note gets a bare name, and the app starts the dialog in its default folder (saveDialogTarget in app_files.go) instead of in
-        // the folder of whatever was opened or saved last.
         const startAt = tab.path || joinDefaultNoteDir(suggestedName);
         const upgradeSaveAsEncoding = Boolean(
           tab.saveFailed &&
@@ -9506,21 +9302,15 @@
   }
 
   // Schedules a debounced autosave for a SPECIFIC tab (captured at schedule time,
-  // not "whatever is active" when the timer fires). Callers pass that tab's own timer
-  // handle (see armAutoSave) so typing in one tab or pane never cancels a pending save
-  // of another. Returns the new timer handle.
   function scheduleAutoSave(tab, currentTimer) {
     clearTimeout(currentTimer);
     // 1.5 s after the last keystroke, but never later than 10 s after the first one that is still unsaved: a debounce alone writes
-    // nothing for as long as the pauses between keystrokes stay under 1.5 s, and a crash then loses all of it.
     const now = Date.now();
     if (!tab.autoSaveSince) tab.autoSaveSince = now;
     const delay = Math.max(0, Math.min(1500, 10000 - (now - tab.autoSaveSince)));
     return setTimeout(() => {
       tab.autoSaveSince = 0;
       // Re-validate: the tab may have been closed, saved, or emptied of its
-      // path in the time between scheduling and firing. One whose close prompt is
-      // open or whose last save failed waits for an explicit action.
       if (getTab(tab.id) === tab && !tab.closePrompt && tab.isDirty && (tab.path || canAutoCreate(tab)) && !tab.diskConflict && !tab.saveFailed) {
         saveTab(tab, false, { auto: true });
       }
@@ -9711,7 +9501,6 @@
   let diagramModelInstalled = null;
 
   // The AI item of the status bar (its label and its popover of switches) follows the config; see status_ai.js.
-  // Before status_ai.js is lazy-loaded, update the #stat-ai badge directly so startup and live language switches stay accurate.
   function refreshStatusAI() {
     if (window.StatusAI) {
       window.StatusAI.refresh();
@@ -9911,7 +9700,6 @@
   }
 
   // Settings > AI Models > Voice input: "also record the sound this PC plays". Shown where the backend can do it (Windows);
-  // "Check audio devices" opens the microphone and the PC-audio capture for half a second and says what each one did.
   let meetingAudioCheck = null;
   window.__onMeetingAudioCheck = function (reqId, json) {
     const c = meetingAudioCheck;
@@ -10026,7 +9814,6 @@
   }
 
   // The AI item of the status bar (status_ai.js): the popover holds Text prediction, Suggestions and Voice tidy-up as switches,
-  // and the item says which model answers. Every toggle is the function the rest of the app already uses.
   function reopenAskBarForDownload(kind) {
     const m = _setMod();
     if (m) return m.reopenAskBarForDownload(kind);
@@ -10105,11 +9892,8 @@
   }
 
   // opts.quiet: a routine note (an automatic save). It shows as usual, but while the status bar is dimmed for writing (Zen) it
-  // does not bring the bar back to full opacity: that is what made the bar flash bright each time typing paused.
   // opts.quiet: routine (the automatic "Saved"): it never calls the dimmed status bar back. opts.important: a failure (something that was
-  // asked for did not happen, or text is not saved): in Zen mode, where an ordinary message is not shown, it calls the status bar back
   // for as long as it is on screen. It is written out ({ important: true }) at each place, not named: several tests run these functions on
-  // their own with a few names handed in, and a new name would be one more thing for each of them to supply.
   const NARROW_CHROME_BREAKPOINT = 900;
   const TOAST_COALESCE_MS = 1500;
   let toastSeq = 0;
@@ -10499,8 +10283,6 @@
     scheduleToastExpiry(seq, fSeq, text, duration);
   }
   // Exposed so helper modules can surface their own status toasts
-  // (e.g. "no slot found" / "already running") through the same status-bar message
-  // area, the same way getCharPixelCoords is shared.
   window.showMessage = showMessage;
 
   // A message or structured RPC Error from the backend in the active UI language (see go_text.js).
@@ -10513,7 +10295,6 @@
   }
 
   // The notices that are said once, a few seconds after start-up (a newer version, agent definitions that need a look), share the one
-  // status-bar line. Each waits for the one before it to run out instead of replacing it: a notice that is overwritten is never said
   // again. `onShown` runs when it is really on screen (that is when it counts as seen).
   let startupNoticeFreeAt = 0;
   function showStartupNotice(msg, duration, onShown) {
