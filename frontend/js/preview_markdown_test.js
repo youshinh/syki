@@ -275,6 +275,29 @@ class MockDocument {
   assert.ok(!currency.includes('class="katex"'), 'Currency must not render KaTeX: ' + currency);
   assert.ok(currency.includes('$100') && currency.includes('$200'));
 
+  const openFullWidthSpace = md.render('価格 $\u3000100$ は税抜');
+  assert.ok(!openFullWidthSpace.includes('class="katex"'), 'Opening $ followed by U+3000 must not render KaTeX: ' + openFullWidthSpace);
+  assert.ok(openFullWidthSpace.includes('$\u3000100$'));
+
+  const closeFullWidthSpaceBeforeMath = md.render('価格 $100\u3000$ と $x+1$');
+  assert.strictEqual((closeFullWidthSpaceBeforeMath.match(/class="katex"/g) || []).length, 1, 'Closing $ after U+3000 must stay literal without breaking later $x+1$: ' + closeFullWidthSpaceBeforeMath);
+  assert.ok(closeFullWidthSpaceBeforeMath.includes('$100\u3000$'));
+
+  const fullWidthDigits = md.render('予算は $１００と$９００ です。');
+  assert.ok(!fullWidthDigits.includes('class="katex"'), 'Full-width digit currency pair must not render KaTeX: ' + fullWidthDigits);
+  assert.ok(fullWidthDigits.includes('$１００と$９００'));
+
+  const fullWidthDigitsAndSpaces = md.render('予算は $０\u3000と\u3000$２００ です。');
+  assert.ok(!fullWidthDigitsAndSpaces.includes('class="katex"'), 'Full-width digit and space currency pair must not render KaTeX: ' + fullWidthDigitsAndSpaces);
+  assert.ok(fullWidthDigitsAndSpaces.includes('$０\u3000と\u3000$２００'));
+
+  const trailingFullWidthDigit = md.render('$x$２');
+  assert.ok(!trailingFullWidthDigit.includes('class="katex"'), 'Closing $ followed by full-width digit must stay literal: ' + trailingFullWidthDigit);
+  assert.ok(trailingFullWidthDigit.includes('$x$２'));
+
+  const framedByFullWidthSpaces = md.render('式は\u3000$x+1$\u3000です');
+  assert.strictEqual((framedByFullWidthSpaces.match(/class="katex"/g) || []).length, 1, 'Valid inline math surrounded by U+3000 must still render KaTeX: ' + framedByFullWidthSpaces);
+
   const code = md.render('```\n$x^2$\n$$\ny^2\n$$\n```\n\n`$z$` and \\$w\\$');
   assert.ok(!code.includes('class="katex"'), 'Code blocks, inline code, and escaped $ must not render KaTeX: ' + code);
   assert.ok(code.includes('$x^2$') && code.includes('$z$'));

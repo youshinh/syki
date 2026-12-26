@@ -3142,6 +3142,7 @@ console.log('a11y_test: all assertions passed');
 
         const announcements = [];
         const settingsCalls = [];
+        let hydrateCount = 0;
         const fakeWindow = {
           A11y: o.omitA11y ? undefined : {
             bindRecoverySurface: (el, cfg) => A11y.bindRecoverySurface(el, Object.assign({ doc: dom.doc }, cfg)),
@@ -3166,6 +3167,7 @@ console.log('a11y_test: all assertions passed');
             dom.settingsInput.focus();
           },
           ensureModalHydrated: async (id, _p, cb) => {
+            hydrateCount++;
             const el = dom.doc.getElementById(id);
             if (typeof cb === 'function') cb(el);
             return el;
@@ -3178,6 +3180,7 @@ console.log('a11y_test: all assertions passed');
         );
         return {
           dom, sandbox, announcements, settingsCalls,
+          getHydrateCount: () => hydrateCount,
           banner, btnInstallLocal, btnBannerSettings, btnBannerClose,
           bar, btnTranscribe, btnRetry, btnBarSettings, btnCancel, btnDiscard, btnBarClose
         };
@@ -3426,6 +3429,63 @@ console.log('a11y_test: all assertions passed');
         // Partial and hard-failure items remain for retry, keeping the bar in failed mode.
         assert.ok(!h.bar.classList.contains('hidden'), 'bar should stay visible for partial/failed retry');
         assert.ok(!h.btnRetry.classList.contains('hidden'), 'Retry button should be visible for partial/failed items');
+      }
+
+      // Voice recovery bar: only kept: true items must NOT hydrate or open the recovery bar
+      {
+        const h = createRecoveryHarness({
+          backend: {
+            listVoiceCaches: async () => [
+              { path: 'kept-only.wav', timestamp: '2026/12/20 10:00:00', sizeStr: '12 KB', kind: 'voice', kept: true }
+            ]
+          }
+        });
+        await h.sandbox.checkPendingVoiceCaches();
+        assert.strictEqual(h.getHydrateCount(), 0, 'kept-only caches must not hydrate #voice-recovery-bar');
+        assert.ok(h.bar.classList.contains('hidden'), 'kept-only caches must not open #voice-recovery-bar');
+      }
+
+      // Voice recovery bar: mixed kept: true and kept: false items show only unkept; Discard & Transcribe preserve kept items
+      {
+        const discardedPaths = [];
+        let discardAllCalls = 0;
+        const hDiscard = createRecoveryHarness({
+          backend: {
+            listVoiceCaches: async () => [
+              { path: 'kept-unsaved.wav', timestamp: '2026/12/20 10:05:00', sizeStr: '12 KB', kind: 'voice', kept: true },
+              { path: 'pending-1.wav', timestamp: '2026/12/20 10:00:00', sizeStr: '8 KB', kind: 'voice', kept: false }
+            ],
+            discardAllVoiceCaches: async () => { discardAllCalls++; },
+            discardVoiceCache: async (p) => { discardedPaths.push(p); }
+          }
+        });
+        await hDiscard.sandbox.checkPendingVoiceCaches();
+        assert.strictEqual(hDiscard.getHydrateCount(), 1, 'mixed caches should hydrate #voice-recovery-bar');
+        assert.ok(!hDiscard.bar.classList.contains('hidden'), 'mixed caches should open #voice-recovery-bar');
+        assert.strictEqual(hDiscard.dom.doc.getElementById('voice-recovery-text').textContent, 'voiceRecoverySingle', 'only the single unkept item should be counted');
+        await hDiscard.btnDiscard.onclick();
+        assert.strictEqual(discardAllCalls, 0, 'Discard with mixed kept/unkept items must not call discardAllVoiceCaches');
+        assert.deepStrictEqual(discardedPaths, ['pending-1.wav'], 'Discard must delete only unkept items and preserve kept: true files');
+
+        const transcribedPaths = [];
+        const transcribedDiscarded = [];
+        const hTranscribe = createRecoveryHarness({
+          backend: {
+            listVoiceCaches: async () => [
+              { path: 'kept-unsaved.wav', timestamp: '2026/12/20 10:05:00', sizeStr: '12 KB', kind: 'voice', kept: true },
+              { path: 'pending-2.wav', timestamp: '2026/12/20 10:00:00', sizeStr: '8 KB', kind: 'voice', kept: false }
+            ],
+            transcribeVoiceCache: async (p) => {
+              transcribedPaths.push(p);
+              return { text: 'Recovered unkept audio' };
+            },
+            discardVoiceCache: async (p) => { transcribedDiscarded.push(p); }
+          }
+        });
+        await hTranscribe.sandbox.checkPendingVoiceCaches();
+        await hTranscribe.btnTranscribe.onclick();
+        assert.deepStrictEqual(transcribedPaths, ['pending-2.wav'], 'Transcribe must only process unkept items');
+        assert.deepStrictEqual(transcribedDiscarded, ['pending-2.wav'], 'Transcribe must only discard unkept items and preserve kept: true files');
       }
 
       console.log('PASS: bindRecoverySurface, #voice-inline-banner announcements, and #voice-recovery-bar focus handoff verified.');
