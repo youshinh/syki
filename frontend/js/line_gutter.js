@@ -28,12 +28,10 @@
 
   const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
   const WIDE_CHARS = _tw.WIDE_CHARS;
-  const NO_BREAK_BEFORE = _tw.NO_BREAK_BEFORE;
-  const NO_BREAK_AFTER = _tw.NO_BREAK_AFTER;
-  const isCjkCode = _tw.isCjkCode;
+  const isCombiningOrVariationCode = _tw.isCombiningOrVariationCode;
   const isSurrogatePairAt = _tw.isSurrogatePairAt;
   const fallbackGlyphWidth = _tw.fallbackGlyphWidth;
-  const scanNonCjkWordRun = _tw.scanNonCjkWordRun;
+  const scanWrapSegment = _tw.scanWrapSegment;
 
   // The few characters that are several em wide on their own: the two- and three-em dashes and the Arabic ligatures
   // (U+FDFD is about seven em). The one-em rule above does not hold for them, so each counts as WIDE_EXTRA more units
@@ -61,7 +59,7 @@
 
   function cjkScriptBucket(code) {
     if (code >= 0x3000 && code <= 0x303F) return 0;
-    if (code >= 0x3040 && code <= 0x309F) return 1;
+    if (code >= 0x3040 && code <= 0x309F && code !== 0x3099 && code !== 0x309A) return 1;
     if (code >= 0x30A0 && code <= 0x30FF) return 2;
     if (
       (code >= 0x4E00 && code <= 0x9FFF) ||
@@ -482,10 +480,14 @@
     }
 
     function measureGlyph(idx, step) {
-      const jc = line.charCodeAt(idx);
+      const cp = step === 2 ? line.codePointAt(idx) : line.charCodeAt(idx);
+      if (isCombiningOrVariationCode(cp)) {
+        allUniform = false;
+        return 0;
+      }
       if (!ctx) {
         allUniform = false;
-        return fallbackGlyphWidth(jc, step, fontSizeNum, spaceW);
+        return fallbackGlyphWidth(cp, step, fontSizeNum, spaceW);
       }
       if (step === 2) {
         allUniform = false;
@@ -497,16 +499,16 @@
         }
         return w;
       }
-      if (jc < 128) {
-        if (jc < 0x20 || jc === 0x7F) allUniform = false;
-        const aw = asciiWidths[jc];
-        return aw >= 0 ? aw : charWidth(ctx, state, line.charAt(idx), jc);
+      if (cp < 128) {
+        if (cp < 0x20 || cp === 0x7F) allUniform = false;
+        const aw = asciiWidths[cp];
+        return aw >= 0 ? aw : charWidth(ctx, state, line.charAt(idx), cp);
       }
-      const b = buckets ? cjkScriptBucket(jc) : -1;
+      const b = buckets ? cjkScriptBucket(cp) : -1;
       const bw = b >= 0 ? buckets[b] : 0;
       if (bw > 0) return bw;
       allUniform = false;
-      return charWidth(ctx, state, line.charAt(idx), jc);
+      return charWidth(ctx, state, line.charAt(idx), cp);
     }
 
     while (i < len) {
@@ -529,32 +531,7 @@
       }
 
       // Collect one unbreakable segment (word, hyphen-terminated word, or CJK cluster with Kinsoku).
-      let segEnd = i + (isSurrogatePairAt(line, i, len) ? 2 : 1);
-      const firstCjk = isCjkCode(code);
-      if (firstCjk) {
-        // Opening bracket attaches to following char; if that char starts a non-CJK/Latin word,
-        // absorb the complete following word instead of only its first character.
-        let attachedNonCjk = false;
-        while (segEnd < len && NO_BREAK_AFTER.has(line.charAt(segEnd - 1))) {
-          const nc = line.charCodeAt(segEnd);
-          if (nc === 32 || nc === 9) break;
-          const step = isSurrogatePairAt(line, segEnd, len) ? 2 : 1;
-          segEnd += step;
-          if (!isCjkCode(nc)) {
-            attachedNonCjk = true;
-            break;
-          }
-        }
-        if (attachedNonCjk) {
-          segEnd = scanNonCjkWordRun(line, segEnd, len);
-        }
-        // Closing punctuation / small kana attaches to preceding char.
-        while (segEnd < len && NO_BREAK_BEFORE.has(line.charAt(segEnd))) {
-          segEnd++;
-        }
-      } else {
-        segEnd = scanNonCjkWordRun(line, segEnd, len);
-      }
+      const segEnd = scanWrapSegment(line, i, len);
 
       // Measure the segment width.
       let segW = 0;
@@ -582,7 +559,7 @@
         for (let j = i; j < segEnd; ) {
           const step = isSurrogatePairAt(line, j, segEnd) ? 2 : 1;
           const cw = measureGlyph(j, step);
-          if (x > 0 && x + cw > limit) {
+          if (x > 0 && cw > 0 && x + cw > limit) {
             checkEdge(x + cw);
             if (segments) {
               segments.push({ startCol: rowStart, endCol: j, width: Math.min(contentWidth, x) });

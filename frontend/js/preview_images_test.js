@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 global.window = global;
 const PI = require('./preview_images.js');
@@ -227,6 +228,150 @@ function srcsOf(md, text) {
   assert.strictEqual(htmlPreviewImagePath('/api/image?path=a.png', '/note/dir'), null);
   assert.strictEqual(htmlPreviewImagePath('https://example.com/a.png', '/note/dir'), null);
   assert.strictEqual(htmlPreviewImagePath('javascript:alert(1).png', '/note/dir'), null);
+})();
+
+// ---- unsaved relative path classification & inline fallback rendering --------------------------------
+
+(function testIsUnsavedRelativeImagePath() {
+  const isUnsaved = PI.isUnsavedRelativeImagePath;
+  const bs = String.fromCharCode(92);
+
+  // Relative local paths in an unsaved note (empty noteDir) -> true
+  assert.strictEqual(isUnsaved('assets/diagram.png', ''), true);
+  assert.strictEqual(isUnsaved('./photo.jpg', ''), true);
+  assert.strictEqual(isUnsaved('image.png', ''), true);
+  assert.strictEqual(isUnsaved('assets/%E5%86%99%E7%9C%9F.png', ''), true);
+
+  // Saved note (non-empty noteDir) -> false
+  assert.strictEqual(isUnsaved('assets/diagram.png', '/notes'), false);
+  assert.strictEqual(isUnsaved('./photo.jpg', 'C:' + bs + 'notes'), false);
+
+  // Absolute paths and file: URLs in an unsaved note -> false
+  assert.strictEqual(isUnsaved('/abs/photo.png', ''), false);
+  assert.strictEqual(isUnsaved('C:/pics/photo.png', ''), false);
+  assert.strictEqual(isUnsaved('C:' + bs + 'pics' + bs + 'photo.png', ''), false);
+  assert.strictEqual(isUnsaved('file:///Users/me/photo.png', ''), false);
+  assert.strictEqual(isUnsaved('file:///C:/pics/photo.png', ''), false);
+
+  // Blocked paths (network/UNC, traversal, raw /api/image) -> false (classified as blocked, not unsaved relative)
+  assert.strictEqual(isUnsaved('//evil.example/share/a.png', ''), false);
+  assert.strictEqual(isUnsaved('../secret.png', ''), false);
+  assert.strictEqual(isUnsaved('/api/image?path=a.png', ''), false);
+
+  // Remote, data URIs, and empty -> false
+  assert.strictEqual(isUnsaved('https://example.com/a.png', ''), false);
+  assert.strictEqual(isUnsaved('http://example.com/a.png', ''), false);
+  assert.strictEqual(isUnsaved('data:image/png;base64,AAAA', ''), false);
+  assert.strictEqual(isUnsaved('', ''), false);
+})();
+
+(function testFormatFallbackDetailAndPlainTextEscaping() {
+  assert.strictEqual(
+    PI.formatFallbackDetail('assets/%E5%86%99%E7%9C%9F.png', 'Architecture'),
+    'Architecture (assets/写真.png)'
+  );
+  assert.strictEqual(
+    PI.formatFallbackDetail('assets/only.png', ''),
+    'assets/only.png'
+  );
+  assert.strictEqual(
+    PI.formatFallbackDetail('data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==', 'Inline badge'),
+    'Inline badge',
+    'data: URI payload must not be dumped into fallback detail'
+  );
+  assert.strictEqual(
+    PI.formatFallbackDetail('data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==', ''),
+    'data:'
+  );
+
+  const doc = createMockDocument();
+  const p = createMockNode('p', doc);
+  const img = createMockNode('img', doc);
+  const xssAlt = '<img src=x onerror=alert(1)>';
+  const xssSrc = '//evil.example/<script>alert(2)</script>.png';
+  img.setAttribute('src', xssSrc);
+  img.setAttribute('alt', xssAlt);
+  p.appendChild(img);
+
+  const detail = PI.formatFallbackDetail(xssSrc, xssAlt);
+  const box = PI.replacePreviewImageWithFallback(img, 'Image blocked for security', detail, 'blocked');
+  assert.ok(box, 'fallback element must be created');
+  assert.strictEqual(box.tagName, 'SPAN', 'fallback must use inline <span> for validity inside <p>');
+  assert.strictEqual(box.className, 'preview-image-fallback');
+  assert.strictEqual(box.dataset.fallbackReason, 'blocked');
+  assert.strictEqual(p.children.length, 1);
+  assert.strictEqual(p.children[0], box);
+  assert.strictEqual(img.dataset.previewImageFailed, '1');
+  assert.strictEqual(img.getAttribute('src'), null);
+
+  const reasonEl = box.children[0];
+  const detailEl = box.children[1];
+  assert.strictEqual(reasonEl.className, 'preview-image-fallback-reason');
+  assert.strictEqual(reasonEl.textContent, 'Image blocked for security');
+  assert.strictEqual(detailEl.className, 'preview-image-fallback-detail');
+  assert.strictEqual(detailEl.textContent, xssAlt + ' (' + xssSrc + ')');
+  assert.strictEqual(box.innerHTML, '', 'fallback must populate text via textContent, never innerHTML');
+  assert.strictEqual(detailEl.innerHTML, '', 'detail must populate text via textContent, never innerHTML');
+})();
+
+(function testBindPreviewImageLoadErrorBeforeAndAfterWrap() {
+  const doc = createMockDocument();
+
+  // Case 1: error fires before .img-draw-wrap wrapping -> replaces bare <img>
+  const p1 = createMockNode('p', doc);
+  const img1 = createMockNode('img', doc);
+  img1.complete = false;
+  img1.naturalWidth = 0;
+  img1.setAttribute('src', 'https://example.com/missing.png');
+  p1.appendChild(img1);
+
+  PI.bindPreviewImageLoadError(img1, 'Image could not be loaded', 'missing.png');
+  assert.strictEqual(p1.children[0], img1, 'pending image stays in DOM until error fires');
+
+  img1.dispatch('error');
+  assert.strictEqual(p1.children.length, 1);
+  assert.strictEqual(p1.children[0].className, 'preview-image-fallback');
+  assert.strictEqual(p1.children[0].dataset.fallbackReason, 'load-failed');
+  assert.strictEqual(img1.dataset.previewImageFailed, '1');
+
+  // Dispatching error again is a no-op
+  const firstFallback = p1.children[0];
+  img1.dispatch('error');
+  assert.strictEqual(p1.children[0], firstFallback);
+
+  // Case 2: async race where ImageDraw wraps <img> in .img-draw-wrap BEFORE error fires -> replaces entire .img-draw-wrap
+  const p2 = createMockNode('p', doc);
+  const img2 = createMockNode('img', doc);
+  img2.complete = false;
+  img2.naturalWidth = 0;
+  img2.setAttribute('src', '/api/image?path=gone.png');
+  p2.appendChild(img2);
+
+  PI.bindPreviewImageLoadError(img2, 'Image could not be loaded', 'gone.png');
+
+  const wrap = createMockNode('span', doc, { className: 'img-draw-wrap' });
+  const stage = createMockNode('span', doc, { className: 'img-draw-stage' });
+  p2.insertBefore(wrap, img2);
+  stage.appendChild(img2);
+  wrap.appendChild(stage);
+  assert.strictEqual(p2.children[0], wrap);
+
+  img2.dispatch('error');
+  assert.strictEqual(p2.children.length, 1);
+  assert.strictEqual(p2.children[0].className, 'preview-image-fallback', 'enclosing .img-draw-wrap must be replaced');
+  assert.strictEqual(p2.querySelector('.img-draw-wrap'), null, '.img-draw-wrap must be removed on load failure');
+
+  // Case 3: cached failure (complete && naturalWidth === 0) -> replaced immediately
+  const p3 = createMockNode('p', doc);
+  const img3 = createMockNode('img', doc);
+  img3.complete = true;
+  img3.naturalWidth = 0;
+  img3.setAttribute('src', 'https://example.com/cached-404.png');
+  p3.appendChild(img3);
+
+  PI.bindPreviewImageLoadError(img3, 'Image could not be loaded', 'cached-404.png');
+  assert.strictEqual(p3.children.length, 1);
+  assert.strictEqual(p3.children[0].className, 'preview-image-fallback', 'cached broken image must be replaced immediately');
 })();
 
 console.log('preview_images tests passed');

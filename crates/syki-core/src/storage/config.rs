@@ -712,15 +712,67 @@ pub fn get_config_value(root: &serde_json::Value, key: &str) -> Result<serde_jso
     Ok(cur.clone())
 }
 
+/// Validates that an explicit cascade endpoint is empty (managed local sidecar) or an
+/// `http://` / `https://` URL targeting an exact loopback host (`localhost`, `127.0.0.1`, `[::1]`).
+pub fn validate_cascade_endpoint(key: &str, endpoint: &str) -> Result<(), String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let scheme_sep = trimmed.find("://").ok_or_else(|| {
+        format!(
+            "invalid value for {key}: cascade endpoint must be an http:// or https:// loopback URL"
+        )
+    })?;
+    let scheme = &trimmed[..scheme_sep];
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(format!(
+            "invalid value for {key}: unsupported scheme '{scheme}' (only http:// and https:// loopback URLs are allowed)"
+        ));
+    }
+    let normalized = crate::api_host::normalize_api_host(trimmed)
+        .ok_or_else(|| format!("invalid value for {key}: malformed cascade endpoint URL"))?;
+    if !crate::api_host::is_loopback_api_host(&normalized) {
+        return Err(format!(
+            "invalid value for {key}: cascade endpoint host '{normalized}' must be a loopback address (localhost, 127.0.0.1, or [::1])"
+        ));
+    }
+    Ok(())
+}
+
 /// Validates `key` and `value` against the config schema without loading `config.json`.
 pub fn validate_config_value(key: &str, value: &serde_json::Value) -> Result<(), String> {
     let _ = split_config_key(key)?;
-    let kind = config_key_kind(key.trim()).ok_or_else(|| format!("unknown config key: {key}"))?;
+    let trimmed_key = key.trim();
+    let kind = config_key_kind(trimmed_key).ok_or_else(|| format!("unknown config key: {key}"))?;
     if !kind.matches(value) {
         return Err(format!(
             "invalid value type for {key}: expected {}",
             kind.label()
         ));
+    }
+    match trimmed_key {
+        "cascade.fastEndpoint" | "cascade.strongEndpoint" => {
+            if let Some(endpoint) = value.as_str() {
+                validate_cascade_endpoint(trimmed_key, endpoint)?;
+            }
+        }
+        "cascade" => {
+            if let Some(obj) = value.as_object() {
+                for field in ["fastEndpoint", "strongEndpoint"] {
+                    if let Some(v) = obj.get(field) {
+                        if v.is_null() {
+                            continue;
+                        }
+                        let endpoint = v.as_str().ok_or_else(|| {
+                            format!("invalid value type for cascade.{field}: expected string")
+                        })?;
+                        validate_cascade_endpoint(&format!("cascade.{field}"), endpoint)?;
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1422,5 +1474,68 @@ mod tests {
             serde_json::json!("http://127.0.0.1:8081/v1")
         );
         assert!(set_config_value(&mut root, "cascade.enabled", serde_json::json!("yes")).is_err());
+    }
+
+    #[test]
+    fn cascade_endpoints_require_http_or_https_loopback_hosts_or_empty() {
+        for key in ["cascade.fastEndpoint", "cascade.strongEndpoint"] {
+            for valid in [
+                "",
+                "   ",
+                "http://127.0.0.1:8081/v1",
+                "http://localhost:8082/v1",
+                "http://[::1]:8081/v1",
+                "https://127.0.0.1:8443/v1",
+                "HTTP://LOCALHOST/v1",
+            ] {
+                assert!(
+                    validate_config_value(key, &serde_json::json!(valid)).is_ok(),
+                    "expected {key}={valid:?} to be accepted"
+                );
+            }
+
+            for invalid in [
+                "https://192.0.2.1/v1",
+                "https://192.0.2.2/v1",
+                "https://api.openai.com/v1",
+                "http://localhost.evil.example/v1",
+                "http://127.0.0.1@evil.example/v1",
+                "http://127.0.0.2:8081/v1",
+                "ftp://127.0.0.1:8081/v1",
+                "file:///etc/passwd",
+                "localhost:8081",
+                "http://",
+                "http://[::1/v1",
+                "http://bad host/v1",
+                "http://127.0.0.1:0/v1",
+            ] {
+                let err = validate_config_value(key, &serde_json::json!(invalid))
+                    .expect_err(&format!("expected {key}={invalid:?} to be rejected"));
+                assert!(
+                    err.contains(key),
+                    "error message should mention {key}, got: {err}"
+                );
+            }
+        }
+
+        // Setting the entire cascade object also validates fastEndpoint/strongEndpoint.
+        assert!(validate_config_value(
+            "cascade",
+            &serde_json::json!({
+                "enabled": true,
+                "fastEndpoint": "http://127.0.0.1:8081/v1",
+                "strongEndpoint": "http://[::1]:8082/v1"
+            })
+        )
+        .is_ok());
+        assert!(validate_config_value(
+            "cascade",
+            &serde_json::json!({
+                "enabled": true,
+                "fastEndpoint": "https://192.0.2.1/v1",
+                "strongEndpoint": "http://127.0.0.1:8082/v1"
+            })
+        )
+        .is_err());
     }
 }

@@ -956,3 +956,269 @@ test('showMessage integrates with ChromeOverlay.bottomLayout to top-anchor above
   h.advanceBy(4000);
   assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
 });
+
+test('five editor failure, fallback, and unsaved-conflict handlers pass { important: true }, float in Zen mode, and resist routine save overwrites', async () => {
+  const fnRunResultAction = extractFunctionSource(appSrc, 'function runResultAction(');
+  const fnExecuteToggleComment = extractFunctionSource(appSrc, 'function executeToggleComment(');
+  const fnImeRetypeReasonText = extractFunctionSource(appSrc, 'function imeRetypeReasonText(');
+  const fnFinishImeRetype = extractFunctionSource(appSrc, 'function finishImeRetype(');
+  const fnGenerateImageFromMermaid = extractFunctionSource(appSrc, 'async function generateImageFromMermaid(');
+  const fnOnScrapAppended = extractFunctionSource(appSrc, 'window.onScrapAppended = async function(');
+
+  const assertImportantAndProtectedInZen = (h, calls, expectedMsg, label) => {
+    assert.strictEqual(calls.length, 1, `${label}: expected exactly one showMessage call`);
+    assert.strictEqual(calls[0].msg, expectedMsg, `${label}: expected message`);
+    assert.strictEqual(Boolean(calls[0].opts && calls[0].opts.important), true, `${label}: must pass { important: true }`);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, `${label}: must float in Zen mode`);
+    assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true, `${label}: must have important styling`);
+    assert.strictEqual(h.floatingToast.textContent, expectedMsg, `${label}: floating toast text must match`);
+    assert.strictEqual(h.statMessage.hasAttribute('data-important'), true, `${label}: must set data-important`);
+
+    // Subsequent non-important save toasts (both routine Ctrl+S and quiet autosave) must not overwrite the important toast
+    h.advanceBy(300);
+    h.sandbox.showMessage('Saved', 2500);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, `${label}: routine save must not dismiss toast`);
+    assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true, `${label}: routine save must keep important styling`);
+    assert.strictEqual(h.floatingToast.textContent, expectedMsg, `${label}: routine save must not overwrite toast text`);
+
+    h.advanceBy(300);
+    h.sandbox.showMessage('Saved', 1500, { quiet: true });
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, `${label}: quiet autosave must not dismiss toast`);
+    assert.strictEqual(h.floatingToast.textContent, expectedMsg, `${label}: quiet autosave must not overwrite toast text`);
+  };
+
+  // 1. runResultAction: resultUnclosed -> important; routine notices stay non-important
+  {
+    const runResultCase = ({ block, body = '', action = 'resultCopy' }) => {
+      const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+      const calls = [];
+      const editor = { value: '<!-- syki:result -->\nbody', selectionStart: 0 };
+      const ctx = {
+        window: {
+          ResultBlocks: {
+            blockAt: () => block,
+            bodyText: () => body,
+          },
+        },
+        editorEl: editor,
+        isPreviewMode: false,
+        getActiveEditor: () => editor,
+        t: (k) => k,
+        showMessage: (msg, ms, opts) => {
+          calls.push({ msg, ms, opts });
+          h.sandbox.showMessage(msg, ms, opts);
+        },
+      };
+      vm.runInNewContext(fnRunResultAction + '\nthis.runResultAction = runResultAction;', ctx);
+      ctx.runResultAction(action);
+      return { h, calls };
+    };
+
+    const unclosed = runResultCase({ block: { closed: false } });
+    assertImportantAndProtectedInZen(unclosed.h, unclosed.calls, 'resultUnclosed', 'runResultAction resultUnclosed');
+
+    const noneAtCaret = runResultCase({ block: null });
+    assert.strictEqual(noneAtCaret.calls.length, 1);
+    assert.strictEqual(noneAtCaret.calls[0].msg, 'resultNoneAtCaret');
+    assert.strictEqual(Boolean(noneAtCaret.calls[0].opts && noneAtCaret.calls[0].opts.important), false, 'resultNoneAtCaret must stay non-important');
+    assert.strictEqual(noneAtCaret.h.floatingToast.classList.contains('hidden'), true);
+
+    const emptyBody = runResultCase({ block: { closed: true }, body: '' });
+    assert.strictEqual(emptyBody.calls.length, 1);
+    assert.strictEqual(emptyBody.calls[0].msg, 'resultEmptyBody');
+    assert.strictEqual(Boolean(emptyBody.calls[0].opts && emptyBody.calls[0].opts.important), false, 'resultEmptyBody must stay non-important');
+    assert.strictEqual(emptyBody.h.floatingToast.classList.contains('hidden'), true);
+  }
+
+  // 2. executeToggleComment: all refusal reasons -> important; skipped/nothing stay non-important
+  {
+    const refusalCases = [
+      ['unclosed', 'commentToggleUnclosed'],
+      ['terminator', 'commentToggleTerminator'],
+      ['marker', 'commentToggleMarker'],
+      ['overlap', 'commentToggleOverlap'],
+      ['tags', 'commentToggleTags'],
+      ['other', 'commentToggleUnsafe'],
+    ];
+
+    const runToggleCase = (toggleResult) => {
+      const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+      const calls = [];
+      const editor = {
+        value: '<!-- unclosed\nhello',
+        selectionStart: 14,
+        selectionEnd: 19,
+        focus: () => {},
+        setSelectionRange: () => {},
+      };
+      const ctx = {
+        config: { general: { commentStyle: 'line' } },
+        window: {
+          CommentToggle: {
+            toggleComment: () => toggleResult,
+          },
+        },
+        t: (k, p) => (p && p.lines ? `${k}:${p.lines}` : k),
+        insertTextWithUndo: () => {},
+        onEditorInput: () => {},
+        hideCursorAura: () => {},
+        triggerCursorAuraDebounced: () => {},
+        showMessage: (msg, ms, opts) => {
+          calls.push({ msg, ms, opts });
+          h.sandbox.showMessage(msg, ms, opts);
+        },
+      };
+      vm.runInNewContext(fnExecuteToggleComment + '\nthis.executeToggleComment = executeToggleComment;', ctx);
+      ctx.executeToggleComment(editor);
+      return { h, calls, ctx, editor };
+    };
+
+    for (const [reason, expectedKey] of refusalCases) {
+      const { h, calls } = runToggleCase({ status: 'refused', reason, skipped: [] });
+      assertImportantAndProtectedInZen(h, calls, expectedKey, `executeToggleComment refused (${reason})`);
+    }
+
+    // Routine notices must stay non-important
+    const skipped = runToggleCase({ status: 'commented', start: 0, end: 5, replacement: '<!-- a -->', selStart: 0, selEnd: 10, skipped: [2] });
+    assert.strictEqual(skipped.calls.length, 1);
+    assert.strictEqual(skipped.calls[0].msg, 'commentToggleSkipped:2');
+    assert.strictEqual(Boolean(skipped.calls[0].opts && skipped.calls[0].opts.important), false, 'commentToggleSkipped must stay non-important');
+    assert.strictEqual(skipped.h.floatingToast.classList.contains('hidden'), true);
+
+    const nothing = runToggleCase({ status: 'nothing', reason: '', skipped: [] });
+    assert.strictEqual(nothing.calls.length, 1);
+    assert.strictEqual(nothing.calls[0].msg, 'commentToggleNothing');
+    assert.strictEqual(Boolean(nothing.calls[0].opts && nothing.calls[0].opts.important), false, 'commentToggleNothing must stay non-important');
+    assert.strictEqual(nothing.h.floatingToast.classList.contains('hidden'), true);
+
+    // Edge cases: rapid duplicate triggers coalesce without stacking, and important refusal replaces an open interactive toast cleanly
+    {
+      const { h, calls, ctx, editor } = runToggleCase({ status: 'refused', reason: 'unclosed', skipped: [] });
+      assert.strictEqual(calls.length, 1);
+      const timersBefore = h.timers.length;
+      h.advanceBy(100);
+      ctx.executeToggleComment(editor);
+      assert.strictEqual(calls.length, 2);
+      assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+      assert.strictEqual(h.floatingToast.textContent, 'commentToggleUnclosed');
+      assert.strictEqual(h.floatingToast.children.length, 0, 'coalesced non-interactive toast must not stack child nodes');
+      assert.ok(h.timers.length > timersBefore, 'coalesced duplicate should reschedule expiry timer');
+    }
+
+    {
+      const h = createToastHarness({ innerWidth: 1280, zenMode: false });
+      h.sandbox.showMessage('Interactive notice', 6000, {
+        action: { label: 'Undo', onClick: () => {} },
+      });
+      assert.strictEqual(h.sandbox.isInteractiveToastOpen(), true);
+      assert.strictEqual(h.statMessage.getAttribute('aria-live'), 'off');
+
+      const editor = { value: '<!-- unclosed\nhello', selectionStart: 14, selectionEnd: 19 };
+      const ctx = {
+        config: { general: { commentStyle: 'line' } },
+        window: { CommentToggle: { toggleComment: () => ({ status: 'refused', reason: 'unclosed', skipped: [] }) } },
+        t: (k) => k,
+        showMessage: (msg, ms, opts) => h.sandbox.showMessage(msg, ms, opts),
+      };
+      vm.runInNewContext(fnExecuteToggleComment + '\nthis.executeToggleComment = executeToggleComment;', ctx);
+      ctx.executeToggleComment(editor);
+
+      assert.strictEqual(h.sandbox.isInteractiveToastOpen(), false, 'important refusal must replace open interactive toast');
+      assert.strictEqual(h.sandbox.isImportantToastOpen(), true);
+      assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+      assert.strictEqual(h.floatingToast.classList.contains('floating-toast-interactive'), false);
+      assert.strictEqual(h.floatingToast.textContent, 'commentToggleUnclosed');
+      assert.strictEqual(h.statMessage.getAttribute('aria-live'), 'polite', 'live region must be restored after replacing interactive toast');
+    }
+  }
+
+  // 3. finishImeRetype: imeRetypeFellBack -> important
+  {
+    const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+    const calls = [];
+    const pending = { id: 'ime-1', pos: 0, romaji: 'nihon', hiragana: 'にほん', timer: 1 };
+    const ctx = {
+      pendingImeRetype: pending,
+      clearTimeout: () => {},
+      editorEl: { value: 'nihon', selectionStart: 5, setSelectionRange: () => {} },
+      planImeRetypeFallback: () => ({ start: 0, end: 5 }),
+      insertTextWithUndo: () => {},
+      onEditorInput: () => {},
+      window: { backend: { setIMEMode: () => {} } },
+      t: (k) => k,
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+    };
+    vm.runInNewContext(
+      fnImeRetypeReasonText + '\n' + fnFinishImeRetype + '\nthis.finishImeRetype = finishImeRetype;',
+      ctx
+    );
+    ctx.finishImeRetype(pending, 'timeout');
+    assertImportantAndProtectedInZen(h, calls, 'imeRetypeFellBack (imeRetypeReasonTimeout)', 'finishImeRetype');
+  }
+
+  // 4. generateImageFromMermaid: geminiKeyRequired -> important
+  {
+    const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+    const calls = [];
+    const editor = { value: '```mermaid\ngraph TD; A-->B;\n```', selectionStart: 0, selectionEnd: 0 };
+    const ctx = {
+      clearGhostText: () => {},
+      getActivePaneTarget: () => ({ editor, tab: { id: 'tab-1', content: editor.value }, previewPane: null }),
+      extractMermaidAtCursor: () => 'graph TD; A-->B;',
+      config: { image: {}, vision: {}, text: {} },
+      borrowedApiKey: () => '',
+      window: { backend: {} },
+      t: (k) => k,
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+    };
+    vm.runInNewContext(fnGenerateImageFromMermaid + '\nthis.generateImageFromMermaid = generateImageFromMermaid;', ctx);
+    const res = await ctx.generateImageFromMermaid();
+    assert.strictEqual(res, null);
+    assertImportantAndProtectedInZen(h, calls, 'geminiKeyRequired', 'generateImageFromMermaid');
+  }
+
+  // 5. window.onScrapAppended: scrapKeptUnsavedEdits -> important; scrapAppended stays non-important
+  {
+    const runScrapCase = async (data) => {
+      const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+      const calls = [];
+      const tab = { id: 'tab-scrap', content: 'unsaved edits', isDirty: true };
+      const ctx = {
+        window: {},
+        lastPipedCwd: '',
+        activeTabId: 'tab-scrap',
+        editorEl: { value: 'unsaved edits', scrollTop: 0, scrollHeight: 100 },
+        tabUndoHistory: null,
+        findTabByPath: () => tab,
+        refreshTabFromDisk: async () => 'kept',
+        selectTab: () => {},
+        updateLineNumbers: () => {},
+        saveSessionDebounced: () => {},
+        setTimeout: () => {},
+        t: (k, p) => (p && p.command ? `${k}:${p.command}` : k),
+        showMessage: (msg, ms, opts) => {
+          calls.push({ msg, ms, opts });
+          h.sandbox.showMessage(msg, ms, opts);
+        },
+      };
+      vm.runInNewContext(fnOnScrapAppended, ctx);
+      await ctx.window.onScrapAppended(data);
+      return { h, calls };
+    };
+
+    const kept = await runScrapCase({ filePath: '/tmp/scrap.md' });
+    assertImportantAndProtectedInZen(kept.h, kept.calls, 'scrapKeptUnsavedEdits', 'onScrapAppended kept unsaved edits');
+
+    const appended = await runScrapCase({ filePath: '/tmp/scrap.md', appendedEntry: 'new line', command: 'echo hi' });
+    assert.strictEqual(appended.calls.length, 1);
+    assert.strictEqual(appended.calls[0].msg, 'scrapAppended:echo hi');
+    assert.strictEqual(Boolean(appended.calls[0].opts && appended.calls[0].opts.important), false, 'scrapAppended must stay non-important');
+    assert.strictEqual(appended.h.floatingToast.classList.contains('hidden'), true);
+  }
+});

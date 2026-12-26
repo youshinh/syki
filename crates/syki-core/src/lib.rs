@@ -5,7 +5,6 @@
 //! resolution (instance-scoped data directory, mutex name and WebView2
 //! user-data folder). It intentionally has no UI or OS-binding code.
 
-#[cfg(feature = "full")]
 pub mod api_host;
 pub mod constraint_verify;
 #[cfg(feature = "full")]

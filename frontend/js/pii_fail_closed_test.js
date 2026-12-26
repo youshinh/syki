@@ -2149,6 +2149,151 @@ async function runRoutedScenario(opts) {
     console.log('PASS: pre-load app.js alone enforces cloud autocomplete and queryDecisionModel PII masking before deferred boot');
   }
 
+  // Cascade endpoint cloud classification & PII masking fail-closed tests
+  {
+    const t = createTranslator(I18N, 'en');
+    const queryLLMCalls = [];
+    const attrs = {};
+    const statAi = {
+      title: '',
+      textContent: '',
+      style: { setProperty() {}, removeProperty() {} },
+      classList: createMockClassList(),
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; }
+    };
+
+    const cascadeSandbox = {
+      config: {
+        general: { language: 'en' },
+        text: { provider: 'syki-lite', baseUrl: 'syki-lite://local', model: 'syki-lite-v8.2' },
+        cascade: {
+          enabled: true,
+          fastEndpoint: 'https://192.0.2.1/v1',
+          strongEndpoint: 'https://192.0.2.2/v1'
+        }
+      },
+      document: { getElementById: (id) => (id === 'stat-ai' ? statAi : null) },
+      pendingLLMRequests: new Map(),
+      getActiveModelDownload: () => null,
+      isLlmConfigured: () => true,
+      isPiiMaskActive: () => true,
+      t,
+      goErr: (e) => GoText.localizeError(e, 'en', t),
+      getActivePiiMaskConfig: () => ({
+        settings: { enabled: true, confirmMode: 'auto', groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true } },
+        enabledCategories: PiiMasker.resolveEnabledCategories({
+          enabled: true,
+          confirmMode: 'auto',
+          groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+        })
+      }),
+      showMessage: () => {},
+      openSettings: () => {},
+      computePayloadFnv1a64: (txt) => 'hash:' + String(txt || '').length,
+      showPiiConfirmModalAsync: async () => ({ accepted: true }),
+      URL,
+      console,
+      Promise,
+      JSON,
+      String,
+      Boolean,
+      Array,
+      Math,
+      Number,
+      Object,
+      Error
+    };
+    cascadeSandbox.window = {
+      GoText,
+      PiiMasker,
+      backend: {
+        queryLLMAsync: (...args) => { queryLLMCalls.push(args); return Promise.resolve(); }
+      },
+      __onLLMResult: () => {}
+    };
+    cascadeSandbox.S = cascadeSandbox;
+
+    vm.createContext(cascadeSandbox);
+    vm.runInContext(
+      [
+        fnIsCloudEndpoint,
+        fnRefreshStatusAI,
+        fnFormatDestination,
+        fnBuildCategorySummary,
+        fnFormatCategoryCount,
+        fnFormatCategoryBreakdown,
+        fnFormatStructured,
+        fnExtractL2,
+        fnShowNotice,
+        fnPrepare,
+        fnDispatch
+      ].join('\n\n') +
+      '\nthis.isCloudEndpoint = isCloudEndpoint;\nthis.refreshStatusAI = refreshStatusAI;\nthis.preparePromptWithPiiMaskAsync = preparePromptWithPiiMaskAsync;\nthis.dispatchProtectedQueryLLM = dispatchProtectedQueryLLM;',
+      cascadeSandbox
+    );
+
+    const sensitivePrompt = 'Contact alice@example.com with token sk-test12345678901234567890';
+
+    // Non-loopback cascade endpoints force cloud classification even when config.text is syki-lite://local
+    assert.strictEqual(
+      cascadeSandbox.isCloudEndpoint(cascadeSandbox.config.text),
+      true,
+      'isCloudEndpoint must return true when enabled cascade has non-loopback endpoints'
+    );
+    cascadeSandbox.refreshStatusAI();
+    assert.strictEqual(statAi.getAttribute('data-pii'), 'on', 'refreshStatusAI must surface cloud PII state for non-loopback cascade');
+
+    const prep = await cascadeSandbox.preparePromptWithPiiMaskAsync(sensitivePrompt, cascadeSandbox.config.text);
+    assert.strictEqual(prep.cancelled, false);
+    assert.ok(!prep.prompt.includes('alice@example.com'), 'preparePromptWithPiiMaskAsync must mask email when non-loopback cascade is enabled');
+    assert.ok(!prep.prompt.includes('sk-test12345678901234567890'), 'preparePromptWithPiiMaskAsync must mask secret when non-loopback cascade is enabled');
+
+    cascadeSandbox.pendingLLMRequests.set('req-cascade-1', { kind: 'ask' });
+    cascadeSandbox.dispatchProtectedQueryLLM('req-cascade-1', sensitivePrompt, cascadeSandbox.config.text);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(queryLLMCalls.length, 1);
+    assert.ok(!queryLLMCalls[0][1].includes('alice@example.com'), 'dispatchProtectedQueryLLM must not send raw email when non-loopback cascade is enabled');
+
+    // Single non-loopback or unparseable cascade endpoint also fails closed to cloud
+    for (const badCascade of [
+      { enabled: true, fastEndpoint: 'http://127.0.0.1:8081/v1', strongEndpoint: 'https://192.0.2.2/v1' },
+      { enabled: true, fastEndpoint: 'https://192.0.2.1/v1', strongEndpoint: '' },
+      { enabled: true, fastEndpoint: 'not-a-url', strongEndpoint: 'http://127.0.0.1:8082/v1' },
+      { enabled: true, fastEndpoint: 'ftp://127.0.0.1:8081/v1', strongEndpoint: 'http://127.0.0.1:8082/v1' },
+      { enabled: true, fastEndpoint: 'http://localhost.evil.example/v1', strongEndpoint: 'http://127.0.0.1:8082/v1' }
+    ]) {
+      cascadeSandbox.config.cascade = badCascade;
+      assert.strictEqual(
+        cascadeSandbox.isCloudEndpoint(cascadeSandbox.config.text),
+        true,
+        `isCloudEndpoint must fail closed (true) for cascade=${JSON.stringify(badCascade)}`
+      );
+    }
+
+    // Valid loopback cascade endpoints, empty endpoints, or disabled cascade remain local for syki-lite
+    for (const localCascade of [
+      { enabled: true, fastEndpoint: '', strongEndpoint: '' },
+      { enabled: true, fastEndpoint: '   ', strongEndpoint: '  ' },
+      { enabled: true, fastEndpoint: 'http://127.0.0.1:8081/v1', strongEndpoint: 'http://localhost:8082/v1' },
+      { enabled: true, fastEndpoint: 'http://[::1]:8081/v1', strongEndpoint: 'https://127.0.0.1:8443/v1' },
+      { enabled: false, fastEndpoint: 'https://192.0.2.1/v1', strongEndpoint: 'https://192.0.2.2/v1' }
+    ]) {
+      cascadeSandbox.config.cascade = localCascade;
+      assert.strictEqual(
+        cascadeSandbox.isCloudEndpoint(cascadeSandbox.config.text),
+        false,
+        `isCloudEndpoint must remain local (false) for cascade=${JSON.stringify(localCascade)}`
+      );
+    }
+
+    const localPrep = await cascadeSandbox.preparePromptWithPiiMaskAsync(sensitivePrompt, cascadeSandbox.config.text);
+    assert.strictEqual(localPrep.prompt, sensitivePrompt, 'local loopback/disabled cascade must not alter local prompt');
+
+    console.log('PASS: cascade-aware isCloudEndpoint fails closed for non-loopback endpoints and preserves local loopback endpoints');
+  }
+
   console.log('All pii_fail_closed tests passed.');
 })().catch((err) => {
   console.error(err);

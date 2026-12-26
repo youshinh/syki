@@ -373,14 +373,22 @@
           const isLite = (selEl && selEl.value === 'syki-lite') || (urlEl && urlEl.value.trim().toLowerCase().startsWith('syki-lite://'));
           els.box.classList.toggle('hidden', !isLite);
           if (!isLite) return false;
-          if (els.installBtn) els.installBtn.disabled = downloading;
-          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = downloading;
+          const busy = Boolean(downloading || cascadeDownloading);
+          if (els.installBtn) els.installBtn.disabled = busy;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = busy;
           setVisible(els.cancelBtn, downloading);
           if (els.progEl) {
             setVisible(els.progEl, downloading);
             els.progEl.value = downloading ? (S.liteDownloadPct || 0) : 0;
           }
           if (downloading) setVisible(els.removeBtn, false);
+          return true;
+        },
+        canStartInstall() {
+          if (cascadeDownloading) {
+            if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+            return false;
+          }
           return true;
         },
         onNoBackend(els, { setVisible }) {
@@ -414,8 +422,9 @@
           }
         },
         onRefreshError(_err, els, { setVisible }) {
-          if (els.installBtn) els.installBtn.disabled = false;
-          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
+          const busy = Boolean(cascadeDownloading);
+          if (els.installBtn) els.installBtn.disabled = busy;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = busy;
           setVisible(els.cancelBtn, false);
           setVisible(els.removeBtn, false);
           if (els.progEl) {
@@ -513,7 +522,10 @@
         },
         onBindExtra(_els, { refresh }) {
           const provSel = document.getElementById('cfg-text-provider');
-          if (provSel) provSel.addEventListener('change', () => refresh());
+          if (provSel) provSel.addEventListener('change', () => {
+            refresh();
+            if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
+          });
         },
       }, localModelDeps());
     }
@@ -539,6 +551,7 @@
           missingGuide: 'cascade-missing-guide',
           dlStatus: 'cascade-dl-status',
           progress: 'cascade-dl-progress',
+          actions: 'cascade-dl-actions',
           installBtn: 'btn-cascade-install-missing',
           cancelBtn: 'btn-cascade-cancel',
           feedback: 'cascade-local-feedback',
@@ -632,7 +645,7 @@
         },
         onNoBackend(els, { preserveStatus, setVisible, tr }) {
           const installed = S.diagramModelInstalled === true;
-          const busyWithLite = Boolean(S.liteDownloading);
+          const busyWithLite = Boolean(S.liteDownloading || cascadeDownloading);
           els.statusEl.classList.toggle('is-installed', installed);
           if (!preserveStatus) {
             els.statusEl.textContent = tr(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
@@ -653,7 +666,7 @@
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
           if (!downloading && st) {
             const installed = Boolean(st.diagramInstalled && st.runtimeInstalled);
-            const busyNow = Boolean(S.liteDownloading);
+            const busyNow = Boolean(S.liteDownloading || cascadeDownloading);
             S.diagramModelInstalled = installed;
             els.statusEl.classList.toggle('is-installed', installed);
             if (!preserveStatus) {
@@ -670,7 +683,7 @@
           }
         },
         onRefreshError(_err, els, { setVisible }) {
-          const busyNow = Boolean(S.liteDownloading);
+          const busyNow = Boolean(S.liteDownloading || cascadeDownloading);
           if (els.statusEl) els.statusEl.classList.remove('is-installed');
           if (els.installBtn) {
             els.installBtn.disabled = busyNow;
@@ -686,7 +699,7 @@
           syncDiagramEnabledToggleUi(S.diagramModelInstalled === true);
         },
         canStartInstall(_els, startOpts) {
-          if (S.liteDownloading) {
+          if (S.liteDownloading || cascadeDownloading) {
             if (startOpts && startOpts.fromAskBar) {
               setInlineDiagramInstallUi({ active: false, statusText: t('sykiDiagramBusyWaitLite') });
             } else {
@@ -1496,6 +1509,7 @@
       sel.value = 'custom';
     }
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
+    if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
   }
 
   function bindSettingsProviderAndModelControls() {
@@ -1909,8 +1923,8 @@
       const validation = settingsCtrl.validateForm();
       if (!validation.valid) return;
     }
-    S.config.text.baseUrl = document.getElementById('cfg-base-url').value.trim() || 'http://localhost:11434';
-    S.config.text.model = document.getElementById('cfg-model').value.trim() || 'qwen2.5:latest';
+    S.config.text.baseUrl = document.getElementById('cfg-base-url').value.trim();
+    S.config.text.model = document.getElementById('cfg-model').value.trim();
     S.config.text.apiKey = document.getElementById('cfg-api-key').value.trim();
     S.config.text.systemPrompt = document.getElementById('cfg-system-prompt').value.trim();
     const readPositiveOrZero = (id) => {
@@ -1945,8 +1959,8 @@
     }
 
     S.config.autocomplete.enabled = document.getElementById('cfg-auto-enabled').checked;
-    S.config.autocomplete.baseUrl = document.getElementById('cfg-auto-base-url').value.trim() || 'http://localhost:11434';
-    S.config.autocomplete.model = document.getElementById('cfg-auto-model').value.trim() || 'qwen2.5:latest';
+    S.config.autocomplete.baseUrl = document.getElementById('cfg-auto-base-url').value.trim();
+    S.config.autocomplete.model = document.getElementById('cfg-auto-model').value.trim();
     S.config.autocomplete.apiKey = document.getElementById('cfg-auto-api-key').value.trim();
     const saveAutoTokensEl = document.getElementById('cfg-auto-tokens');
     if (saveAutoTokensEl) {
@@ -1972,7 +1986,7 @@
     if (saveInheritEl) {
       S.config.general.inheritTextConnection = saveInheritEl.checked;
       if (saveInheritEl.checked) {
-        if (!S.config.vision.baseUrl || S.config.vision.baseUrl === 'https://generativelanguage.googleapis.com') {
+        if (S.config.text.baseUrl && (!S.config.vision.baseUrl || S.config.vision.baseUrl === 'https://generativelanguage.googleapis.com')) {
           S.config.vision.baseUrl = S.config.text.baseUrl;
         }
         if (!S.config.vision.apiKey && S.config.text.apiKey) {
@@ -2571,6 +2585,8 @@
     try {
       const caches = await be.listVoiceCaches();
       if (!Array.isArray(caches) || !caches.length) return;
+      const pending = caches.filter((c) => c && c.kept !== true);
+      if (!pending.length) return;
 
       await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
       const byId = (id) => document.getElementById(id);
@@ -2586,7 +2602,7 @@
       const btnClose = byId('btn-voice-recovery-close');
       if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
 
-      let activeItems = caches.slice();
+      let activeItems = pending.slice();
       let running = false;
       let cancelRequested = false;
 
