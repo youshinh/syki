@@ -1165,6 +1165,12 @@ button.inline-prompt-badge:disabled {
   flex-direction: column;
 }
 
+.modal-backdrop[data-toast-clearance="top"] > .quick-pick-modal {
+  top: max(var(--panel-modal-top, 54px), var(--toast-top-clearance, 0px));
+  max-height: calc(100vh - max(var(--panel-modal-top, 54px), var(--toast-top-clearance, 0px)) - 16px);
+  max-height: calc(100dvh - max(var(--panel-modal-top, 54px), var(--toast-top-clearance, 0px)) - 16px);
+}
+
 .quick-pick-input-wrap {
   min-height: 44px;
   padding: 6px 10px 6px 12px;

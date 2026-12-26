@@ -580,6 +580,7 @@
   const MODAL_DIALOG_OPEN_SELECTOR = '.modal-backdrop:not(.hidden), [data-a11y-dialog="true"]:not(.hidden)';
   const MODAL_TOAST_TOP = 12;
   const MODAL_TOAST_GAP = 8;
+  const TOAST_TOP_CLEARANCE_PROP = '--toast-top-clearance';
 
   function isElVisible(el, win) {
     if (!el) return false;
@@ -680,6 +681,7 @@
     let modalBodyObserver = null;
     let observedModals = new WeakSet();
     let clearedBackdrops = new Set();
+    let paletteNaturalTop = new WeakMap();
     let lastLiveBottom = null;
     let recalculating = false;
 
@@ -717,7 +719,13 @@
         }
         if (backdrop.style) {
           backdrop.style.paddingTop = '';
+          if (typeof backdrop.style.removeProperty === 'function') {
+            backdrop.style.removeProperty(TOAST_TOP_CLEARANCE_PROP);
+          } else if (typeof backdrop.style.setProperty === 'function') {
+            backdrop.style.setProperty(TOAST_TOP_CLEARANCE_PROP, '');
+          }
         }
+        paletteNaturalTop.delete(backdrop);
         clearedBackdrops.delete(backdrop);
       });
     }
@@ -1130,20 +1138,60 @@
                   continue;
                 }
                 const card = typeof modal.querySelector === 'function' ? modal.querySelector('.modal-card') : null;
-                const cardRect = card ? rectOf(card) : null;
-                if (!cardRect || !(cardRect.height > 0)) continue;
-                if (!rectsIntersectX(toastRect, cardRect)) continue;
+                if (card) {
+                  const cardRect = rectOf(card);
+                  if (!cardRect || !(cardRect.height > 0)) continue;
+                  if (!rectsIntersectX(toastRect, cardRect)) continue;
+                  const alreadyCleared = typeof modal.getAttribute === 'function' && modal.getAttribute('data-toast-clearance') === 'top';
+                  const naturalTop = vh > 0 ? Math.floor((vh - cardRect.height) / 2) : cardRect.top;
+                  const wouldIntersect = alreadyCleared
+                    ? (naturalTop < neededTop || cardRect.top < neededTop)
+                    : (cardRect.top < neededTop);
+                  if (wouldIntersect) {
+                    if (typeof modal.setAttribute === 'function') {
+                      modal.setAttribute('data-toast-clearance', 'top');
+                    }
+                    if (modal.style) {
+                      modal.style.paddingTop = neededTop + 'px';
+                    }
+                    clearedBackdrops.add(modal);
+                    nextCleared.add(modal);
+                  }
+                  continue;
+                }
+                const palette = typeof modal.querySelector === 'function' ? modal.querySelector('.quick-pick-modal') : null;
+                const paletteRect = palette ? rectOf(palette) : null;
+                if (!paletteRect || !(paletteRect.height > 0)) continue;
+                if (!rectsIntersectX(toastRect, paletteRect)) continue;
                 const alreadyCleared = typeof modal.getAttribute === 'function' && modal.getAttribute('data-toast-clearance') === 'top';
-                const naturalTop = vh > 0 ? Math.floor((vh - cardRect.height) / 2) : cardRect.top;
+                let naturalTop = paletteRect.top;
+                if (alreadyCleared) {
+                  const prevRaw = modal.style && typeof modal.style.getPropertyValue === 'function'
+                    ? modal.style.getPropertyValue(TOAST_TOP_CLEARANCE_PROP)
+                    : '';
+                  const prevClearance = parseFloat(prevRaw);
+                  if (typeof modal.removeAttribute === 'function') {
+                    modal.removeAttribute('data-toast-clearance');
+                  }
+                  const unshiftedRect = rectOf(palette);
+                  if (unshiftedRect && unshiftedRect.top !== paletteRect.top) {
+                    naturalTop = unshiftedRect.top;
+                  } else if (paletteNaturalTop.has(modal) && Number.isFinite(prevClearance) && prevClearance > 0 && Math.abs(paletteRect.top - prevClearance) <= 1) {
+                    naturalTop = paletteNaturalTop.get(modal);
+                  } else if (unshiftedRect) {
+                    naturalTop = unshiftedRect.top;
+                  }
+                }
                 const wouldIntersect = alreadyCleared
-                  ? (naturalTop < neededTop || cardRect.top < neededTop)
-                  : (cardRect.top < neededTop);
+                  ? (naturalTop < neededTop || paletteRect.top < neededTop)
+                  : (paletteRect.top < neededTop);
                 if (wouldIntersect) {
+                  paletteNaturalTop.set(modal, naturalTop);
                   if (typeof modal.setAttribute === 'function') {
                     modal.setAttribute('data-toast-clearance', 'top');
                   }
-                  if (modal.style) {
-                    modal.style.paddingTop = neededTop + 'px';
+                  if (modal.style && typeof modal.style.setProperty === 'function') {
+                    modal.style.setProperty(TOAST_TOP_CLEARANCE_PROP, neededTop + 'px');
                   }
                   clearedBackdrops.add(modal);
                   nextCleared.add(modal);
