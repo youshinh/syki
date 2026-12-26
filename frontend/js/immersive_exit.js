@@ -68,9 +68,31 @@
     return false;
   }
 
+  const TOP_FLOATING_BARS = [
+    { id: 'voice-inline-banner', dockable: false },
+    { id: 'voice-recovery-bar', dockable: false },
+    { id: 'inline-prompt-bar', dockable: true },
+    { id: 'cli-filter-bar', dockable: true },
+  ];
+
+  function hasOpenTopFloatingBar(doc, win) {
+    if (!doc || typeof doc.getElementById !== 'function') return false;
+    for (let i = 0; i < TOP_FLOATING_BARS.length; i++) {
+      const bar = TOP_FLOATING_BARS[i];
+      const el = doc.getElementById(bar.id);
+      if (!el || isNodeHidden(el, win)) continue;
+      if (bar.dockable && el.classList && typeof el.classList.contains === 'function' && el.classList.contains('panel-dock-bottom')) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   function isOverlaySuppressed(doc, win) {
     if (!doc) return false;
     if (hasOpenModal(doc, win)) return true;
+    if (hasOpenTopFloatingBar(doc, win)) return true;
     const getById = typeof doc.getElementById === 'function' ? doc.getElementById.bind(doc) : null;
     if (getById) {
       if (isChromeActive(getById('header'), doc)) return true;
@@ -149,14 +171,22 @@
         }
         syncAvailable();
       });
+      function observeClassTarget(el) {
+        if (!el || (observedModals && observedModals.has(el))) return;
+        if (observedModals) observedModals.add(el);
+        try { observer.observe(el, { attributes: true, attributeFilter: ['class'] }); } catch (e) { /* ignore */ }
+      }
       function watchModals() {
-        if (typeof doc.querySelectorAll !== 'function') return;
-        const modals = doc.querySelectorAll('.modal-backdrop, .quick-pick-modal');
-        for (let i = 0; i < modals.length; i++) {
-          const el = modals[i];
-          if (!el || (observedModals && observedModals.has(el))) continue;
-          if (observedModals) observedModals.add(el);
-          try { observer.observe(el, { attributes: true, attributeFilter: ['class'] }); } catch (e) { /* ignore */ }
+        if (typeof doc.querySelectorAll === 'function') {
+          const modals = doc.querySelectorAll('.modal-backdrop, .quick-pick-modal');
+          for (let i = 0; i < modals.length; i++) {
+            observeClassTarget(modals[i]);
+          }
+        }
+        if (typeof doc.getElementById === 'function') {
+          for (let i = 0; i < TOP_FLOATING_BARS.length; i++) {
+            observeClassTarget(doc.getElementById(TOP_FLOATING_BARS[i].id));
+          }
         }
       }
       if (doc.body) observer.observe(doc.body, { attributes: true, attributeFilter: ['class'], childList: true });
@@ -164,9 +194,11 @@
         const header = doc.getElementById('header');
         const topTabs = doc.getElementById('tab-index-left');
         const appRoot = doc.getElementById('app');
+        const workspace = doc.getElementById('workspace');
         if (header) observer.observe(header, { attributes: true, attributeFilter: ['data-pin'] });
         if (topTabs) observer.observe(topTabs, { attributes: true, attributeFilter: ['data-pin'] });
         if (appRoot && appRoot !== doc.body) observer.observe(appRoot, { childList: true });
+        if (workspace && workspace !== doc.body && workspace !== appRoot) observer.observe(workspace, { childList: true });
       }
       watchModals();
     }
