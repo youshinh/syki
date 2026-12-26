@@ -1533,7 +1533,7 @@ function makeAutoDocHarness(config, extra = {}) {
     const settingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8').replace(/\r\n/g, '\n');
     const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
     const saveFnSrc = extractFunctionSource(settingsSrc, 'async function saveSettingsFromModal()');
-    const isLlmConfiguredSrc = extractFunctionSource(appSrc, 'function isLlmConfigured(showToast)');
+    const isLlmConfiguredSrc = extractFunctionSource(appSrc, 'function isLlmConfigured(showToast, modelCfg)');
 
     const makeFreshConfig = () => ({
       text: { baseUrl: '', model: '', apiKey: '', systemPrompt: '' },
