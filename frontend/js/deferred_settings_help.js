@@ -330,6 +330,7 @@
   }
 
   let liteController = null;
+  let lastLiteStatus = null;
   function ensureLiteController() {
     if (!liteController && window.LocalModelController) {
       liteController = window.LocalModelController.createLocalModelController({
@@ -401,7 +402,7 @@
           }
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
-          if (st) S.lastLiteStatus = st;
+          if (st) lastLiteStatus = st;
           if (!downloading && els.statusEl && st) {
             const anyLiteModelInstalled = Boolean(
               st.smallInstalled || st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
@@ -454,7 +455,7 @@
             const lower = (m || '').toLowerCase();
             return lower.includes('syki-small') || lower.includes('v5_grpo2c') || lower === 'small';
           };
-          const smallInstalled = Boolean(S.lastLiteStatus && S.lastLiteStatus.smallInstalled);
+          const smallInstalled = Boolean(lastLiteStatus && lastLiteStatus.smallInstalled);
           const model = (isSmallId(thinkingModel) && !isSmallId(stdModel) && !smallInstalled)
             ? thinkingModel
             : (stdModel || 'syki-lite-v8.2');
