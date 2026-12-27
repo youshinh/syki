@@ -284,28 +284,28 @@
                 <label for="cfg-text-provider" data-i18n="textProviderLabel">プロバイダ:</label>
                 <div style="display: flex; gap: 8px;">
                   <select id="cfg-text-provider" class="form-select" style="flex: 1;">
-                    <option value="custom">-- Custom / Manual Configuration --</option>
+                    <optgroup label="Local AI">
+                      <option value="syki-lite">syki</option>
+                      <option value="ollama">Ollama</option>
+                      <option value="lmstudio">LM Studio</option>
+                    </optgroup>
                     <optgroup label="Global Cloud AI">
-                      <option value="gemini">Google Gemini (Gemini 4 Argon / Hydrogen / 3.8 Flash)</option>
-                      <option value="openai">OpenAI (GPT-6.1 Sol / GPT-6 Astra)</option>
-                      <option value="claude">Anthropic Claude (Claude 5.5 / 5.2 Fable via OpenRouter)</option>
-                      <option value="openrouter">OpenRouter (Unified: Claude 5.5, Gemini 4, GPT-6...)</option>
-                      <option value="groq">Groq (Ultra High Speed / Llama 4)</option>
-                      <option value="mistral">Mistral AI (European Open Weights)</option>
+                      <option value="gemini">Google</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="claude">Anthropic</option>
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="groq">Groq</option>
+                      <option value="mistral">Mistral AI</option>
                     </optgroup>
                     <optgroup label="Japan / Frontier">
-                      <option value="sakana">Sakana AI (EvoLLM / OpenRouter)</option>
+                      <option value="sakana">Sakana AI</option>
                     </optgroup>
                     <optgroup label="China / Asia Top LLM">
-                      <option value="deepseek">DeepSeek (DeepSeek-V4 / R1)</option>
-                      <option value="qwen">Alibaba Qwen (Qwen 3.6 / DashScope)</option>
-                      <option value="moonshot">Moonshot AI (Kimi / Long Context)</option>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="qwen">Alibaba Qwen</option>
+                      <option value="moonshot">Moonshot AI</option>
                     </optgroup>
-                    <optgroup label="Local AI (On-Device)">
-                      <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
-                      <option value="ollama">Ollama (Local / http://localhost:11434)</option>
-                      <option value="lmstudio">LM Studio (Local / http://localhost:1234/v1)</option>
-                    </optgroup>
+                    <option value="custom">Custom</option>
                   </select>
                   <button type="button" id="btn-fetch-models" class="btn-secondary" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;" data-i18n="btnFetchModels" data-i18n-title="btnFetchModelsTitle" title="接続先から最新モデル一覧を取得">🔄 モデル取得</button>
                 </div>
@@ -419,17 +419,17 @@
                   <label for="cfg-fast-provider" data-i18n="fastProviderLabel">軽量プロバイダ:</label>
                   <select id="cfg-fast-provider" class="form-select">
                     <option value="inherit" data-i18n="inheritProviderOption">-- 標準と同じプロバイダを継承 --</option>
-                    <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
-                    <option value="gemini">Google Gemini (Gemini 3.5 Flash-Lite)</option>
-                    <option value="openai">OpenAI (GPT-6 Luna)</option>
-                    <option value="claude">Anthropic Claude (Claude 5.5 Haiku via OpenRouter)</option>
-                    <option value="groq">Groq (Ultra High Speed / Llama 4)</option>
-                    <option value="deepseek">DeepSeek (DeepSeek-V4)</option>
-                    <option value="qwen">Alibaba Qwen (Qwen Turbo)</option>
-                    <option value="mistral">Mistral AI (Mistral Small)</option>
+                    <option value="syki-lite">syki</option>
+                    <option value="ollama">Ollama</option>
+                    <option value="lmstudio">LM Studio</option>
+                    <option value="gemini">Google</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="claude">Anthropic</option>
+                    <option value="groq">Groq</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="qwen">Alibaba Qwen</option>
+                    <option value="mistral">Mistral AI</option>
                     <option value="openrouter">OpenRouter</option>
-                    <option value="ollama">Ollama (Local)</option>
-                    <option value="lmstudio">LM Studio (Local)</option>
                   </select>
                 </div>
                 <div class="form-group">
@@ -446,7 +446,7 @@
                     <option value="gpt-6-luna">GPT-6 Luna (OpenAI)</option>
                   </datalist>
                 </div>
-                <details class="ai-override-box">
+                <details id="cfg-fast-override-box" class="ai-override-box">
                   <summary><span data-i18n="tierAdvancedOverrideSummary">詳細設定（文字数上限・別接続先）</span></summary>
                   <div class="ai-override-body">
                     <div class="form-group">
@@ -475,16 +475,16 @@
                   <label for="cfg-thinking-provider" data-i18n="thinkingProviderLabel">思考プロバイダ:</label>
                   <select id="cfg-thinking-provider" class="form-select">
                     <option value="inherit" data-i18n="inheritProviderOption">-- 標準と同じプロバイダを継承 --</option>
-                    <option value="gemini">Google Gemini (Gemini 4 Argon)</option>
-                    <option value="openai">OpenAI (GPT-6 Astra)</option>
-                    <option value="claude">Anthropic Claude (Claude 5.5 Opus via OpenRouter)</option>
-                    <option value="deepseek">DeepSeek (DeepSeek-R1)</option>
-                    <option value="qwen">Alibaba Qwen (Qwen Max)</option>
-                    <option value="mistral">Mistral AI (Mistral Large)</option>
+                    <option value="syki-lite">syki</option>
+                    <option value="ollama">Ollama</option>
+                    <option value="lmstudio">LM Studio</option>
+                    <option value="gemini">Google</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="claude">Anthropic</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="qwen">Alibaba Qwen</option>
+                    <option value="mistral">Mistral AI</option>
                     <option value="openrouter">OpenRouter</option>
-                    <option value="ollama">Ollama (Local / DeepSeek R1)</option>
-                    <option value="syki-lite">syki-lite (Local / Auto-Sleep 0MB Idle)</option>
-                    <option value="lmstudio">LM Studio (Local)</option>
                   </select>
                 </div>
                 <div class="form-group">
@@ -503,7 +503,7 @@
                     <option value="syki-lite-v5">syki-lite v5 (Local / Qwen3-4B Legacy)</option>
                   </datalist>
                 </div>
-                <details class="ai-override-box">
+                <details id="cfg-thinking-override-box" class="ai-override-box">
                   <summary><span data-i18n="tierAdvancedOverrideSummary">詳細設定（文字数上限・別接続先）</span></summary>
                   <div class="ai-override-body">
                     <div class="form-group">
