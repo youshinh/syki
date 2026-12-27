@@ -1172,7 +1172,8 @@ pub fn query_llm_sync_with_data_dir(
             "max_tokens": 24
         });
         let hint = if local_compat {
-            body_a["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            body_a["chat_template_kwargs"] =
+                crate::lite_sidecar::local_chat_template_kwargs(&model);
             body_a["stream"] = json!(true);
             send_local_openai_streaming_post(&url, &api_key, &body_a, timeout, cancel_flag, true)?
         } else {
@@ -1220,7 +1221,8 @@ pub fn query_llm_sync_with_data_dir(
             }
         });
         if local_compat {
-            body_b["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            body_b["chat_template_kwargs"] =
+                crate::lite_sidecar::local_chat_template_kwargs(&model);
             body_b["stream"] = json!(true);
             return send_local_openai_streaming_post(
                 &url,
@@ -1257,7 +1259,7 @@ pub fn query_llm_sync_with_data_dir(
         "messages": messages
     });
     if local_compat {
-        body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        body["chat_template_kwargs"] = crate::lite_sidecar::local_chat_template_kwargs(&model);
     }
     if let Some(t) = cfg.temperature {
         body["temperature"] = json!(t);
@@ -1418,7 +1420,8 @@ pub fn query_vision_sync_with_data_dir(
                 }]
             });
             if is_local_openai_compat(&base) {
-                body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+                body["chat_template_kwargs"] =
+                    crate::lite_sidecar::local_chat_template_kwargs(&model);
             }
             let mut req = http_post(&url);
             if !api_key.is_empty() {

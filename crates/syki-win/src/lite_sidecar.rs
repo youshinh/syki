@@ -154,6 +154,19 @@ fn sidecar_for_model(model: &str, model_path: &Path) -> &'static LlamaSidecar {
     }
 }
 
+pub fn is_small_model_id(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.contains("syki-small") || lower.contains("v5_grpo2c") || lower == "small"
+}
+
+pub fn local_chat_template_kwargs(model: &str) -> Value {
+    if is_small_model_id(model) {
+        json!({ "reasoning_effort": "low" })
+    } else {
+        json!({ "enable_thinking": false })
+    }
+}
+
 /// Returns candidate GGUF filenames in preference order for the requested model identifier.
 pub fn model_filename_candidates(model: &str) -> Vec<String> {
     let m = model.trim();
@@ -164,7 +177,7 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
     if lower.contains("diagram") {
         return vec![DIAGRAM_MODEL_FILE.to_string()];
     }
-    if lower.contains("syki-small") || lower.contains("v5_grpo2c") || lower == "small" {
+    if is_small_model_id(m) {
         return vec![SMALL_V5_MODEL_FILE.to_string()];
     }
     if lower.contains("v8-mini") || lower.contains("v8_mini") {
@@ -335,10 +348,7 @@ fn is_small_model_file(model_path: &Path) -> bool {
     model_path
         .file_name()
         .and_then(|n| n.to_str())
-        .map(|name| {
-            let lower = name.to_ascii_lowercase();
-            lower.contains("syki-small") || lower.contains("v5_grpo2c")
-        })
+        .map(is_small_model_id)
         .unwrap_or(false)
 }
 
@@ -614,7 +624,7 @@ pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
             sha256: DIAGRAM_MODEL_SHA256,
             expected_size: DIAGRAM_MODEL_SIZE,
         }
-    } else if lower.contains("syki-small") || lower.contains("v5_grpo2c") || lower == "small" {
+    } else if is_small_model_id(model) {
         LiteModelDownloadSpec {
             repo_base: SMALL_HF_REPO_BASE,
             filename: SMALL_V5_MODEL_FILE,
@@ -974,6 +984,14 @@ mod tests {
         assert_eq!(small_spec.filename, SMALL_V5_MODEL_FILE);
         assert_eq!(small_spec.sha256, SMALL_V5_MODEL_SHA256);
         assert_eq!(small_spec.expected_size, SMALL_V5_MODEL_SIZE);
+        assert_eq!(
+            local_chat_template_kwargs("syki-small"),
+            json!({ "reasoning_effort": "low" })
+        );
+        assert_eq!(
+            local_chat_template_kwargs("syki-lite-v8.2"),
+            json!({ "enable_thinking": false })
+        );
         let st = get_lite_status(None);
         assert!(st.get("runtimeInstalled").is_some());
         assert!(st.get("v3Installed").is_some());
