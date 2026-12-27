@@ -403,7 +403,7 @@
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
           if (!downloading && els.statusEl && st) {
             const anyLiteModelInstalled = Boolean(
-              st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
+              st.smallInstalled || st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
               || st.v7Installed || st.v7MiniInstalled || st.v6Installed
               || st.v5Installed || st.v4Installed || st.v3Installed
             );
