@@ -218,6 +218,8 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(docEls['cfg-thinking-provider'].value, 'deepseek');
     assert.strictEqual(docEls['cfg-thinking-model'].value, 'deepseek-reasoner');
     assert.strictEqual(docEls['cfg-thinking-key'].value, 'sk-test');
+    assert.strictEqual(docEls['cfg-fast-override-box'].open, true);
+    assert.strictEqual(docEls['cfg-thinking-override-box'].open, true);
   }
 
   // 7. open() captures invoking trigger and close() restores focus to it when visible
@@ -1895,5 +1897,72 @@ function makeAutoDocHarness(config, extra = {}) {
     }
   }
 
-  console.log('settings_modal_test: 28 passed');
+  // 29. Non-inherit fast/thinking provider auto-expands override details box and inherit collapses it
+  {
+    const handlers = {};
+    const makeEvtEl = (id, init = {}) => Object.assign(makeEl(), {
+      id,
+      value: init.value || '',
+      open: !!init.open,
+      addEventListener: (ev, fn) => { (handlers[`${id}:${ev}`] ||= []).push(fn); },
+    });
+    const els = {
+      'cfg-text-provider': makeEvtEl('cfg-text-provider', { value: 'syki-lite' }),
+      'cfg-fast-provider': makeEvtEl('cfg-fast-provider', { value: 'inherit' }),
+      'cfg-fast-url': makeEvtEl('cfg-fast-url'),
+      'cfg-fast-model': makeEvtEl('cfg-fast-model'),
+      'cfg-fast-key': makeEvtEl('cfg-fast-key'),
+      'cfg-fast-override-box': makeEvtEl('cfg-fast-override-box', { open: false }),
+      'cfg-thinking-provider': makeEvtEl('cfg-thinking-provider', { value: 'inherit' }),
+      'cfg-thinking-url': makeEvtEl('cfg-thinking-url'),
+      'cfg-thinking-model': makeEvtEl('cfg-thinking-model'),
+      'cfg-thinking-key': makeEvtEl('cfg-thinking-key'),
+      'cfg-thinking-override-box': makeEvtEl('cfg-thinking-override-box', { open: false }),
+    };
+
+    const openHarness = makeAutoDocHarness({
+      general: {},
+      text: { model: 'syki-lite-v8.2', baseUrl: 'syki-lite://local' },
+      textFast: { baseUrl: '', model: '', apiKey: '' },
+      textThinking: { baseUrl: '', model: '', apiKey: '' },
+      vision: {},
+    });
+    openHarness.modal.open();
+    assert.strictEqual(openHarness.docEls['cfg-fast-override-box'].open, false);
+    assert.strictEqual(openHarness.docEls['cfg-thinking-override-box'].open, false);
+
+    SykiSettingsModal.bindProviderAndModelControls({
+      document: { getElementById: (id) => els[id] || null, createElement: () => makeEl() },
+      window: {},
+      S: { config: { general: {}, text: { model: 'syki-lite-v8.2', baseUrl: 'syki-lite://local' }, vision: {} } },
+      getPlatformCapabilities: () => ({}),
+      hasPersistedImeGuardianSetting: () => false,
+      t: (k) => k,
+      loadScript: () => Promise.resolve(),
+      borrowedApiKey: () => '',
+      showMessage: () => {},
+      syncCloudQuickPickChips: () => {},
+      applyLanguage: () => {},
+    });
+
+    const fireChange = (id) => (handlers[`${id}:change`] || []).forEach((fn) => fn({ target: els[id] }));
+
+    els['cfg-thinking-provider'].value = 'gemini';
+    fireChange('cfg-thinking-provider');
+    assert.strictEqual(els['cfg-thinking-override-box'].open, true);
+
+    els['cfg-thinking-provider'].value = 'inherit';
+    fireChange('cfg-thinking-provider');
+    assert.strictEqual(els['cfg-thinking-override-box'].open, false);
+
+    els['cfg-fast-provider'].value = 'openai';
+    fireChange('cfg-fast-provider');
+    assert.strictEqual(els['cfg-fast-override-box'].open, true);
+
+    els['cfg-fast-provider'].value = 'inherit';
+    fireChange('cfg-fast-provider');
+    assert.strictEqual(els['cfg-fast-override-box'].open, false);
+  }
+
+  console.log('settings_modal_test: 29 passed');
 })();

@@ -603,8 +603,14 @@
         if (u.includes('1234')) return 'lmstudio';
         return 'inherit';
       };
-      setVal('cfg-fast-provider', inferTierProvider(tf.baseUrl, tf.model));
-      setVal('cfg-thinking-provider', inferTierProvider(tt.baseUrl, tt.model));
+      const fastProvider = inferTierProvider(tf.baseUrl, tf.model);
+      const thinkingProvider = inferTierProvider(tt.baseUrl, tt.model);
+      setVal('cfg-fast-provider', fastProvider);
+      setVal('cfg-thinking-provider', thinkingProvider);
+      const fastOverrideBox = byId('cfg-fast-override-box');
+      if (fastOverrideBox) fastOverrideBox.open = fastProvider !== 'inherit';
+      const thinkingOverrideBox = byId('cfg-thinking-override-box');
+      if (thinkingOverrideBox) thinkingOverrideBox.open = thinkingProvider !== 'inherit';
 
       const tierSelectEl = byId('cfg-text-tier-select');
       const tierTabsEl = byId('ai-tier-tabs');
@@ -1359,7 +1365,7 @@
       });
     }
 
-    function bindTierProviderSelect(selectId, urlId, modelId, keyId, datalistId, tierKey) {
+    function bindTierProviderSelect(selectId, urlId, modelId, keyId, datalistId, tierKey, overrideBoxId) {
       const selEl = doc.getElementById(selectId);
       if (!selEl) return;
       selEl.addEventListener('change', () => {
@@ -1367,6 +1373,8 @@
         const urlEl = doc.getElementById(urlId);
         const modelEl = doc.getElementById(modelId);
         const keyEl = doc.getElementById(keyId);
+        const overrideBoxEl = overrideBoxId ? doc.getElementById(overrideBoxId) : null;
+        if (overrideBoxEl) overrideBoxEl.open = Boolean(val && val !== 'inherit');
         if (val === 'inherit') {
           if (urlEl) urlEl.value = '';
           if (keyEl) keyEl.value = '';
@@ -1468,8 +1476,8 @@
         if (keyInput) keyInput.focus();
       });
     }
-    bindTierProviderSelect('cfg-fast-provider', 'cfg-fast-url', 'cfg-fast-model', 'cfg-fast-key', 'fast-model-suggestions', 'fastModel');
-    bindTierProviderSelect('cfg-thinking-provider', 'cfg-thinking-url', 'cfg-thinking-model', 'cfg-thinking-key', 'thinking-model-suggestions', 'thinkingModel');
+    bindTierProviderSelect('cfg-fast-provider', 'cfg-fast-url', 'cfg-fast-model', 'cfg-fast-key', 'fast-model-suggestions', 'fastModel', 'cfg-fast-override-box');
+    bindTierProviderSelect('cfg-thinking-provider', 'cfg-thinking-url', 'cfg-thinking-model', 'cfg-thinking-key', 'thinking-model-suggestions', 'thinkingModel', 'cfg-thinking-override-box');
     bindModelBaseUrlAutoFill('cfg-model', 'cfg-base-url', 'llm', (url) => {
       if (onModelBaseUrlApplied) onModelBaseUrlApplied(url);
     });
