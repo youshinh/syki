@@ -77,7 +77,15 @@ pub const MANAGED_LITE_MODEL_FILES: &[&str] = &[
     "syki-lite-v5-Q4_K_M.gguf",
     LITE_V4_MODEL_FILE,
     LITE_V3_MODEL_FILE,
+    SMALL_V5_MODEL_FILE,
 ];
+
+pub const SMALL_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-small/resolve/main";
+pub const SMALL_V5_MODEL_FILE: &str = "syki-v5-v5_grpo2c_a075-Q4_K_M.gguf";
+pub const SMALL_V5_MODEL_SHA256: &str =
+    "abadfd1f63bf607b6844acbea71be5f33c7a88e84dec4f1e8882edfde792371d";
+pub const SMALL_V5_MODEL_SIZE: u64 = 5_304_886_080;
+pub const SMALL_DEFAULT_CTX: usize = 4096;
 
 pub const DIAGRAM_PRESET_BASE_URL: &str = "syki-diagram://local";
 pub const DIAGRAM_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-diagram/resolve/main";
@@ -146,6 +154,19 @@ fn sidecar_for_model(model: &str, model_path: &Path) -> &'static LlamaSidecar {
     }
 }
 
+pub fn is_small_model_id(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.contains("syki-small") || lower.contains("v5_grpo2c") || lower == "small"
+}
+
+pub fn local_chat_template_kwargs(model: &str) -> Value {
+    if is_small_model_id(model) {
+        json!({ "reasoning_effort": "low" })
+    } else {
+        json!({ "enable_thinking": false })
+    }
+}
+
 /// Returns candidate GGUF filenames in preference order for the requested model identifier.
 pub fn model_filename_candidates(model: &str) -> Vec<String> {
     let m = model.trim();
@@ -155,6 +176,9 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
     }
     if lower.contains("diagram") {
         return vec![DIAGRAM_MODEL_FILE.to_string()];
+    }
+    if is_small_model_id(m) {
+        return vec![SMALL_V5_MODEL_FILE.to_string()];
     }
     if lower.contains("v8-mini") || lower.contains("v8_mini") {
         return vec![
@@ -320,15 +344,26 @@ pub fn resolve_lite_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
     model_installer::resolve_llama_runtime_path_for(data_dir, bin_name)
 }
 
+fn is_small_model_file(model_path: &Path) -> bool {
+    model_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(is_small_model_id)
+        .unwrap_or(false)
+}
+
 fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'static> {
     let is_diagram = match model_path.file_name().and_then(|n| n.to_str()) {
         Some(name) => name.to_ascii_lowercase().contains("syki-diagram"),
         None => false,
     };
+    let is_small = is_small_model_file(model_path);
     LlamaServerCommandOptions {
         threads: LITE_DEFAULT_THREADS,
         ctx_size: if is_diagram {
             DIAGRAM_DEFAULT_CTX
+        } else if is_small {
+            SMALL_DEFAULT_CTX
         } else {
             LITE_DEFAULT_CTX
         },
@@ -336,11 +371,17 @@ fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'
         skip_chat_parsing: true,
         alias: Some(if is_diagram {
             "syki-diagram"
+        } else if is_small {
+            "syki-small"
         } else {
             "syki-lite"
         }),
-        reasoning_off: true,
-        chat_template_kwargs: Some(r#"{"enable_thinking":false}"#),
+        reasoning_off: !is_small,
+        chat_template_kwargs: Some(if is_small {
+            r#"{"reasoning_effort":"low"}"#
+        } else {
+            r#"{"enable_thinking":false}"#
+        }),
     }
 }
 
@@ -499,6 +540,8 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
         .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_MODEL_FILE));
     let v8_2_path = resolve_lite_model_path("syki-lite-v8.2", data_dir)
         .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_2_MODEL_FILE));
+    let small_path = resolve_lite_model_path("syki-small", data_dir)
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(SMALL_V5_MODEL_FILE));
     let diagram_path = resolve_lite_model_path("syki-diagram", data_dir)
         .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(DIAGRAM_MODEL_FILE));
     let (lite_running, _lite_port) = LITE_SIDECAR.status();
@@ -515,6 +558,7 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
         "v8MiniInstalled": v8_mini_path.is_some(),
         "v8Installed": v8_path.is_some(),
         "v8_2Installed": v8_2_path.is_some(),
+        "smallInstalled": small_path.is_some(),
         "diagramInstalled": diagram_path.is_some(),
         "v3Path": v3_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v4Path": v4_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
@@ -525,6 +569,7 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
         "v8MiniPath": v8_mini_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v8Path": v8_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v8_2Path": v8_2_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "smallPath": small_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "diagramPath": diagram_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "installing": INSTALL_STATE.is_in_progress(),
         "running": running,
@@ -578,6 +623,13 @@ pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
             filename: DIAGRAM_MODEL_FILE,
             sha256: DIAGRAM_MODEL_SHA256,
             expected_size: DIAGRAM_MODEL_SIZE,
+        }
+    } else if is_small_model_id(model) {
+        LiteModelDownloadSpec {
+            repo_base: SMALL_HF_REPO_BASE,
+            filename: SMALL_V5_MODEL_FILE,
+            sha256: SMALL_V5_MODEL_SHA256,
+            expected_size: SMALL_V5_MODEL_SIZE,
         }
     } else if lower.contains("v8-mini") || lower.contains("v8_mini") {
         LiteModelDownloadSpec {
@@ -829,6 +881,8 @@ mod tests {
         assert_eq!(v4[0], "syki-lite-v4-Q4_K_M.gguf");
         let v3 = model_filename_candidates("syki-lite-v3");
         assert_eq!(v3[0], "syki-lite-v3-Q4_K_M.gguf");
+        let small = model_filename_candidates("syki-small");
+        assert_eq!(small[0], SMALL_V5_MODEL_FILE);
     }
 
     #[test]
@@ -865,6 +919,22 @@ mod tests {
         assert!(diag_args
             .windows(2)
             .any(|w| w == ["--alias", "syki-diagram"]));
+
+        let small_model = Path::new("C:/models/syki-v5-v5_grpo2c_a075-Q4_K_M.gguf");
+        let small_opts = lite_server_command_options(small_model);
+        let small_cmd = build_llama_server_command(runtime, small_model, 19999, &small_opts);
+        let small_args: Vec<String> = small_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert!(small_args.windows(2).any(|w| w == ["-c", "4096"]));
+        assert!(!small_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(small_args
+            .windows(2)
+            .any(|w| w == ["--chat-template-kwargs", r#"{"reasoning_effort":"low"}"#]));
+        assert!(small_args
+            .windows(2)
+            .any(|w| w == ["--alias", "syki-small"]));
     }
 
     #[test]
@@ -909,6 +979,19 @@ mod tests {
             resolve_download_spec("syki-lite-v3").filename,
             "syki-lite-v3-Q4_K_M.gguf"
         );
+        let small_spec = resolve_download_spec("syki-small");
+        assert_eq!(small_spec.repo_base, SMALL_HF_REPO_BASE);
+        assert_eq!(small_spec.filename, SMALL_V5_MODEL_FILE);
+        assert_eq!(small_spec.sha256, SMALL_V5_MODEL_SHA256);
+        assert_eq!(small_spec.expected_size, SMALL_V5_MODEL_SIZE);
+        assert_eq!(
+            local_chat_template_kwargs("syki-small"),
+            json!({ "reasoning_effort": "low" })
+        );
+        assert_eq!(
+            local_chat_template_kwargs("syki-lite-v8.2"),
+            json!({ "enable_thinking": false })
+        );
         let st = get_lite_status(None);
         assert!(st.get("runtimeInstalled").is_some());
         assert!(st.get("v3Installed").is_some());
@@ -916,6 +999,7 @@ mod tests {
         assert!(st.get("v6Installed").is_some());
         assert!(st.get("v7Installed").is_some());
         assert!(st.get("v7MiniInstalled").is_some());
+        assert!(st.get("smallInstalled").is_some());
     }
 
     #[test]

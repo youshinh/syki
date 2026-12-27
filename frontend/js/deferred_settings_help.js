@@ -401,13 +401,21 @@
           }
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
+          if (st) S.lastLiteStatus = st;
           if (!downloading && els.statusEl && st) {
             const anyLiteModelInstalled = Boolean(
-              st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
+              st.smallInstalled || st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
               || st.v7Installed || st.v7MiniInstalled || st.v6Installed
               || st.v5Installed || st.v4Installed || st.v3Installed
             );
-            const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled);
+            const stdModel = (document.getElementById('cfg-model')?.value || '').trim();
+            const thinkingModel = (document.getElementById('cfg-thinking-model')?.value || '').trim();
+            const isSmallId = (m) => {
+              const lower = (m || '').toLowerCase();
+              return lower.includes('syki-small') || lower.includes('v5_grpo2c') || lower === 'small';
+            };
+            const needsSmall = (isSmallId(stdModel) || isSmallId(thinkingModel)) && !st.smallInstalled;
+            const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled && !needsSmall);
             S.liteModelInstalled = anyLiteModelInstalled;
             els.statusEl.classList.toggle('is-installed', readyOffline);
             if (!preserveStatus) {
@@ -438,9 +446,20 @@
         },
         prepareInstall() {
           const modelEl = document.getElementById('cfg-model');
+          const thinkingEl = document.getElementById('cfg-thinking-model');
           const keyEl = document.getElementById('cfg-api-key');
+          const stdModel = (modelEl && modelEl.value.trim()) || '';
+          const thinkingModel = (thinkingEl && thinkingEl.value.trim()) || '';
+          const isSmallId = (m) => {
+            const lower = (m || '').toLowerCase();
+            return lower.includes('syki-small') || lower.includes('v5_grpo2c') || lower === 'small';
+          };
+          const smallInstalled = Boolean(S.lastLiteStatus && S.lastLiteStatus.smallInstalled);
+          const model = (isSmallId(thinkingModel) && !isSmallId(stdModel) && !smallInstalled)
+            ? thinkingModel
+            : (stdModel || 'syki-lite-v8.2');
           return {
-            model: (modelEl && modelEl.value.trim()) || 'syki-lite-v8.2',
+            model,
             hfToken: (keyEl && keyEl.value.trim()) || '',
           };
         },
