@@ -64,6 +64,8 @@ mod security {
 }
 
 #[cfg(target_os = "macos")]
+mod lite_mac;
+#[cfg(target_os = "macos")]
 mod pty_mac;
 #[cfg(target_os = "macos")]
 mod shutdown;
@@ -73,6 +75,7 @@ mod speech_mac;
 #[cfg(target_os = "macos")]
 mod mac {
     use crate::dialogs_mac;
+    use crate::lite_mac;
     use crate::pty_mac;
     use crate::security;
     use crate::shutdown::{
@@ -178,6 +181,10 @@ mod mac {
         GetGhostStatus => "getGhostStatus",
         GetDecisionStatus => "getDecisionStatus",
         GetLiteStatus => "getLiteStatus",
+        InstallLiteAsync => "installLiteAsync",
+        CancelLiteInstall => "cancelLiteInstall",
+        RemoveLite => "removeLite",
+        EnsureLiteServer => "ensureLiteServer",
         GetPiiModelStatus => "getPiiModelStatus",
         GetSpeechStatus => "getSpeechStatus",
         PrefetchSpeechModel => "prefetchSpeechModel",
@@ -1049,9 +1056,37 @@ mod mac {
             MacRpcMethod::IsSendToShortcutInstalled => Ok(json!(false)),
             MacRpcMethod::GetGhostStatus
             | MacRpcMethod::GetDecisionStatus
-            | MacRpcMethod::GetLiteStatus
             | MacRpcMethod::GetPiiModelStatus => {
                 Ok(json!({ "installed": false, "available": false }))
+            }
+            MacRpcMethod::GetLiteStatus => Ok(lite_mac::get_lite_status(&state.env.data_dir)),
+            MacRpcMethod::InstallLiteAsync => {
+                let req_id = param_str(params, 0, "reqId").unwrap_or_default();
+                let model = param_str(params, 1, "model")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "syki-lite-v8.2".to_string());
+                let hf_token = param_str(params, 2, "hfToken").unwrap_or_default();
+                lite_mac::install_lite_async(
+                    state.env.data_dir.clone(),
+                    model,
+                    hf_token,
+                    req_id,
+                    state.speech_emit(),
+                );
+                Ok(json!(true))
+            }
+            MacRpcMethod::CancelLiteInstall => {
+                lite_mac::cancel_lite_install();
+                Ok(json!(true))
+            }
+            MacRpcMethod::RemoveLite => {
+                lite_mac::remove_lite(&state.env.data_dir).map(|_| json!(true))
+            }
+            MacRpcMethod::EnsureLiteServer => {
+                let model = param_str(params, 0, "model")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "syki-lite-v8.2".to_string());
+                lite_mac::ensure_lite_server(&model, &state.env.data_dir).map(|url| json!(url))
             }
 
             MacRpcMethod::GetSpeechStatus => {
@@ -1352,7 +1387,6 @@ mod mac {
             | "cancelCommandFilter"
             | "cancelGhostInstall"
             | "cancelDecisionInstall"
-            | "cancelLiteInstall"
             | "cancelPiiFilterInstall"
             | "printPreviewClose"
             | "abortMeetingRecording"
@@ -1386,6 +1420,7 @@ mod mac {
             .session_lane
             .drain_and_shutdown(Duration::from_millis(SESSION_DRAIN_TIMEOUT_MS));
         state.pty.close_all();
+        lite_mac::stop_all_sidecars();
         *control_flow = ControlFlow::Exit;
     }
 
@@ -2160,7 +2195,6 @@ mod mac {
                 "cancelCommandFilter",
                 "cancelGhostInstall",
                 "cancelDecisionInstall",
-                "cancelLiteInstall",
                 "cancelPiiFilterInstall",
                 "printPreviewClose",
                 "abortMeetingRecording",

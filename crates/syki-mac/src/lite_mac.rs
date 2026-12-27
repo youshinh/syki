@@ -1,0 +1,1103 @@
+//! macOS managed local `syki-lite` / `syki-small` / `syki-diagram` sidecar runtime.
+//!
+//! Kept self-contained inside `syki-mac` with zero extra crate dependencies:
+//! uses macOS system utilities (`/usr/bin/curl`, `/usr/bin/shasum`, `/usr/bin/tar`)
+//! to download and verify the official `llama.cpp` (`b12818`) macOS binary and
+//! managed GGUF models, then supervises `llama-server` on `127.0.0.1` with
+//! ephemeral ports, `/health` polling, 5-minute idle sleep, and clean shutdown.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::speech_mac::EmitJs;
+
+pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/resolve/main";
+pub const SMALL_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-small/resolve/main";
+pub const DIAGRAM_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-diagram/resolve/main";
+
+pub const LITE_V8_2_MODEL_FILE: &str = "syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf";
+pub const LITE_V8_2_MODEL_SHA256: &str =
+    "a6c92c34341c137a897e6726d2a36525e797b77f378a3dcab536fd0478d8e3a1";
+pub const LITE_V8_2_MODEL_SIZE: u64 = 2_741_241_792;
+
+pub const LITE_V8_MODEL_FILE: &str = "syki-lite-v8-qwen35-4b-Q4_K_M.gguf";
+pub const LITE_V8_MODEL_SHA256: &str =
+    "444873f7ee2328f464ce6369c1af40a62b29760bdd7c6246d7703349a1cf68ba";
+pub const LITE_V8_MODEL_SIZE: u64 = 2_741_241_792;
+
+pub const LITE_V8_MINI_MODEL_FILE: &str = "syki-lite-v8-mini-qwen35-2b-Q4_K_M.gguf";
+pub const LITE_V8_MINI_MODEL_SHA256: &str =
+    "3f4450364e97a60a8b0fbbd88d13136abfca76b20b859ec33c9b75db1bf0606d";
+pub const LITE_V8_MINI_MODEL_SIZE: u64 = 1_285_207_744;
+
+pub const LITE_V7_MODEL_FILE: &str = "syki-lite-v7-qwen35-4b-Q4_K_M.gguf";
+pub const LITE_V7_MODEL_SHA256: &str =
+    "4ec56cb3e8cdec21d6c12617cc53a71867f0e0e7c4b5f4a378ece0eb63fd83dd";
+pub const LITE_V7_MODEL_SIZE: u64 = 2_741_241_760;
+
+pub const LITE_V7_MINI_MODEL_FILE: &str = "syki-lite-v7-mini-qwen35-2b-Q4_K_M.gguf";
+pub const LITE_V7_MINI_MODEL_SHA256: &str =
+    "0edd5845331e472f582c57e185498bc8b0d7792c8945e75351e5dfe3f012f2b2";
+pub const LITE_V7_MINI_MODEL_SIZE: u64 = 1_285_207_776;
+
+pub const LITE_V6_MODEL_FILE: &str = "syki-lite-qwen35-2b-edama-Q4_K_M.gguf";
+pub const LITE_V6_MODEL_SHA256: &str =
+    "73b03332c4c817ac259d8684b327f000e26b1468eb2bc8a0eeb1854e7901465e";
+pub const LITE_V6_MODEL_SIZE: u64 = 1_285_207_712;
+
+pub const LITE_V5_MODEL_FILE: &str = "syki-lite-v5-qwen3-Q4_K_M.gguf";
+pub const LITE_V5_MODEL_SHA256: &str =
+    "074e7a141f89ec114612fdfda5b63f42c456f23b476310331cb1a72b4b3d6ce6";
+pub const LITE_V5_MODEL_SIZE: u64 = 2_497_278_912;
+
+pub const LITE_V4_MODEL_FILE: &str = "syki-lite-v4-Q4_K_M.gguf";
+pub const LITE_V4_MODEL_SHA256: &str =
+    "9da519f12900b80da2e7db6d801da24eae112105f87440d09d184987f768ae98";
+pub const LITE_V4_MODEL_SIZE: u64 = 2_279_667_072;
+
+pub const LITE_V3_MODEL_FILE: &str = "syki-lite-v3-Q4_K_M.gguf";
+pub const LITE_V3_MODEL_SHA256: &str =
+    "ffedd2df1a0b29bc49ef17abfb353f7d0f72cbe2e50d981f2d3836566defc3f0";
+pub const LITE_V3_MODEL_SIZE: u64 = 2_279_667_072;
+
+pub const SMALL_V5_MODEL_FILE: &str = "syki-v5-v5_grpo2c_a075-Q4_K_M.gguf";
+pub const SMALL_V5_MODEL_SHA256: &str =
+    "abadfd1f63bf607b6844acbea71be5f33c7a88e84dec4f1e8882edfde792371d";
+pub const SMALL_V5_MODEL_SIZE: u64 = 5_304_886_080;
+
+pub const DIAGRAM_MODEL_FILE: &str = "syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf";
+pub const DIAGRAM_MODEL_SHA256: &str =
+    "9a39c981d56bfa6233a101c170a04290a5cef1ce7f46a321c6e5f777fa4542cc";
+pub const DIAGRAM_MODEL_SIZE: u64 = 534_701_728;
+
+pub const MANAGED_LITE_MODEL_FILES: &[&str] = &[
+    LITE_V8_2_MODEL_FILE,
+    LITE_V8_MODEL_FILE,
+    LITE_V8_MINI_MODEL_FILE,
+    LITE_V7_MODEL_FILE,
+    LITE_V7_MINI_MODEL_FILE,
+    LITE_V6_MODEL_FILE,
+    LITE_V5_MODEL_FILE,
+    "syki-lite-v5-Q4_K_M.gguf",
+    LITE_V4_MODEL_FILE,
+    LITE_V3_MODEL_FILE,
+    SMALL_V5_MODEL_FILE,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeArchiveSpec {
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+}
+
+#[cfg(target_arch = "aarch64")]
+pub const LLAMA_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12818/llama-b12818-bin-macos-arm64.tar.gz",
+    sha256: "b05fc72e0ed39d343f7e955d3fc67087ea56e161dc0cfb462f5f0163af372234",
+    size: 16_928_757,
+};
+
+#[cfg(not(target_arch = "aarch64"))]
+pub const LLAMA_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12818/llama-b12818-bin-macos-x64.tar.gz",
+    sha256: "fb387c67db69f9b40ff920a54353f235b8c112744a662350a3f129940dfaf85a",
+    size: 12_657_418,
+};
+
+const LLAMA_RUNTIME_BIN: &str = "llama-server";
+const LLAMA_RUNTIME_DIR_NAME: &str = "runtime";
+const IDLE_SLEEP_SECS: u64 = 300;
+const HEALTH_TIMEOUT_MS: u64 = 20_000;
+const DEFAULT_THREADS: usize = 8;
+const LITE_DEFAULT_CTX: usize = 2048;
+const SMALL_DEFAULT_CTX: usize = 4096;
+const DIAGRAM_DEFAULT_CTX: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelDownloadSpec {
+    pub repo_base: &'static str,
+    pub filename: &'static str,
+    pub sha256: &'static str,
+    pub expected_size: u64,
+}
+
+static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
+
+struct RunningSidecar {
+    child: Child,
+    port: u16,
+    model_path: PathBuf,
+    last_used: Instant,
+}
+
+static LITE_SIDECAR: OnceLock<Mutex<Option<RunningSidecar>>> = OnceLock::new();
+static DIAGRAM_SIDECAR: OnceLock<Mutex<Option<RunningSidecar>>> = OnceLock::new();
+
+fn sidecar_slot(is_diagram: bool) -> &'static Mutex<Option<RunningSidecar>> {
+    if is_diagram {
+        DIAGRAM_SIDECAR.get_or_init(|| Mutex::new(None))
+    } else {
+        LITE_SIDECAR.get_or_init(|| Mutex::new(None))
+    }
+}
+
+pub fn is_small_model_id(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.contains("syki-small") || lower.contains("v5_grpo2c") || lower == "small"
+}
+
+fn is_diagram_model_id(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().contains("diagram")
+}
+
+pub fn model_filename_candidates(model: &str) -> Vec<String> {
+    let m = model.trim();
+    let lower = m.to_ascii_lowercase();
+    if lower.ends_with(".gguf") {
+        return vec![m.to_string()];
+    }
+    if lower.contains("diagram") {
+        return vec![DIAGRAM_MODEL_FILE.to_string()];
+    }
+    if is_small_model_id(m) {
+        return vec![SMALL_V5_MODEL_FILE.to_string()];
+    }
+    if lower.contains("v8-mini") || lower.contains("v8_mini") {
+        return vec![
+            LITE_V8_MINI_MODEL_FILE.to_string(),
+            LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V8_2_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v8.2") || lower.contains("v8_2") {
+        return vec![
+            LITE_V8_2_MODEL_FILE.to_string(),
+            LITE_V8_MODEL_FILE.to_string(),
+            LITE_V7_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v8") {
+        return vec![
+            LITE_V8_MODEL_FILE.to_string(),
+            LITE_V8_2_MODEL_FILE.to_string(),
+            LITE_V7_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v7-mini") || lower.contains("v7_mini") {
+        return vec![
+            LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V7_MODEL_FILE.to_string(),
+            LITE_V5_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("mini") {
+        return vec![
+            LITE_V8_MINI_MODEL_FILE.to_string(),
+            LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V8_2_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v7") {
+        return vec![
+            LITE_V7_MODEL_FILE.to_string(),
+            LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V5_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v6") {
+        return vec![
+            LITE_V6_MODEL_FILE.to_string(),
+            LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V5_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v5") {
+        return vec![
+            LITE_V5_MODEL_FILE.to_string(),
+            "syki-lite-v5-Q4_K_M.gguf".to_string(),
+            LITE_V4_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v4") {
+        return vec![
+            LITE_V4_MODEL_FILE.to_string(),
+            LITE_V3_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v3") {
+        return vec![
+            LITE_V3_MODEL_FILE.to_string(),
+            LITE_V4_MODEL_FILE.to_string(),
+        ];
+    }
+    vec![
+        LITE_V8_2_MODEL_FILE.to_string(),
+        LITE_V8_MODEL_FILE.to_string(),
+        LITE_V8_MINI_MODEL_FILE.to_string(),
+        LITE_V7_MODEL_FILE.to_string(),
+        LITE_V7_MINI_MODEL_FILE.to_string(),
+        LITE_V6_MODEL_FILE.to_string(),
+        LITE_V5_MODEL_FILE.to_string(),
+        LITE_V4_MODEL_FILE.to_string(),
+        LITE_V3_MODEL_FILE.to_string(),
+    ]
+}
+
+pub fn resolve_download_spec(model: &str) -> ModelDownloadSpec {
+    let lower = model.trim().to_ascii_lowercase();
+    if lower.contains("diagram") {
+        ModelDownloadSpec {
+            repo_base: DIAGRAM_HF_REPO_BASE,
+            filename: DIAGRAM_MODEL_FILE,
+            sha256: DIAGRAM_MODEL_SHA256,
+            expected_size: DIAGRAM_MODEL_SIZE,
+        }
+    } else if is_small_model_id(model) {
+        ModelDownloadSpec {
+            repo_base: SMALL_HF_REPO_BASE,
+            filename: SMALL_V5_MODEL_FILE,
+            sha256: SMALL_V5_MODEL_SHA256,
+            expected_size: SMALL_V5_MODEL_SIZE,
+        }
+    } else if lower.contains("v8-mini") || lower.contains("v8_mini") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V8_MINI_MODEL_FILE,
+            sha256: LITE_V8_MINI_MODEL_SHA256,
+            expected_size: LITE_V8_MINI_MODEL_SIZE,
+        }
+    } else if lower.contains("v8.2") || lower.contains("v8_2") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V8_2_MODEL_FILE,
+            sha256: LITE_V8_2_MODEL_SHA256,
+            expected_size: LITE_V8_2_MODEL_SIZE,
+        }
+    } else if lower.contains("v8") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V8_MODEL_FILE,
+            sha256: LITE_V8_MODEL_SHA256,
+            expected_size: LITE_V8_MODEL_SIZE,
+        }
+    } else if lower.contains("v7-mini") || lower.contains("v7_mini") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V7_MINI_MODEL_FILE,
+            sha256: LITE_V7_MINI_MODEL_SHA256,
+            expected_size: LITE_V7_MINI_MODEL_SIZE,
+        }
+    } else if lower.contains("mini") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V8_MINI_MODEL_FILE,
+            sha256: LITE_V8_MINI_MODEL_SHA256,
+            expected_size: LITE_V8_MINI_MODEL_SIZE,
+        }
+    } else if lower.contains("v7") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V7_MODEL_FILE,
+            sha256: LITE_V7_MODEL_SHA256,
+            expected_size: LITE_V7_MODEL_SIZE,
+        }
+    } else if lower.contains("v6") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V6_MODEL_FILE,
+            sha256: LITE_V6_MODEL_SHA256,
+            expected_size: LITE_V6_MODEL_SIZE,
+        }
+    } else if lower.contains("v5") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V5_MODEL_FILE,
+            sha256: LITE_V5_MODEL_SHA256,
+            expected_size: LITE_V5_MODEL_SIZE,
+        }
+    } else if lower.contains("v4") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V4_MODEL_FILE,
+            sha256: LITE_V4_MODEL_SHA256,
+            expected_size: LITE_V4_MODEL_SIZE,
+        }
+    } else if lower.contains("v3") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V3_MODEL_FILE,
+            sha256: LITE_V3_MODEL_SHA256,
+            expected_size: LITE_V3_MODEL_SIZE,
+        }
+    } else {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V8_2_MODEL_FILE,
+            sha256: LITE_V8_2_MODEL_SHA256,
+            expected_size: LITE_V8_2_MODEL_SIZE,
+        }
+    }
+}
+
+pub fn build_llama_server_args(model_path: &Path, port: u16) -> Vec<String> {
+    let fname = model_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let is_diagram = fname.to_ascii_lowercase().contains("syki-diagram");
+    let is_small = is_small_model_id(fname);
+    let ctx_size = if is_diagram {
+        DIAGRAM_DEFAULT_CTX
+    } else if is_small {
+        SMALL_DEFAULT_CTX
+    } else {
+        LITE_DEFAULT_CTX
+    };
+    let alias = if is_diagram {
+        "syki-diagram"
+    } else if is_small {
+        "syki-small"
+    } else {
+        "syki-lite"
+    };
+    let ngl = if cfg!(target_arch = "aarch64") {
+        "99"
+    } else {
+        "0"
+    };
+    let mut args = vec![
+        "-m".to_string(),
+        model_path.to_string_lossy().to_string(),
+        "--host".to_string(),
+        "127.0.0.1".to_string(),
+        "--port".to_string(),
+        port.to_string(),
+        "-ngl".to_string(),
+        ngl.to_string(),
+        "-t".to_string(),
+        DEFAULT_THREADS.to_string(),
+        "-np".to_string(),
+        "1".to_string(),
+        "-c".to_string(),
+        ctx_size.to_string(),
+        "--skip-chat-parsing".to_string(),
+    ];
+    if is_small {
+        args.push("--chat-template-kwargs".to_string());
+        args.push(r#"{"reasoning_effort":"low"}"#.to_string());
+    } else {
+        args.push("--reasoning".to_string());
+        args.push("off".to_string());
+        args.push("--chat-template-kwargs".to_string());
+        args.push(r#"{"enable_thinking":false}"#.to_string());
+    }
+    args.push("--alias".to_string());
+    args.push(alias.to_string());
+    args
+}
+
+pub fn resolve_runtime_path(data_dir: &Path) -> Option<PathBuf> {
+    let managed = data_dir
+        .join(LLAMA_RUNTIME_DIR_NAME)
+        .join(LLAMA_RUNTIME_BIN);
+    if managed.is_file() {
+        return Some(managed);
+    }
+    for sys in [
+        "/opt/homebrew/bin/llama-server",
+        "/usr/local/bin/llama-server",
+    ] {
+        let p = PathBuf::from(sys);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn resolve_model_path(model: &str, data_dir: &Path) -> Option<PathBuf> {
+    let candidates = model_filename_candidates(model);
+    let mut dirs = vec![data_dir.join("models"), data_dir.to_path_buf()];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        dirs.push(home.join("models"));
+    }
+    for name in candidates {
+        for dir in &dirs {
+            let p = dir.join(&name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn slot_status(is_diagram: bool) -> bool {
+    let Ok(mut guard) = sidecar_slot(is_diagram).lock() else {
+        return false;
+    };
+    if let Some(ref mut proc_state) = *guard {
+        if let Ok(Some(_)) = proc_state.child.try_wait() {
+            *guard = None;
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+pub fn get_lite_status(data_dir: &Path) -> Value {
+    let runtime_path = resolve_runtime_path(data_dir);
+    let find = |id: &str, file: &str| {
+        resolve_model_path(id, data_dir)
+            .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(file))
+    };
+    let v3_path = find("syki-lite-v3", LITE_V3_MODEL_FILE);
+    let v4_path = find("syki-lite-v4", LITE_V4_MODEL_FILE);
+    let v5_path = resolve_model_path("syki-lite-v5", data_dir).filter(|p| {
+        matches!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some(LITE_V5_MODEL_FILE | "syki-lite-v5-Q4_K_M.gguf")
+        )
+    });
+    let v6_path = find("syki-lite-v6", LITE_V6_MODEL_FILE);
+    let v7_mini_path = find("syki-lite-v7-mini", LITE_V7_MINI_MODEL_FILE);
+    let v7_path = find("syki-lite-v7", LITE_V7_MODEL_FILE);
+    let v8_mini_path = find("syki-lite-v8-mini", LITE_V8_MINI_MODEL_FILE);
+    let v8_path = find("syki-lite-v8", LITE_V8_MODEL_FILE);
+    let v8_2_path = find("syki-lite-v8.2", LITE_V8_2_MODEL_FILE);
+    let small_path = find("syki-small", SMALL_V5_MODEL_FILE);
+    let diagram_path = find("syki-diagram", DIAGRAM_MODEL_FILE);
+
+    let lite_running = slot_status(false);
+    let diagram_running = slot_status(true);
+    let installed = runtime_path.is_some()
+        && (small_path.is_some()
+            || v8_2_path.is_some()
+            || v8_path.is_some()
+            || v8_mini_path.is_some()
+            || v7_path.is_some()
+            || v7_mini_path.is_some()
+            || v6_path.is_some()
+            || v5_path.is_some()
+            || v4_path.is_some()
+            || v3_path.is_some());
+
+    json!({
+        "available": true,
+        "installed": installed,
+        "runtimeInstalled": runtime_path.is_some(),
+        "v3Installed": v3_path.is_some(),
+        "v4Installed": v4_path.is_some(),
+        "v5Installed": v5_path.is_some(),
+        "v6Installed": v6_path.is_some(),
+        "v7MiniInstalled": v7_mini_path.is_some(),
+        "v7Installed": v7_path.is_some(),
+        "v8MiniInstalled": v8_mini_path.is_some(),
+        "v8Installed": v8_path.is_some(),
+        "v8_2Installed": v8_2_path.is_some(),
+        "smallInstalled": small_path.is_some(),
+        "diagramInstalled": diagram_path.is_some(),
+        "v3Path": v3_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v4Path": v4_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v5Path": v5_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v6Path": v6_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v7MiniPath": v7_mini_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v7Path": v7_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v8MiniPath": v8_mini_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v8Path": v8_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v8_2Path": v8_2_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "smallPath": small_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "diagramPath": diagram_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "installing": INSTALL_IN_PROGRESS.load(Ordering::Acquire),
+        "running": lite_running || diagram_running,
+        "liteRunning": lite_running,
+        "diagramRunning": diagram_running,
+    })
+}
+
+fn emit_install_event(
+    emit: &Option<EmitJs>,
+    req_id: &str,
+    stage: &str,
+    state: &str,
+    done: u64,
+    total: u64,
+    message: &str,
+) {
+    let Some(cb) = emit else {
+        return;
+    };
+    let msg = json!({
+        "topic": "lite:install",
+        "payload": {
+            "reqId": req_id,
+            "stage": stage,
+            "state": state,
+            "done": done,
+            "total": total,
+            "message": message,
+        }
+    });
+    if let Ok(raw) = serde_json::to_string(&msg) {
+        cb(format!(
+            "window.__sykiMacReceive && window.__sykiMacReceive({raw});"
+        ));
+    }
+}
+
+fn download_with_curl(
+    url: &str,
+    dest_part: &Path,
+    expected_total: u64,
+    hf_token: Option<&str>,
+    emit: &Option<EmitJs>,
+    req_id: &str,
+    stage: &str,
+    label: &str,
+) -> Result<(), String> {
+    if let Some(parent) = dest_part.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_file(dest_part);
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args(["-fSL", "--retry", "2", "-o"])
+        .arg(dest_part)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    if let Some(tok) = hf_token {
+        let t = tok.trim();
+        if !t.is_empty() && t.starts_with("hf_") {
+            cmd.arg("-H").arg(format!("Authorization: Bearer {t}"));
+        }
+    }
+    cmd.arg(url);
+    let mut child = cmd.spawn().map_err(|e| format!("curl spawn failed: {e}"))?;
+    let mut last_emit = Instant::now();
+    loop {
+        if INSTALL_CANCEL.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(dest_part);
+            return Err("__CANCELED__".to_string());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                let mut err_buf = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = stderr.read_to_string(&mut err_buf);
+                }
+                let _ = std::fs::remove_file(dest_part);
+                return Err(format!("download failed ({status}): {}", err_buf.trim()));
+            }
+            Ok(None) => {
+                if last_emit.elapsed() >= Duration::from_millis(350) {
+                    let done = std::fs::metadata(dest_part).map(|m| m.len()).unwrap_or(0);
+                    emit_install_event(
+                        emit,
+                        req_id,
+                        stage,
+                        "progress",
+                        done,
+                        expected_total,
+                        label,
+                    );
+                    last_emit = Instant::now();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = std::fs::remove_file(dest_part);
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+
+fn verify_sha256_file(
+    path: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+) -> Result<(), String> {
+    let actual_size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if actual_size != expected_size {
+        return Err(format!(
+            "size mismatch: expected {expected_size}, got {actual_size}"
+        ));
+    }
+    let out = Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("shasum failed: {e}"))?;
+    if !out.status.success() {
+        return Err("shasum returned non-zero status".to_string());
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let actual_hash = stdout
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if actual_hash != expected_sha256.to_ascii_lowercase() {
+        return Err(format!(
+            "SHA-256 mismatch: expected {expected_sha256}, got {actual_hash}"
+        ));
+    }
+    Ok(())
+}
+
+fn extract_llama_runtime(archive_path: &Path, runtime_dir: &Path) -> Result<(), String> {
+    let tmp_dir = runtime_dir.with_file_name("runtime_extract_tmp");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let status = Command::new("/usr/bin/tar")
+        .args(["-xzf"])
+        .arg(archive_path)
+        .arg("-C")
+        .arg(&tmp_dir)
+        .status()
+        .map_err(|e| format!("tar failed: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(format!("tar extraction failed ({status})"));
+    }
+
+    std::fs::create_dir_all(runtime_dir).map_err(|e| e.to_string())?;
+    let mut found_server = false;
+    let mut stack = vec![tmp_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let copy = name == LLAMA_RUNTIME_BIN
+                || name.ends_with(".dylib")
+                || name.starts_with("LICENSE");
+            if copy {
+                let target = runtime_dir.join(name);
+                std::fs::copy(&path, &target).map_err(|e| e.to_string())?;
+                if name == LLAMA_RUNTIME_BIN {
+                    let mut perms = std::fs::metadata(&target)
+                        .map_err(|e| e.to_string())?
+                        .permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&target, perms).map_err(|e| e.to_string())?;
+                    found_server = true;
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    if !found_server {
+        return Err("llama-server binary not found in downloaded archive".to_string());
+    }
+    Ok(())
+}
+
+pub fn cancel_lite_install() {
+    INSTALL_CANCEL.store(true, Ordering::Release);
+}
+
+pub fn install_lite_async(
+    data_dir: PathBuf,
+    model: String,
+    hf_token: String,
+    req_id: String,
+    emit: Option<EmitJs>,
+) {
+    if INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        emit_install_event(
+            &emit,
+            &req_id,
+            "model",
+            "error",
+            0,
+            0,
+            "既にダウンロードが進行中です",
+        );
+        return;
+    }
+    INSTALL_CANCEL.store(false, Ordering::Release);
+
+    std::thread::spawn(move || {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard;
+
+        // 1. Ensure macOS llama-server runtime
+        if resolve_runtime_path(&data_dir).is_none() {
+            let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
+            let archive_part = runtime_dir.join("llama-runtime.tar.gz.part");
+            emit_install_event(
+                &emit,
+                &req_id,
+                "runtime",
+                "progress",
+                0,
+                LLAMA_MACOS_RUNTIME.size,
+                "llama-server",
+            );
+            if let Err(e) = download_with_curl(
+                LLAMA_MACOS_RUNTIME.url,
+                &archive_part,
+                LLAMA_MACOS_RUNTIME.size,
+                None,
+                &emit,
+                &req_id,
+                "runtime",
+                "llama-server",
+            ) {
+                let state = if e == "__CANCELED__" {
+                    "canceled"
+                } else {
+                    "error"
+                };
+                let msg = if e == "__CANCELED__" {
+                    "canceled".to_string()
+                } else {
+                    format!("llama-server 取得失敗: {e}")
+                };
+                emit_install_event(
+                    &emit,
+                    &req_id,
+                    "runtime",
+                    state,
+                    0,
+                    LLAMA_MACOS_RUNTIME.size,
+                    &msg,
+                );
+                return;
+            }
+            if let Err(e) = verify_sha256_file(
+                &archive_part,
+                LLAMA_MACOS_RUNTIME.sha256,
+                LLAMA_MACOS_RUNTIME.size,
+            ) {
+                let _ = std::fs::remove_file(&archive_part);
+                emit_install_event(
+                    &emit,
+                    &req_id,
+                    "runtime",
+                    "error",
+                    0,
+                    LLAMA_MACOS_RUNTIME.size,
+                    &format!("llama-server 検証失敗: {e}"),
+                );
+                return;
+            }
+            let extract_res = extract_llama_runtime(&archive_part, &runtime_dir);
+            let _ = std::fs::remove_file(&archive_part);
+            if let Err(e) = extract_res {
+                emit_install_event(
+                    &emit,
+                    &req_id,
+                    "runtime",
+                    "error",
+                    0,
+                    LLAMA_MACOS_RUNTIME.size,
+                    &format!("llama-server 展開失敗: {e}"),
+                );
+                return;
+            }
+        }
+
+        // 2. Download & verify target GGUF model
+        let spec = resolve_download_spec(&model);
+        let models_dir = data_dir.join("models");
+        let dest = models_dir.join(spec.filename);
+        if !dest.is_file() {
+            let part = models_dir.join(format!("{}.part", spec.filename));
+            let url = format!("{}/{}", spec.repo_base, spec.filename);
+            let token_opt = if hf_token.trim().is_empty() {
+                None
+            } else {
+                Some(hf_token.as_str())
+            };
+            emit_install_event(
+                &emit,
+                &req_id,
+                "model",
+                "progress",
+                0,
+                spec.expected_size,
+                spec.filename,
+            );
+            if let Err(e) = download_with_curl(
+                &url,
+                &part,
+                spec.expected_size,
+                token_opt,
+                &emit,
+                &req_id,
+                "model",
+                spec.filename,
+            ) {
+                let state = if e == "__CANCELED__" {
+                    "canceled"
+                } else {
+                    "error"
+                };
+                let msg = if e == "__CANCELED__" {
+                    "canceled".to_string()
+                } else {
+                    e
+                };
+                emit_install_event(&emit, &req_id, "model", state, 0, spec.expected_size, &msg);
+                return;
+            }
+            if let Err(e) = verify_sha256_file(&part, spec.sha256, spec.expected_size) {
+                let _ = std::fs::remove_file(&part);
+                emit_install_event(
+                    &emit,
+                    &req_id,
+                    "model",
+                    "error",
+                    0,
+                    spec.expected_size,
+                    &format!("モデル検証失敗: {e}"),
+                );
+                return;
+            }
+            if let Err(e) = std::fs::rename(&part, &dest) {
+                let _ = std::fs::remove_file(&part);
+                emit_install_event(
+                    &emit,
+                    &req_id,
+                    "model",
+                    "error",
+                    0,
+                    spec.expected_size,
+                    &format!("モデル配置失敗: {e}"),
+                );
+                return;
+            }
+        }
+
+        emit_install_event(
+            &emit,
+            &req_id,
+            "model",
+            "completed",
+            spec.expected_size,
+            spec.expected_size,
+            spec.filename,
+        );
+    });
+}
+
+fn check_health(port: u16) -> bool {
+    let Ok(mut stream) =
+        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 256];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return false;
+    }
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200")
+}
+
+fn pick_ephemeral_port() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    listener
+        .local_addr()
+        .map(|a| a.port())
+        .map_err(|e| e.to_string())
+}
+
+pub fn ensure_lite_server(model: &str, data_dir: &Path) -> Result<String, String> {
+    let model_path = resolve_model_path(model, data_dir).ok_or_else(|| {
+        format!(
+            "Local GGUF model not found for '{}'. Download it from Settings -> AI Models.",
+            model.trim()
+        )
+    })?;
+    let runtime_path = resolve_runtime_path(data_dir).ok_or_else(|| {
+        "llama-server not found. Download syki-lite / syki-small from Settings -> AI Models."
+            .to_string()
+    })?;
+    let is_diagram = is_diagram_model_id(model);
+    let slot = sidecar_slot(is_diagram);
+
+    {
+        let mut guard = slot
+            .lock()
+            .map_err(|_| "sidecar lock poisoned".to_string())?;
+        if let Some(ref mut proc_state) = *guard {
+            if proc_state.model_path == model_path
+                && matches!(proc_state.child.try_wait(), Ok(None))
+                && check_health(proc_state.port)
+            {
+                proc_state.last_used = Instant::now();
+                return Ok(format!("http://127.0.0.1:{}/v1", proc_state.port));
+            }
+            let _ = proc_state.child.kill();
+            let _ = proc_state.child.wait();
+            *guard = None;
+        }
+
+        let port = pick_ephemeral_port()?;
+        let args = build_llama_server_args(&model_path, port);
+        let mut child = Command::new(&runtime_path)
+            .current_dir(runtime_path.parent().unwrap_or_else(|| Path::new(".")))
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to launch llama-server: {e}"))?;
+
+        let deadline = Instant::now() + Duration::from_millis(HEALTH_TIMEOUT_MS);
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("llama-server exited early ({status})"));
+            }
+            if check_health(port) {
+                *guard = Some(RunningSidecar {
+                    child,
+                    port,
+                    model_path,
+                    last_used: Instant::now(),
+                });
+                spawn_idle_reaper(is_diagram);
+                return Ok(format!("http://127.0.0.1:{port}/v1"));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+        Err("llama-server health check timed out".to_string())
+    }
+}
+
+fn spawn_idle_reaper(is_diagram: bool) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(30));
+        let Ok(mut guard) = sidecar_slot(is_diagram).lock() else {
+            break;
+        };
+        let Some(ref mut proc_state) = *guard else {
+            break;
+        };
+        if let Ok(Some(_)) = proc_state.child.try_wait() {
+            *guard = None;
+            break;
+        }
+        if proc_state.last_used.elapsed() >= Duration::from_secs(IDLE_SLEEP_SECS) {
+            let _ = proc_state.child.kill();
+            let _ = proc_state.child.wait();
+            *guard = None;
+            break;
+        }
+    });
+}
+
+fn stop_slot(is_diagram: bool) {
+    if let Ok(mut guard) = sidecar_slot(is_diagram).lock() {
+        if let Some(mut proc_state) = guard.take() {
+            let _ = proc_state.child.kill();
+            let _ = proc_state.child.wait();
+        }
+    }
+}
+
+pub fn stop_all_sidecars() {
+    stop_slot(false);
+    stop_slot(true);
+}
+
+pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
+    stop_slot(false);
+    let models_dir = data_dir.join("models");
+    for filename in MANAGED_LITE_MODEL_FILES {
+        for candidate in [models_dir.join(filename), data_dir.join(filename)] {
+            if candidate.is_file() {
+                std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_syki_small_spec_and_candidates() {
+        assert!(is_small_model_id("syki-small"));
+        assert_eq!(
+            model_filename_candidates("syki-small"),
+            vec![SMALL_V5_MODEL_FILE]
+        );
+        let spec = resolve_download_spec("syki-small");
+        assert_eq!(spec.repo_base, SMALL_HF_REPO_BASE);
+        assert_eq!(spec.filename, SMALL_V5_MODEL_FILE);
+        assert_eq!(spec.sha256, SMALL_V5_MODEL_SHA256);
+        assert_eq!(spec.expected_size, SMALL_V5_MODEL_SIZE);
+    }
+
+    #[test]
+    fn builds_macos_server_args_for_small_and_lite() {
+        let small_args =
+            build_llama_server_args(Path::new("/tmp/syki-v5-v5_grpo2c_a075-Q4_K_M.gguf"), 18080);
+        assert!(small_args.windows(2).any(|w| w == ["-c", "4096"]));
+        assert!(small_args
+            .windows(2)
+            .any(|w| w == ["--alias", "syki-small"]));
+        assert!(!small_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(small_args
+            .windows(2)
+            .any(|w| w == ["--chat-template-kwargs", r#"{"reasoning_effort":"low"}"#]));
+
+        let lite_args = build_llama_server_args(
+            Path::new("/tmp/syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf"),
+            18081,
+        );
+        assert!(lite_args.windows(2).any(|w| w == ["-c", "2048"]));
+        assert!(lite_args.windows(2).any(|w| w == ["--alias", "syki-lite"]));
+        assert!(lite_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+    }
+}
