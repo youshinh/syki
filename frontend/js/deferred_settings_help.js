@@ -568,6 +568,8 @@
         elements: {
           box: 'cascade-models-box',
           toggle: 'cfg-cascade-enabled',
+          strongSelect: 'cfg-cascade-strong-model',
+          strongLabel: 'cascade-strong-label',
           fastStatus: 'cascade-fast-status',
           strongStatus: 'cascade-strong-status',
           missingGuide: 'cascade-missing-guide',
@@ -1986,9 +1988,11 @@
     };
     const saveCascadeEl = document.getElementById('cfg-cascade-enabled');
     if (saveCascadeEl) {
+      const saveCascadeStrongEl = document.getElementById('cfg-cascade-strong-model');
       S.config.cascade = {
         ...(S.config.cascade || {}),
-        enabled: !!saveCascadeEl.checked
+        enabled: !!saveCascadeEl.checked,
+        strongModel: (saveCascadeStrongEl && saveCascadeStrongEl.value) || 'syki-lite-v8.2'
       };
     }
 

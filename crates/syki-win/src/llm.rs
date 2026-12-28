@@ -295,6 +295,7 @@ pub struct CascadeLlmConfig {
     pub enabled: bool,
     pub fast_endpoint: String,
     pub strong_endpoint: String,
+    pub strong_model: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -978,6 +979,15 @@ pub(crate) fn validate_cascade_endpoint_loopback(
     Ok(())
 }
 
+fn resolve_cascade_strong_model(cascade: &CascadeLlmConfig) -> &str {
+    let trimmed = cascade.strong_model.trim();
+    if trimmed.is_empty() {
+        "syki-lite-v8.2"
+    } else {
+        trimmed
+    }
+}
+
 fn query_llm_via_cascade(
     prompt: &str,
     cfg: &LlmConfig,
@@ -988,6 +998,7 @@ fn query_llm_via_cascade(
     validate_cascade_endpoint_loopback("cascade.fastEndpoint", &cascade.fast_endpoint)?;
     validate_cascade_endpoint_loopback("cascade.strongEndpoint", &cascade.strong_endpoint)?;
 
+    let strong_model = resolve_cascade_strong_model(cascade);
     let (_endpoints_guard, fast_endpoint, strong_endpoint) =
         if has_explicit_cascade_endpoints(cascade) {
             (
@@ -998,7 +1009,7 @@ fn query_llm_via_cascade(
         } else {
             let endpoints = crate::lite_sidecar::ensure_cascade_lite_servers(
                 "syki-lite-v8-mini",
-                "syki-lite-v8.2",
+                strong_model,
                 data_dir,
             )?;
             let fast = endpoints.fast_url.clone();
@@ -1007,7 +1018,10 @@ fn query_llm_via_cascade(
         };
 
     let constraints = build_cascade_constraints(cfg);
-    let backend = crate::cascade_router::HttpCascadeBackend::new(timeout);
+    let backend = crate::cascade_router::HttpCascadeBackend::new(timeout).with_strong_small(
+        strong_endpoint.clone(),
+        crate::lite_sidecar::is_small_model_id(strong_model),
+    );
     let router_cfg = crate::cascade_router::CascadeConfig {
         fast_endpoint,
         strong_endpoint,
@@ -1041,7 +1055,10 @@ pub fn query_llm_sync_with_data_dir(
 
     if let Some(cascade_cfg) = cfg.cascade.as_ref().filter(|c| c.enabled) {
         let local_ready = has_explicit_cascade_endpoints(cascade_cfg)
-            || crate::lite_sidecar::has_cascade_lite_models(data_dir);
+            || crate::lite_sidecar::has_cascade_lite_models_for(
+                resolve_cascade_strong_model(cascade_cfg),
+                data_dir,
+            );
         if should_route_via_cascade(cascade_cfg, local_ready) {
             return query_llm_via_cascade(prompt, cfg, cascade_cfg, timeout, data_dir);
         }
@@ -4707,6 +4724,7 @@ mod tests {
             enabled: true,
             fast_endpoint: String::new(),
             strong_endpoint: String::new(),
+            strong_model: String::new(),
         };
         assert!(!should_route_via_cascade(&managed_enabled, false));
         assert!(should_route_via_cascade(&managed_enabled, true));
@@ -4715,6 +4733,7 @@ mod tests {
             enabled: true,
             fast_endpoint: "http://127.0.0.1:8081/v1".to_string(),
             strong_endpoint: "http://127.0.0.1:8082/v1".to_string(),
+            strong_model: String::new(),
         };
         assert!(should_route_via_cascade(&explicit_enabled, false));
 
@@ -4722,6 +4741,7 @@ mod tests {
             enabled: false,
             fast_endpoint: "http://127.0.0.1:8081/v1".to_string(),
             strong_endpoint: "http://127.0.0.1:8082/v1".to_string(),
+            strong_model: String::new(),
         };
         assert!(!should_route_via_cascade(&disabled, true));
     }
@@ -4766,6 +4786,7 @@ mod tests {
                 enabled: true,
                 fast_endpoint: "https://192.0.2.1/v1".to_string(),
                 strong_endpoint: "https://192.0.2.2/v1".to_string(),
+                strong_model: String::new(),
             }),
             ..Default::default()
         };

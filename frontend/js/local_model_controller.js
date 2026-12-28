@@ -629,22 +629,32 @@
 
   const CASCADE_FAST_MODEL_ID = 'syki-lite-v8-mini';
   const CASCADE_STRONG_MODEL_ID = 'syki-lite-v8.2';
+  const CASCADE_SMALL_MODEL_ID = 'syki-small';
 
-  function getCascadeModelReadiness(st) {
+  function resolveCascadeStrongModelId(raw) {
+    const trimmed = String(raw || '').trim().toLowerCase();
+    return trimmed === CASCADE_SMALL_MODEL_ID ? CASCADE_SMALL_MODEL_ID : CASCADE_STRONG_MODEL_ID;
+  }
+
+  function getCascadeModelReadiness(st, strongModelIdArg) {
     const status = st || {};
+    const strongModelId = resolveCascadeStrongModelId(strongModelIdArg);
     const fastInstalled = Boolean(status.v8MiniInstalled);
-    const strongInstalled = Boolean(status.v8_2Installed);
+    const strongInstalled = strongModelId === CASCADE_SMALL_MODEL_ID
+      ? Boolean(status.smallInstalled)
+      : Boolean(status.v8_2Installed);
     const runtimeInstalled = Boolean(status.runtimeInstalled);
     const missingModels = [];
     if (!fastInstalled) missingModels.push(CASCADE_FAST_MODEL_ID);
-    if (!strongInstalled) missingModels.push(CASCADE_STRONG_MODEL_ID);
+    if (!strongInstalled) missingModels.push(strongModelId);
     if (missingModels.length === 0 && !runtimeInstalled) {
-      missingModels.push(CASCADE_STRONG_MODEL_ID);
+      missingModels.push(strongModelId);
     }
     const ready = fastInstalled && strongInstalled && runtimeInstalled;
     return {
       fastInstalled,
       strongInstalled,
+      strongModelId,
       runtimeInstalled,
       missingModels,
       bothModelsInstalled: fastInstalled && strongInstalled,
@@ -688,6 +698,8 @@
       return {
         box: getEl(ids.box),
         toggleEl: getEl(ids.toggle),
+        strongSelectEl: getEl(ids.strongSelect),
+        strongLabelEl: getEl(ids.strongLabel),
         fastStatusEl: getEl(ids.fastStatus),
         strongStatusEl: getEl(ids.strongStatus),
         missingGuideEl: getEl(ids.missingGuide),
@@ -810,6 +822,11 @@
       }
     }
 
+    function getSelectedStrongModelId(elsArg) {
+      const els = elsArg || getElements();
+      return resolveCascadeStrongModelId(els.strongSelectEl && els.strongSelectEl.value);
+    }
+
     function getInstallButtonLabel(readiness) {
       if (!readiness.fastInstalled && !readiness.strongInstalled) {
         return tr('cascadeDownloadMissingBothBtn');
@@ -818,13 +835,24 @@
         return tr('cascadeDownloadMissingFastBtn');
       }
       if (!readiness.strongInstalled) {
-        return tr('cascadeDownloadMissingStrongBtn');
+        return readiness.strongModelId === CASCADE_SMALL_MODEL_ID
+          ? tr('cascadeDownloadMissingSmallBtn')
+          : tr('cascadeDownloadMissingStrongBtn');
       }
       return tr('cascadeDownloadRuntimeBtn');
     }
 
     function getModelDisplayName(modelId) {
-      return modelId === CASCADE_FAST_MODEL_ID ? '2B (v8-mini)' : '4B (v8.2)';
+      if (modelId === CASCADE_FAST_MODEL_ID) return '2B (v8-mini)';
+      if (modelId === CASCADE_SMALL_MODEL_ID) return '8B (syki-small v5)';
+      return '4B (v8.2)';
+    }
+
+    function syncStrongLabel(els, strongModelId) {
+      if (!els.strongLabelEl) return;
+      els.strongLabelEl.textContent = strongModelId === CASCADE_SMALL_MODEL_ID
+        ? tr('cascadeStrongSmallLabel')
+        : tr('cascadeStrongModelLabel');
     }
 
     function updateGuide(elsArg) {
@@ -832,7 +860,8 @@
       syncBoxVisibility(els);
       syncActionsVisibility(els);
       if (!els.missingGuideEl) return;
-      const readiness = state.lastStatus ? getCascadeModelReadiness(state.lastStatus) : null;
+      const strongModelId = getSelectedStrongModelId(els);
+      const readiness = state.lastStatus ? getCascadeModelReadiness(state.lastStatus, strongModelId) : null;
       const toggleOn = Boolean(els.toggleEl && els.toggleEl.checked);
       const showGuide = Boolean(toggleOn && readiness && !readiness.ready && !state.downloading);
       if (showGuide) {
@@ -847,8 +876,10 @@
       const preserveDlStatus = Boolean(opts && opts.preserveDlStatus);
       state.lastStatus = st || null;
       const els = getElements();
-      const readiness = getCascadeModelReadiness(st);
+      const strongModelId = getSelectedStrongModelId(els);
+      const readiness = getCascadeModelReadiness(st, strongModelId);
 
+      syncStrongLabel(els, strongModelId);
       setBadgeState(els.fastStatusEl, readiness.fastInstalled);
       setBadgeState(els.strongStatusEl, readiness.strongInstalled);
 
@@ -1027,7 +1058,7 @@
           return;
         }
       }
-      const readiness = getCascadeModelReadiness(st);
+      const readiness = getCascadeModelReadiness(st, getSelectedStrongModelId());
       if (readiness.ready || readiness.missingModels.length === 0) {
         syncStatus(st);
         return;
@@ -1174,6 +1205,16 @@
           updateGuide(currentEls);
           if (els.toggleEl.checked && !state.lastStatus) {
             refresh();
+          }
+        });
+      }
+      if (els.strongSelectEl && typeof els.strongSelectEl.addEventListener === 'function') {
+        els.strongSelectEl.addEventListener('change', () => {
+          if (state.lastStatus) {
+            syncStatus(state.lastStatus);
+          } else {
+            const currentEls = getElements();
+            syncStrongLabel(currentEls, getSelectedStrongModelId(currentEls));
           }
         });
       }
