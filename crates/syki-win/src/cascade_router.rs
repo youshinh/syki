@@ -16,6 +16,7 @@
 //!   - Both Degenerated -> adopt 4B
 
 use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -70,15 +71,22 @@ pub enum CascadeEvent<'a> {
     ReplaceWithStrong,
 }
 
+fn is_cancelled(cancel_flag: Option<&AtomicBool>) -> bool {
+    cancel_flag.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
 /// Minimal backend seam so cascade logic is unit-testable without live servers.
 pub trait CascadeBackend {
-    /// Calls `endpoint` with the raw user `prompt`, invoking `on_chunk` for each streamed text delta.
-    /// Returns the full concatenated assistant text.
+    /// Calls `endpoint` with an optional `system_prompt` and raw user `prompt`, invoking
+    /// `on_chunk` for each streamed text delta and aborting with `Err("cancelled")` when
+    /// `cancel_flag` is set. Returns the full concatenated assistant text.
     fn call_stream(
         &self,
         endpoint: &str,
+        system_prompt: Option<&str>,
         prompt: &str,
         max_tokens: usize,
+        cancel_flag: Option<&AtomicBool>,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<String, String>;
 }
@@ -127,10 +135,15 @@ impl CascadeBackend for HttpCascadeBackend {
     fn call_stream(
         &self,
         endpoint: &str,
+        system_prompt: Option<&str>,
         prompt: &str,
         max_tokens: usize,
+        cancel_flag: Option<&AtomicBool>,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
+        if is_cancelled(cancel_flag) {
+            return Err("cancelled".to_string());
+        }
         let is_small_call =
             self.strong_is_small && self.strong_endpoint.as_deref() == Some(endpoint);
         let chat_template_kwargs = if is_small_call {
@@ -138,8 +151,12 @@ impl CascadeBackend for HttpCascadeBackend {
         } else {
             serde_json::json!({"enable_thinking": false})
         };
+        let effective_system_prompt = system_prompt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(self.system_prompt.as_deref());
         let mut messages = Vec::with_capacity(2);
-        if let Some(sys) = self.system_prompt.as_deref() {
+        if let Some(sys) = effective_system_prompt {
             messages.push(serde_json::json!({"role": "system", "content": sys}));
         }
         messages.push(serde_json::json!({"role": "user", "content": prompt}));
@@ -160,6 +177,9 @@ impl CascadeBackend for HttpCascadeBackend {
             .set("Content-Type", "application/json")
             .send_string(&body.to_string())
             .map_err(|e| format!("cascade HTTP request failed ({endpoint}): {e}"))?;
+        if is_cancelled(cancel_flag) {
+            return Err("cancelled".to_string());
+        }
         let status = resp.status();
         if !(200..300).contains(&status) {
             let err_body = resp.into_string().unwrap_or_default();
@@ -169,7 +189,13 @@ impl CascadeBackend for HttpCascadeBackend {
         let reader = BufReader::new(resp.into_reader());
         let mut full = String::new();
         for line_res in reader.lines() {
+            if is_cancelled(cancel_flag) {
+                return Err("cancelled".to_string());
+            }
             let line = line_res.map_err(|e| format!("cascade stream read error: {e}"))?;
+            if is_cancelled(cancel_flag) {
+                return Err("cancelled".to_string());
+            }
             let trimmed = line.trim();
             if !trimmed.starts_with("data:") {
                 continue;
@@ -191,6 +217,9 @@ impl CascadeBackend for HttpCascadeBackend {
                 }
             }
         }
+        if is_cancelled(cancel_flag) {
+            return Err("cancelled".to_string());
+        }
         Ok(crate::llm::strip_think_tags(&full))
     }
 }
@@ -203,20 +232,34 @@ fn has_mid_stream_degeneration(accumulated: &str) -> bool {
 }
 
 /// Executes Policy 2 (pure cascade) with strict max escalation count = 1.
+#[allow(clippy::too_many_arguments)]
 pub fn execute_cascade(
     config: &CascadeConfig,
     backend: &dyn CascadeBackend,
+    system_prompt: Option<&str>,
     prompt: &str,
     constraints: &[Constraint],
     max_tokens: usize,
+    cancel_flag: Option<&AtomicBool>,
     on_event: &mut dyn FnMut(CascadeEvent<'_>),
 ) -> Result<CascadeResult, String> {
     let t0 = Instant::now();
 
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
+
     // Disabled -> single-model direct passthrough (8GB VRAM / non-destructive default).
     if !config.enabled {
         let mut sink = |chunk: &str| on_event(CascadeEvent::Delta(chunk));
-        let text = backend.call_stream(&config.fast_endpoint, prompt, max_tokens, &mut sink)?;
+        let text = backend.call_stream(
+            &config.fast_endpoint,
+            system_prompt,
+            prompt,
+            max_tokens,
+            cancel_flag,
+            &mut sink,
+        )?;
         return Ok(CascadeResult {
             text,
             model_used: ModelTier::Fast2B,
@@ -233,7 +276,14 @@ pub fn execute_cascade(
     let fast_text = if buffered_mode {
         // Buffer 2B output completely in memory to prevent screen flicker on escalation.
         let mut noop = |_chunk: &str| {};
-        backend.call_stream(&config.fast_endpoint, prompt, max_tokens, &mut noop)?
+        backend.call_stream(
+            &config.fast_endpoint,
+            system_prompt,
+            prompt,
+            max_tokens,
+            cancel_flag,
+            &mut noop,
+        )?
     } else {
         // Stream 2B directly to preserve TTFT; flag mid-stream degeneration if detected.
         let mut stream_cb = |chunk: &str| {
@@ -246,8 +296,19 @@ pub fn execute_cascade(
                 }
             }
         };
-        backend.call_stream(&config.fast_endpoint, prompt, max_tokens, &mut stream_cb)?
+        backend.call_stream(
+            &config.fast_endpoint,
+            system_prompt,
+            prompt,
+            max_tokens,
+            cancel_flag,
+            &mut stream_cb,
+        )?
     };
+
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
 
     let fast_report = verify_output(&fast_text, constraints);
     if fast_report.passed() && !mid_degenerated {
@@ -268,13 +329,23 @@ pub fn execute_cascade(
         EscalateReason::ConstraintFail
     };
 
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
+
     // Escalate once: send the raw original prompt to strong_endpoint (no 2B draft / no hints).
     if !buffered_mode && streamed_any {
         on_event(CascadeEvent::ReplaceWithStrong);
     }
     let mut strong_cb = |chunk: &str| on_event(CascadeEvent::Delta(chunk));
-    let strong_text =
-        backend.call_stream(&config.strong_endpoint, prompt, max_tokens, &mut strong_cb)?;
+    let strong_text = backend.call_stream(
+        &config.strong_endpoint,
+        system_prompt,
+        prompt,
+        max_tokens,
+        cancel_flag,
+        &mut strong_cb,
+    )?;
     let strong_report = verify_output(&strong_text, constraints);
 
     // Both-FAIL selection rule:
@@ -305,7 +376,8 @@ mod tests {
     struct MockBackend {
         fast_chunks: Vec<String>,
         strong_chunks: Vec<String>,
-        calls: RefCell<Vec<(String, String)>>,
+        calls: RefCell<Vec<(String, Option<String>, String)>>,
+        cancel_after_fast_chunk: Option<usize>,
     }
 
     impl MockBackend {
@@ -314,6 +386,7 @@ mod tests {
                 fast_chunks: vec![fast.to_string()],
                 strong_chunks: vec![strong.to_string()],
                 calls: RefCell::new(Vec::new()),
+                cancel_after_fast_chunk: None,
             }
         }
     }
@@ -322,22 +395,40 @@ mod tests {
         fn call_stream(
             &self,
             endpoint: &str,
+            system_prompt: Option<&str>,
             prompt: &str,
             _max_tokens: usize,
+            cancel_flag: Option<&AtomicBool>,
             on_chunk: &mut dyn FnMut(&str),
         ) -> Result<String, String> {
-            self.calls
-                .borrow_mut()
-                .push((endpoint.to_string(), prompt.to_string()));
+            if is_cancelled(cancel_flag) {
+                return Err("cancelled".to_string());
+            }
+            self.calls.borrow_mut().push((
+                endpoint.to_string(),
+                system_prompt.map(|s| s.to_string()),
+                prompt.to_string(),
+            ));
             let chunks = if endpoint == "fast" {
                 &self.fast_chunks
             } else {
                 &self.strong_chunks
             };
             let mut full = String::new();
-            for ch in chunks {
+            for (idx, ch) in chunks.iter().enumerate() {
+                if is_cancelled(cancel_flag) {
+                    return Err("cancelled".to_string());
+                }
                 full.push_str(ch);
                 on_chunk(ch);
+                if endpoint == "fast" && self.cancel_after_fast_chunk == Some(idx) {
+                    if let Some(flag) = cancel_flag {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            if is_cancelled(cancel_flag) {
+                return Err("cancelled".to_string());
             }
             Ok(full)
         }
@@ -363,9 +454,11 @@ mod tests {
         let res = execute_cascade(
             &cfg(false),
             &backend,
+            None,
             "hello",
             &[Constraint::JsonValid],
             128,
+            None,
             &mut |e| events.push(format!("{e:?}")),
         )
         .unwrap();
@@ -381,9 +474,11 @@ mod tests {
         let res = execute_cascade(
             &cfg(true),
             &backend,
+            None,
             "json please",
             &[Constraint::JsonValid],
             128,
+            None,
             &mut |e| events.push(format!("{e:?}")),
         )
         .unwrap();
@@ -401,9 +496,11 @@ mod tests {
         let res = execute_cascade(
             &cfg(true),
             &backend,
+            None,
             "original prompt verbatim",
             &[Constraint::JsonValid],
             128,
+            None,
             &mut |e| events.push(format!("{e:?}")),
         )
         .unwrap();
@@ -414,7 +511,7 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(
             calls[1],
-            ("strong".into(), "original prompt verbatim".into())
+            ("strong".into(), None, "original prompt verbatim".into())
         );
         // Zero prior 2B deltas or ReplaceWithStrong emitted in buffered mode.
         assert!(events.iter().all(|e| e.starts_with("Delta(")));
@@ -426,9 +523,11 @@ mod tests {
         let res = execute_cascade(
             &cfg(true),
             &backend,
+            None,
             "two lines",
             &[Constraint::ExactLines(2)],
             128,
+            None,
             &mut |_| {},
         )
         .unwrap();
@@ -443,9 +542,11 @@ mod tests {
         let res = execute_cascade(
             &cfg(true),
             &backend,
+            None,
             "two lines",
             &[Constraint::ExactLines(2)],
             128,
+            None,
             &mut |_| {},
         )
         .unwrap();
@@ -458,7 +559,7 @@ mod tests {
     fn unbuffered_chat_streams_2b_directly_when_clean() {
         let backend = MockBackend::new("こんにちは、調子はいかがですか。", "unused");
         let mut events = Vec::new();
-        let res = execute_cascade(&cfg(true), &backend, "hi", &[], 128, &mut |e| {
+        let res = execute_cascade(&cfg(true), &backend, None, "hi", &[], 128, None, &mut |e| {
             events.push(format!("{e:?}"))
         })
         .unwrap();
@@ -473,14 +574,198 @@ mod tests {
         let good = "B. GPUとCPU RAMのハイブリッドオフロード構成が適切です。";
         let backend = MockBackend::new(dup, good);
         let mut events = Vec::new();
-        let res = execute_cascade(&cfg(true), &backend, "choose", &[], 128, &mut |e| {
-            events.push(format!("{e:?}"))
-        })
+        let res = execute_cascade(
+            &cfg(true),
+            &backend,
+            None,
+            "choose",
+            &[],
+            128,
+            None,
+            &mut |e| events.push(format!("{e:?}")),
+        )
         .unwrap();
         assert_eq!(res.model_used, ModelTier::Strong4B);
         assert_eq!(res.escalated_reason, Some(EscalateReason::Degenerated));
         assert_eq!(res.text, good);
         assert!(events.iter().any(|e| e == "ReplaceWithStrong"));
+    }
+
+    #[test]
+    fn system_prompt_forwarded_to_both_fast_and_strong_endpoints() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured_bg = Arc::clone(&captured);
+
+        let srv = std::thread::spawn(move || {
+            for (idx, content) in ["not json", r#"{"ok":true}"#].into_iter().enumerate() {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut body_start = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if body_start.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            body_start = Some(pos + 4);
+                        }
+                    }
+                    if let Some(start) = body_start {
+                        if raw.len() >= start + content_len {
+                            break;
+                        }
+                    }
+                }
+                let start = body_start.unwrap_or(0);
+                let body_str = String::from_utf8_lossy(&raw[start..]);
+                let parsed: serde_json::Value =
+                    serde_json::from_str(body_str.trim()).expect("valid request JSON");
+                captured_bg.lock().unwrap().push(parsed);
+
+                let sse = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    serde_json::json!({"choices":[{"delta":{"content": content}}]})
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.flush().unwrap();
+                let _ = idx;
+            }
+        });
+
+        let config = CascadeConfig {
+            fast_endpoint: format!("http://{addr}/fast"),
+            strong_endpoint: format!("http://{addr}/strong"),
+            enabled: true,
+        };
+        let backend = HttpCascadeBackend::new(Duration::from_secs(5));
+        let res = execute_cascade(
+            &config,
+            &backend,
+            Some("Always respond in strict JSON."),
+            "return ok",
+            &[Constraint::JsonValid],
+            128,
+            None,
+            &mut |_| {},
+        )
+        .expect("cascade succeeds");
+        srv.join().unwrap();
+
+        assert_eq!(res.model_used, ModelTier::Strong4B);
+        let reqs = captured.lock().unwrap();
+        assert_eq!(
+            reqs.len(),
+            2,
+            "both fast and strong endpoints must be called"
+        );
+        for (i, req) in reqs.iter().enumerate() {
+            let msgs = req["messages"].as_array().expect("messages array");
+            assert_eq!(
+                msgs.len(),
+                2,
+                "call {i} must include system and user messages"
+            );
+            assert_eq!(msgs[0]["role"], "system");
+            assert_eq!(msgs[0]["content"], "Always respond in strict JSON.");
+            assert_eq!(msgs[1]["role"], "user");
+            assert_eq!(msgs[1]["content"], "return ok");
+        }
+    }
+
+    #[test]
+    fn cancel_flag_during_fast_streaming_stops_without_calling_strong() {
+        let mut backend = MockBackend::new("not json", r#"{"ok":true}"#);
+        backend.fast_chunks = vec!["part1".to_string(), "part2".to_string()];
+        backend.cancel_after_fast_chunk = Some(0);
+        let cancel_flag = AtomicBool::new(false);
+
+        let err = execute_cascade(
+            &cfg(true),
+            &backend,
+            Some("sys"),
+            "json please",
+            &[Constraint::JsonValid],
+            128,
+            Some(&cancel_flag),
+            &mut |_| {},
+        )
+        .expect_err("must return cancelled");
+
+        assert_eq!(err, "cancelled");
+        let calls = backend.calls.borrow();
+        assert_eq!(calls.len(), 1, "strong endpoint must not be called");
+        assert_eq!(calls[0].0, "fast");
+    }
+
+    #[test]
+    fn cancel_flag_before_strong_escalation_prevents_strong_call() {
+        let backend = MockBackend::new("not json", r#"{"ok":true}"#);
+        let cancel_flag = AtomicBool::new(false);
+        let mut backend = backend;
+        // Fast stream finishes its single chunk and sets cancel_flag just before escalation.
+        backend.cancel_after_fast_chunk = Some(0);
+
+        let err = execute_cascade(
+            &cfg(true),
+            &backend,
+            Some("sys"),
+            "json please",
+            &[Constraint::JsonValid],
+            128,
+            Some(&cancel_flag),
+            &mut |_| {},
+        )
+        .expect_err("must return cancelled");
+
+        assert_eq!(err, "cancelled");
+        let calls = backend.calls.borrow();
+        assert_eq!(calls.len(), 1, "strong endpoint must not be called");
+        assert_eq!(calls[0].0, "fast");
+    }
+
+    #[test]
+    fn cancel_flag_set_before_cascade_skips_fast_and_strong() {
+        let backend = MockBackend::new("ok", "ok");
+        let cancel_flag = AtomicBool::new(true);
+
+        let err = execute_cascade(
+            &cfg(true),
+            &backend,
+            Some("sys"),
+            "hello",
+            &[],
+            128,
+            Some(&cancel_flag),
+            &mut |_| {},
+        )
+        .expect_err("must return cancelled immediately");
+
+        assert_eq!(err, "cancelled");
+        assert!(backend.calls.borrow().is_empty());
     }
 
     /// Live 2-port E2E verification against local `llama-server` instances (2B + 4B).
@@ -504,9 +789,11 @@ mod tests {
         let r1 = execute_cascade(
             &config,
             &backend,
+            None,
             "日本の首都を1語で答えてください。",
             &[],
             64,
+            None,
             &mut |_| {},
         )
         .expect("case1");
@@ -521,9 +808,11 @@ mod tests {
         let r2 = execute_cascade(
             &config,
             &backend,
+            None,
             r#"次の情報をコードブロックや説明文なしで生のJSONオブジェクトのみとして出力してください: 名前="太郎", 年齢=20"#,
             &[Constraint::JsonValid],
             128,
+            None,
             &mut |_| {},
         )
         .expect("case2");
@@ -537,11 +826,13 @@ mod tests {
         let r3 = execute_cascade(
             &config,
             &backend,
+            None,
             "日本の四季を簡潔に1文で説明してください。",
             &[Constraint::RequiredPrefix(
                 "[[MUST_START_WITH_MARKER]]".into(),
             )],
             128,
+            None,
             &mut |_| {},
         )
         .expect("case3");

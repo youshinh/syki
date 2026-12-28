@@ -1964,5 +1964,68 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(els['cfg-fast-override-box'].open, false);
   }
 
-  console.log('settings_modal_test: 29 passed');
+  // 30. Cascade controls live inside #syki-lite-local-box, are absent from tierLimitsSummary, and stay hidden for non-syki-lite providers
+  {
+    const modalHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+    const liteBoxStart = modalHtml.indexOf('id="syki-lite-local-box"');
+    const apiKeyStart = modalHtml.indexOf('for="cfg-api-key"');
+    assert.ok(liteBoxStart > 0 && apiKeyStart > liteBoxStart, '#syki-lite-local-box found');
+    const liteBoxHtml = modalHtml.slice(liteBoxStart, apiKeyStart);
+    assert.ok(liteBoxHtml.includes('id="cfg-cascade-enabled"'), '#cfg-cascade-enabled lives inside #syki-lite-local-box');
+    assert.ok(liteBoxHtml.includes('id="cascade-models-box"'), '#cascade-models-box lives inside #syki-lite-local-box');
+
+    const limitsStart = modalHtml.indexOf('data-i18n="tierLimitsSummary"');
+    const limitsEnd = modalHtml.indexOf('</details>', limitsStart);
+    assert.ok(limitsStart > 0 && limitsEnd > limitsStart, 'tierLimitsSummary disclosure found');
+    const limitsHtml = modalHtml.slice(limitsStart, limitsEnd);
+    assert.strictEqual(limitsHtml.includes('cfg-cascade-enabled'), false, 'cascade toggle absent from tierLimitsSummary');
+    assert.strictEqual(limitsHtml.includes('cascade-models-box'), false, 'cascade models box absent from tierLimitsSummary');
+
+    // Verify provider visibility toggling of #syki-lite-local-box (which owns cascade controls)
+    const LocalModelController = require('./local_model_controller.js');
+    const liteBox = makeEl(['form-group', 'hidden']);
+    const provSel = Object.assign(makeEl(), { value: 'openai' });
+    const urlInput = Object.assign(makeEl(), { value: 'https://api.openai.com/v1' });
+    const btnFetch = makeEl();
+    const docMap = {
+      'syki-lite-local-box': liteBox,
+      'cfg-text-provider': provSel,
+      'cfg-base-url': urlInput,
+      'btn-fetch-models': btnFetch,
+    };
+    const liteCtrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'classList',
+      elements: { box: 'syki-lite-local-box' },
+      rpc: { getStatus: 'getLiteStatus' },
+      beforeRefresh(els) {
+        const isLite = (provSel.value === 'syki-lite') || urlInput.value.trim().toLowerCase().startsWith('syki-lite://');
+        btnFetch.classList.toggle('hidden', isLite);
+        if (!els.box) return false;
+        els.box.classList.toggle('hidden', !isLite);
+        return isLite;
+      },
+    }, {
+      doc: { getElementById: (id) => docMap[id] || null },
+      backend: { getLiteStatus: async () => ({ runtimeInstalled: false }) },
+    });
+
+    for (const [provider, url] of [
+      ['openai', 'https://api.openai.com/v1'],
+      ['gemini', 'https://generativelanguage.googleapis.com'],
+      ['claude', 'https://openrouter.ai/api/v1'],
+      ['ollama', 'http://localhost:11434'],
+    ]) {
+      provSel.value = provider;
+      urlInput.value = url;
+      await liteCtrl.refresh();
+      assert.strictEqual(liteBox.classList.contains('hidden'), true, `#syki-lite-local-box stays hidden for ${provider}`);
+    }
+
+    provSel.value = 'syki-lite';
+    urlInput.value = 'syki-lite://local';
+    await liteCtrl.refresh();
+    assert.strictEqual(liteBox.classList.contains('hidden'), false, '#syki-lite-local-box is shown for syki-lite');
+  }
+
+  console.log('settings_modal_test: 30 passed');
 })();

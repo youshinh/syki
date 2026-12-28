@@ -101,6 +101,56 @@ fn cascade_value_endpoints_are_loopback(cascade_val: &Value) -> bool {
     true
 }
 
+fn request_targets_syki_lite(cfg_val: &Value) -> bool {
+    let Some(obj) = cfg_val.as_object() else {
+        return false;
+    };
+    let provider = obj
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let base_url = obj
+        .get("baseUrl")
+        .or_else(|| obj.get("base_url"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let model = obj
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if crate::lite_sidecar::is_small_model_id(model) {
+        return false;
+    }
+    provider == "syki-lite" || base_url.starts_with("syki-lite://")
+}
+
+fn inject_cascade_config_into_request(cascade_val: &Value, config_json: String) -> String {
+    if cascade_val.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return config_json;
+    }
+    if !cascade_value_endpoints_are_loopback(cascade_val) {
+        return config_json;
+    }
+    let Some(mut cfg_val) = serde_json::from_str::<Value>(&config_json)
+        .ok()
+        .filter(|v| v.is_object())
+    else {
+        return config_json;
+    };
+    if !request_targets_syki_lite(&cfg_val) {
+        return config_json;
+    }
+    if let Some(obj) = cfg_val.as_object_mut() {
+        obj.entry("cascade").or_insert_with(|| cascade_val.clone());
+    }
+    serde_json::to_string(&cfg_val).unwrap_or(config_json)
+}
+
 fn inject_cascade_config_if_enabled(state: &CoreState, config_json: String) -> String {
     let Ok(raw) = state.config_store().load_raw() else {
         return config_json;
@@ -111,20 +161,7 @@ fn inject_cascade_config_if_enabled(state: &CoreState, config_json: String) -> S
     let Some(cascade_val) = root.get("cascade") else {
         return config_json;
     };
-    if cascade_val.get("enabled").and_then(Value::as_bool) != Some(true) {
-        return config_json;
-    }
-    if !cascade_value_endpoints_are_loopback(cascade_val) {
-        return config_json;
-    }
-    let mut cfg_val = serde_json::from_str::<Value>(&config_json)
-        .ok()
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| json!({}));
-    if let Some(obj) = cfg_val.as_object_mut() {
-        obj.entry("cascade").or_insert_with(|| cascade_val.clone());
-    }
-    serde_json::to_string(&cfg_val).unwrap_or(config_json)
+    inject_cascade_config_into_request(cascade_val, config_json)
 }
 
 fn handle_query_llm_async(state: &CoreState, req: &RpcRequest) -> RpcResponse {
@@ -444,6 +481,74 @@ mod tests {
             assert!(
                 !cascade_value_endpoints_are_loopback(&bad),
                 "expected cascade config {bad} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn inject_cascade_config_only_targets_syki_lite_requests() {
+        let cascade_val = json!({
+            "enabled": true,
+            "fastEndpoint": "",
+            "strongEndpoint": ""
+        });
+
+        for non_lite in [
+            json!({
+                "provider": "openai",
+                "baseUrl": "https://api.openai.com/v1",
+                "model": "gpt-4o-mini"
+            }),
+            json!({
+                "provider": "gemini",
+                "baseUrl": "https://generativelanguage.googleapis.com",
+                "model": "gemini-2.5-flash"
+            }),
+            json!({
+                "provider": "anthropic",
+                "baseUrl": "https://api.anthropic.com/v1",
+                "model": "claude-sonnet-4"
+            }),
+            json!({
+                "provider": "ollama",
+                "baseUrl": "http://localhost:11434",
+                "model": "qwen3:latest"
+            }),
+            json!({
+                "baseUrl": "http://127.0.0.1:1234/v1",
+                "model": "local-lmstudio"
+            }),
+            json!({
+                "provider": "syki-lite",
+                "baseUrl": "syki-lite://local",
+                "model": "syki-small"
+            }),
+        ] {
+            let input = non_lite.to_string();
+            let out = inject_cascade_config_into_request(&cascade_val, input.clone());
+            let parsed: Value = serde_json::from_str(&out).expect("valid JSON");
+            assert!(
+                parsed.get("cascade").is_none(),
+                "must not inject cascade into non-lite request {non_lite}"
+            );
+        }
+
+        for lite in [
+            json!({
+                "baseUrl": "syki-lite://local",
+                "model": "syki-lite-v8.2"
+            }),
+            json!({
+                "provider": "syki-lite",
+                "model": "syki-lite-v8.2"
+            }),
+        ] {
+            let out = inject_cascade_config_into_request(&cascade_val, lite.to_string());
+            let parsed: Value = serde_json::from_str(&out).expect("valid JSON");
+            assert_eq!(
+                parsed.get("cascade"),
+                Some(&cascade_val),
+                "must inject cascade into syki-lite request {lite}"
             );
         }
     }
