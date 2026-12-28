@@ -799,8 +799,43 @@ function rescueAnchor(id) {
       assert.deepStrictEqual(requestArg(0).refineContext, { line: '- [ ] 買い物', selection: '買い物' });
       assert.ok(timers.find((t) => t.ms === 57000), 'watchdog = 30 s + 7 s refine + 20 s grace');
 
-      global.__onVoiceResult('voice_' + id, '牛乳を買う', '', '', '');
+      global.__onVoiceResult('voice_' + id, '牛乳を買う', '', '', '', { refineApplied: true });
       assert.deepStrictEqual(log.replaced.at(-1), ['tab-1', VI.buildTranscribingAnchor(id), '牛乳を買う'], 'the rewrite replaces the marker');
+      restore();
+    }
+
+    // 8a-guard. Fail-closed selection guard: selected Japanese text is restored and voiceEditFailed is shown
+    //           when refineApplied is absent or false, even if refineErr is empty.
+    for (const metaCase of [undefined, {}, { refineApplied: false }, { refineApplied: 'true' }]) {
+      const { bridge, log } = makeBridge();
+      useFakeTimers();
+      calls = [];
+      selectIn(bridge.getActiveEditor(), '議事録の要点をまとめる。', '議事録の要点をまとめる。');
+      const id = await recordOnce();
+      global.__onVoiceResult('voice_' + id, 'ここを箇条書きにして', '', '', '', metaCase);
+      assert.deepStrictEqual(
+        log.replaced.at(-1),
+        ['tab-1', VI.buildTranscribingAnchor(id), '議事録の要点をまとめる。'],
+        'original Japanese selection is restored when refineApplied is not strictly true (' + JSON.stringify(metaCase) + ')'
+      );
+      assert.strictEqual(log.messages.at(-1)[0], 'T:voiceEditFailed', 'voiceEditFailed toast is shown on fail-closed restore');
+      restore();
+    }
+
+    // 8a-ok. Selected Japanese text is rewritten only when refineApplied === true and refineErr is empty.
+    {
+      const { bridge, log } = makeBridge();
+      useFakeTimers();
+      calls = [];
+      selectIn(bridge.getActiveEditor(), '議事録の要点をまとめる。', '議事録の要点をまとめる。');
+      const id = await recordOnce();
+      global.__onVoiceResult('voice_' + id, '- 議事録の要点をまとめる', '', '', '', { refineApplied: true });
+      assert.deepStrictEqual(
+        log.replaced.at(-1),
+        ['tab-1', VI.buildTranscribingAnchor(id), '- 議事録の要点をまとめる'],
+        'rewritten Japanese text replaces the marker when refineApplied is true'
+      );
+      assert.ok(!log.messages.some((m) => m[0] === 'T:voiceEditFailed'), 'no error toast on successful rewrite');
       restore();
     }
 

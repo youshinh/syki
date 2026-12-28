@@ -5,6 +5,7 @@
 
 pub mod catalog;
 pub mod gemini;
+pub mod refine;
 pub mod runner;
 pub mod temp_file;
 pub mod validation;

@@ -736,7 +736,7 @@ fn emit_voice_result(
         tx(RpcEvent {
             topic: "voice:result".to_string(),
             payload: syki_core::voice_error::build_voice_result_payload(
-                req_id, text, error, None, false, cache_path, "", None, None,
+                req_id, text, error, None, false, cache_path, "", None, false, None,
             ),
         });
     }
@@ -1702,7 +1702,8 @@ mod tests {
                 "error": "some error",
                 "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "/tmp/meeting.wav",
-                "refineErr": ""
+                "refineErr": "",
+                "refineApplied": false
             })
         );
     }
@@ -1733,7 +1734,8 @@ mod tests {
                 "error": "no active meeting recording",
                 "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "",
-                "refineErr": ""
+                "refineErr": "",
+                "refineApplied": false
             })
         );
     }
@@ -1764,7 +1766,8 @@ mod tests {
                 "error": "no active meeting recording",
                 "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "",
-                "refineErr": ""
+                "refineErr": "",
+                "refineApplied": false
             })
         );
     }

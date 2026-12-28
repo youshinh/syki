@@ -28,6 +28,12 @@ use syki_core::speech::gemini::{
     should_cloud_fallback, should_use_interactions_api, strip_v1beta_suffix,
     DEFAULT_GEMINI_BASE_URL, NO_SPEECH_ERROR_MSG,
 };
+use syki_core::speech::refine::{
+    build_gemini_refine_body, build_openai_chat_completions_url, build_openai_refine_body,
+    build_refine_prompt, extract_refine_response_text, is_local_speech_engine,
+    parse_voice_refine_request, resolve_refine_protocol, VoiceRefineOutcome, VoiceRefineProtocol,
+    VoiceRefineRequest,
+};
 use syki_core::speech::runner::{
     build_speech_cpp_args, ensure_wav_input_if_needed as shared_ensure_wav_input_if_needed,
     is_riff_wav_file, parse_speech_json_output, prefetch_largest_model_file,
@@ -776,6 +782,7 @@ pub fn build_voice_result_payload(
     error: &str,
     cache_path: &str,
     refine_err: &str,
+    refine_applied: bool,
 ) -> Value {
     syki_core::voice_error::build_voice_result_payload(
         req_id,
@@ -786,6 +793,7 @@ pub fn build_voice_result_payload(
         cache_path,
         refine_err,
         None,
+        refine_applied,
         None,
     )
 }
@@ -950,11 +958,21 @@ fn build_cloud_curl_args(
     body_path: &Path,
     url: &str,
 ) -> Vec<String> {
+    build_cloud_curl_args_with_timeout(validated_base, body_path, url, 180)
+}
+
+fn build_cloud_curl_args_with_timeout(
+    validated_base: &ValidatedCloudBase,
+    body_path: &Path,
+    url: &str,
+    max_time_secs: u64,
+) -> Vec<String> {
     let proto_val = if validated_base.is_http_loopback {
         "=http,https"
     } else {
         "=https"
     };
+    let connect_timeout = max_time_secs.clamp(1, 20);
     vec![
         "-sS".to_string(),
         "--proto".to_string(),
@@ -964,9 +982,9 @@ fn build_cloud_curl_args(
         "--max-redirs".to_string(),
         "0".to_string(),
         "--connect-timeout".to_string(),
-        "20".to_string(),
+        connect_timeout.to_string(),
         "--max-time".to_string(),
-        "180".to_string(),
+        max_time_secs.to_string(),
         "-X".to_string(),
         "POST".to_string(),
         "--config".to_string(),
@@ -975,6 +993,27 @@ fn build_cloud_curl_args(
         format!("@{}", body_path.to_string_lossy()),
         url.to_string(),
     ]
+}
+
+fn build_refine_curl_config(
+    protocol: VoiceRefineProtocol,
+    api_key: &str,
+) -> Result<String, String> {
+    let mut cfg = format_curl_config_header("Content-Type", "application/json")?;
+    if !api_key.is_empty() {
+        match protocol {
+            VoiceRefineProtocol::Gemini => {
+                cfg.push_str(&format_curl_config_header("x-goog-api-key", api_key)?);
+            }
+            VoiceRefineProtocol::OpenAiCompat => {
+                cfg.push_str(&format_curl_config_header(
+                    "Authorization",
+                    &format!("Bearer {api_key}"),
+                )?);
+            }
+        }
+    }
+    Ok(cfg)
 }
 
 fn write_private_cloud_request_body(data_dir: &Path, body: &[u8]) -> Result<TempFileGuard, String> {
@@ -1113,6 +1152,114 @@ fn transcribe_cloud_via_curl(
     Ok(text)
 }
 
+fn refine_transcript_via_curl(
+    data_dir: &Path,
+    transcript: &str,
+    cfg: &Value,
+    req: &VoiceRefineRequest,
+) -> Result<String, String> {
+    let validated_base = resolve_cloud_base_url(cfg)?;
+    let base = &validated_base.base_url;
+    let protocol = resolve_refine_protocol(cfg, base);
+    let model = match protocol {
+        VoiceRefineProtocol::Gemini => validate_cloud_model(&req.config.model)?,
+        VoiceRefineProtocol::OpenAiCompat => {
+            let trimmed = req.config.model.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                return Err("invalid speech config: invalid refine model name".to_string());
+            }
+            trimmed.to_string()
+        }
+    };
+
+    let mut api_key = cfg
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if api_key.is_empty() {
+        api_key = read_fallback_gemini_key(data_dir, base);
+    }
+    if api_key.is_empty() && is_google_gemini_host(base) {
+        return Err("Gemini API key is not set".to_string());
+    }
+
+    let prompt = build_refine_prompt(transcript, &req.context);
+    let (url, body) = match protocol {
+        VoiceRefineProtocol::Gemini => (
+            build_generate_content_url(base, &model),
+            build_gemini_refine_body(&prompt),
+        ),
+        VoiceRefineProtocol::OpenAiCompat => (
+            build_openai_chat_completions_url(base),
+            build_openai_refine_body(&model, &prompt),
+        ),
+    };
+
+    let curl_config = build_refine_curl_config(protocol, &api_key)?;
+    let body_guard = write_private_cloud_request_body(data_dir, body.to_string().as_bytes())?;
+    let curl_args = build_cloud_curl_args_with_timeout(
+        &validated_base,
+        body_guard.path(),
+        &url,
+        req.config.timeout_secs,
+    );
+
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args(&curl_args);
+
+    let out = run_command_with_timeout_and_stdin(
+        &mut cmd,
+        Some(curl_config.as_bytes()),
+        Duration::from_secs(req.config.timeout_secs.saturating_add(1)),
+        "curl refine",
+    )?;
+    if !out.status.success() {
+        if out.status.code() == Some(28) {
+            return Err(format!(
+                "Voice refinement timed out after {}s",
+                req.config.timeout_secs
+            ));
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let redacted =
+            syki_core::voice_error::redact_secrets(&redact_curl_error(stderr.trim(), &api_key));
+        return Err(format!("Refine connection error: {redacted}"));
+    }
+    let body_text = String::from_utf8_lossy(&out.stdout);
+    let val: Value = serde_json::from_str(&body_text)
+        .map_err(|e| format!("Refine response parse error: {e}"))?;
+    extract_refine_response_text(protocol, &val)
+        .map_err(|e| syki_core::voice_error::redact_secrets(&redact_curl_error(&e, &api_key)))
+}
+
+pub fn apply_cloud_refinement(
+    data_dir: &Path,
+    cfg: &Value,
+    transcript: String,
+) -> VoiceRefineOutcome {
+    if transcript.trim().is_empty() {
+        return VoiceRefineOutcome::not_requested(transcript);
+    }
+    let Some(req) = parse_voice_refine_request(cfg) else {
+        return VoiceRefineOutcome::not_requested(transcript);
+    };
+    match refine_transcript_via_curl(data_dir, &transcript, cfg, &req) {
+        Ok(refined) => VoiceRefineOutcome::applied(refined),
+        Err(err) => VoiceRefineOutcome::failed(transcript, err),
+    }
+}
+
+pub fn apply_cloud_refinement_json(
+    data_dir: &Path,
+    voice_config_json: &str,
+    transcript: String,
+) -> VoiceRefineOutcome {
+    let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
+    apply_cloud_refinement(data_dir, &cfg, transcript)
+}
+
 pub fn transcribe_cached_file_with_config(
     data_dir: &Path,
     cache_path: &Path,
@@ -1223,13 +1370,7 @@ pub fn transcribe_audio_async(
 ) {
     std::thread::spawn(move || {
         let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
-        let engine = cfg
-            .get("engine")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let is_local = matches!(engine.as_str(), "whisper-local" | "speech-local" | "local");
+        let is_local = is_local_speech_engine(&cfg);
         let no_cache = cfg.get("noCache").and_then(Value::as_bool).unwrap_or(false);
 
         let res: Result<String, (String, String)> = if is_local {
@@ -1281,14 +1422,30 @@ pub fn transcribe_audio_async(
             })
         };
 
-        let (text, error, cache_path) = match res {
-            Ok(t) => (t, String::new(), String::new()),
-            Err((e, cp)) => (String::new(), e, cp),
+        let (text, error, cache_path, refine_err, refine_applied) = match res {
+            Ok(t) => {
+                let refined = apply_cloud_refinement(&data_dir, &cfg, t);
+                (
+                    refined.text,
+                    String::new(),
+                    String::new(),
+                    refined.refine_err,
+                    refined.refine_applied,
+                )
+            }
+            Err((e, cp)) => (String::new(), e, cp, String::new(), false),
         };
         emit_rpc_event(
             &emit,
             "voice:result",
-            build_voice_result_payload(&req_id, &text, &error, &cache_path, ""),
+            build_voice_result_payload(
+                &req_id,
+                &text,
+                &error,
+                &cache_path,
+                &refine_err,
+                refine_applied,
+            ),
         );
     });
 }
@@ -1390,9 +1547,11 @@ mod tests {
 
     #[test]
     fn build_voice_result_payload_emits_structured_codes_and_redacts() {
-        let ns = build_voice_result_payload("mac-1", "", "話し声が検出されませんでした", "", "");
+        let ns =
+            build_voice_result_payload("mac-1", "", "話し声が検出されませんでした", "", "", false);
         assert_eq!(ns["errorCode"], syki_core::voice_error::SPEECH_NO_SPEECH);
         assert_eq!(ns["noSpeech"], json!(true));
+        assert_eq!(ns["refineApplied"], json!(false));
 
         let auth = build_voice_result_payload(
             "mac-2",
@@ -1400,6 +1559,7 @@ mod tests {
             "Gemini APIエラー (401): bad key AIzaSyAbCdEfGhIjKlMnOpQrStUv1234\nmore",
             "/tmp/mac.wav",
             "",
+            false,
         );
         assert_eq!(auth["errorCode"], syki_core::voice_error::SPEECH_CLOUD_AUTH);
         let err = auth["error"].as_str().unwrap();
@@ -1412,6 +1572,7 @@ mod tests {
             "Gemini APIエラー (429): RESOURCE_EXHAUSTED",
             "",
             "",
+            false,
         );
         assert_eq!(
             rate["errorCode"],
@@ -1424,6 +1585,7 @@ mod tests {
             "Gemini接続エラー: curl failed Bearer tok_1234567890",
             "",
             "",
+            false,
         );
         assert_eq!(
             transport["errorCode"],
@@ -1437,17 +1599,24 @@ mod tests {
 
     #[test]
     fn voice_result_payload_sets_no_speech_flag_only_for_no_speech_errors() {
-        let empty =
-            build_voice_result_payload("voice_abcd", "", "話し声が検出されませんでした", "", "");
+        let empty = build_voice_result_payload(
+            "voice_abcd",
+            "",
+            "話し声が検出されませんでした",
+            "",
+            "",
+            false,
+        );
         assert_eq!(empty["reqId"], "voice_abcd");
         assert_eq!(empty["noSpeech"], true);
 
         let cloud_empty =
-            build_voice_result_payload("voice_efgh", "", "文字起こし結果が空でした", "", "");
+            build_voice_result_payload("voice_efgh", "", "文字起こし結果が空でした", "", "", false);
         assert_eq!(cloud_empty["noSpeech"], true);
 
-        let ok = build_voice_result_payload("voice_ok01", "hello", "", "", "");
+        let ok = build_voice_result_payload("voice_ok01", "hello", "", "", "", true);
         assert!(ok.get("noSpeech").is_none());
+        assert_eq!(ok["refineApplied"], json!(true));
 
         let hard_err = build_voice_result_payload(
             "voice_err1",
@@ -1455,6 +1624,7 @@ mod tests {
             "Gemini APIエラー: 500 internal",
             "/tmp/cache.wav",
             "",
+            false,
         );
         assert!(hard_err.get("noSpeech").is_none());
     }
@@ -1842,6 +2012,7 @@ mod tests {
             "audio transcoder missing (ffmpeg required for non-WAV input): unsupported format",
             "",
             "",
+            false,
         );
         assert_eq!(
             missing_tc["errorCode"],
@@ -1849,31 +2020,205 @@ mod tests {
         );
 
         let bad_url_err = validate_cloud_base_url("http://example.com").unwrap_err();
-        let bad_url_payload = build_voice_result_payload("mac-cfg1", "", &bad_url_err, "", "");
+        let bad_url_payload =
+            build_voice_result_payload("mac-cfg1", "", &bad_url_err, "", "", false);
         assert_eq!(
             bad_url_payload["errorCode"],
             syki_core::voice_error::SPEECH_CONFIG_INVALID
         );
 
         let bad_model_err = validate_cloud_model("../secret").unwrap_err();
-        let bad_model_payload = build_voice_result_payload("mac-cfg2", "", &bad_model_err, "", "");
+        let bad_model_payload =
+            build_voice_result_payload("mac-cfg2", "", &bad_model_err, "", "", false);
         assert_eq!(
             bad_model_payload["errorCode"],
             syki_core::voice_error::SPEECH_CONFIG_INVALID
         );
 
         let bad_hdr_err = format_curl_config_header("X-Test", "bad\nval").unwrap_err();
-        let bad_hdr_payload = build_voice_result_payload("mac-cfg3", "", &bad_hdr_err, "", "");
+        let bad_hdr_payload =
+            build_voice_result_payload("mac-cfg3", "", &bad_hdr_err, "", "", false);
         assert_eq!(
             bad_hdr_payload["errorCode"],
             syki_core::voice_error::SPEECH_CONFIG_INVALID
         );
 
-        let cache_payload =
-            build_voice_result_payload("mac-cache", "", "voice cache file not found", "", "");
+        let cache_payload = build_voice_result_payload(
+            "mac-cache",
+            "",
+            "voice cache file not found",
+            "",
+            "",
+            false,
+        );
         assert_eq!(
             cache_payload["errorCode"],
             syki_core::voice_error::SPEECH_CACHE_NOT_FOUND
         );
+    }
+
+    #[test]
+    fn cloud_refinement_via_curl_handles_success_timeout_failure_and_local_engine() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn spawn_one_shot_refine_server(
+            status_line: &'static str,
+            body: &'static str,
+            delay: Duration,
+        ) -> (String, std::thread::JoinHandle<String>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().expect("local_addr");
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut req_buf = Vec::new();
+                let mut tmp = [0u8; 2048];
+                let mut expected_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                while let Ok(n) = stream.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&req_buf[..pos]);
+                            for line in head.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        expected_len = v.trim().parse::<usize>().ok();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(h_end), Some(cl)) = (header_end, expected_len) {
+                        if req_buf.len() >= h_end + cl {
+                            break;
+                        }
+                    }
+                }
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                String::from_utf8_lossy(&req_buf).into_owned()
+            });
+            (format!("http://{addr}"), handle)
+        }
+
+        let dir = tmp_dir("mac-refine");
+
+        // 1. Success: rewrites Japanese selection and sets refineApplied: true.
+        let (ok_base, ok_handle) = spawn_one_shot_refine_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":"- 議事録の要点をまとめる"}]}}]}"#,
+            Duration::ZERO,
+        );
+        let ok_cfg = json!({
+            "baseUrl": ok_base,
+            "apiKey": "AIzaSyMacRefineSecret1234567890",
+            "refine": { "enabled": true, "model": "gemini-flash-lite-latest", "timeoutSec": 5 },
+            "refineContext": { "line": "議事録の要点をまとめる。", "selection": "議事録の要点をまとめる。" }
+        });
+        let ok_out = apply_cloud_refinement(&dir, &ok_cfg, "ここを箇条書きにして".to_string());
+        let ok_payload = build_voice_result_payload(
+            "mac-ok",
+            &ok_out.text,
+            "",
+            "",
+            &ok_out.refine_err,
+            ok_out.refine_applied,
+        );
+        assert_eq!(ok_payload["text"], "- 議事録の要点をまとめる");
+        assert_eq!(ok_payload["refineApplied"], json!(true));
+        assert_eq!(ok_payload["refineErr"], "");
+        assert!(ok_payload.get("refineErrorCode").is_none());
+        let raw_req = ok_handle.join().expect("ok server");
+        assert!(raw_req.contains("議事録の要点をまとめる。"));
+        assert!(raw_req.contains("ここを箇条書きにして"));
+
+        // 2. Timeout: slow server exceeds timeoutSec=1 -> SPEECH_REFINE_TIMEOUT and refineApplied: false.
+        let (slow_base, slow_handle) = spawn_one_shot_refine_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":"late"}]}}]}"#,
+            Duration::from_secs(3),
+        );
+        let slow_cfg = json!({
+            "baseUrl": slow_base,
+            "refine": { "enabled": true, "model": "gemini-flash-lite-latest", "timeoutSec": 1 },
+            "refineContext": { "line": "議事録の要点をまとめる。", "selection": "議事録の要点をまとめる。" }
+        });
+        let slow_out = apply_cloud_refinement(&dir, &slow_cfg, "ここを箇条書きにして".to_string());
+        let slow_payload = build_voice_result_payload(
+            "mac-timeout",
+            &slow_out.text,
+            "",
+            "",
+            &slow_out.refine_err,
+            slow_out.refine_applied,
+        );
+        assert_eq!(slow_payload["text"], "ここを箇条書きにして");
+        assert_eq!(slow_payload["refineApplied"], json!(false));
+        assert_eq!(
+            slow_payload["refineErrorCode"],
+            syki_core::voice_error::SPEECH_REFINE_TIMEOUT
+        );
+        let _ = slow_handle.join();
+
+        // 3. API error & empty output: raw transcript preserved, refineApplied: false, SPEECH_REFINE_FAILED, secrets redacted.
+        let (err_base, err_handle) = spawn_one_shot_refine_server(
+            "500 Internal Server Error",
+            r#"{"error":{"code":500,"message":"bad key AIzaSyMacRefineSecret1234567890"}}"#,
+            Duration::ZERO,
+        );
+        let err_cfg = json!({
+            "baseUrl": err_base,
+            "apiKey": "AIzaSyMacRefineSecret1234567890",
+            "refine": { "enabled": true, "model": "gemini-flash-lite-latest", "timeoutSec": 5 },
+            "refineContext": { "line": "hello", "selection": "hello" }
+        });
+        let err_out = apply_cloud_refinement(&dir, &err_cfg, "make uppercase".to_string());
+        let err_payload = build_voice_result_payload(
+            "mac-err",
+            &err_out.text,
+            "",
+            "",
+            &err_out.refine_err,
+            err_out.refine_applied,
+        );
+        assert_eq!(err_payload["text"], "make uppercase");
+        assert_eq!(err_payload["refineApplied"], json!(false));
+        assert_eq!(
+            err_payload["refineErrorCode"],
+            syki_core::voice_error::SPEECH_REFINE_FAILED
+        );
+        assert!(!err_payload["refineErr"]
+            .as_str()
+            .unwrap()
+            .contains("AIzaSyMacRefineSecret1234567890"));
+        let _ = err_handle.join();
+
+        // 4. Local engine (whisper-local) never invokes cloud refinement.
+        let local_cfg = json!({
+            "engine": "whisper-local",
+            "baseUrl": "http://127.0.0.1:1",
+            "refine": { "enabled": true, "model": "gemini-flash-lite-latest", "timeoutSec": 5 },
+            "refineContext": { "line": "議事録の要点をまとめる。", "selection": "議事録の要点をまとめる。" }
+        });
+        let local_out =
+            apply_cloud_refinement(&dir, &local_cfg, "ここを箇条書きにして".to_string());
+        assert_eq!(local_out.text, "ここを箇条書きにして");
+        assert!(!local_out.refine_applied);
+        assert!(local_out.refine_err.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

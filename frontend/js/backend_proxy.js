@@ -151,7 +151,10 @@
       case 'voice:result':
         if (isFn(win.__onVoiceResult)) {
           win.__onVoiceResult(p.reqId, p.text, p.error, p.cachePath, p.refineErr, {
-            noSpeech: !!p.noSpeech, errorCode: p.errorCode || '', refineErrorCode: p.refineErrorCode || ''
+            noSpeech: !!p.noSpeech,
+            errorCode: p.errorCode || '',
+            refineErrorCode: p.refineErrorCode || '',
+            refineApplied: p.refineApplied === true
           });
         }
         break;
