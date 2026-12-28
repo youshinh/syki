@@ -699,4 +699,29 @@ assert.match(
   'chrome.css must offset Zen split/pair/agent .inline-prompt-bar:not(.panel-dock-bottom) by var(--ov-top-banner-h, 0px)'
 );
 
+// 24. Agent launcher vertical scrolling, safe centering, and narrow-card word wrapping
+assert.ok(
+  !/\.agent-launcher\s*\{[^}]*align-items:\s*center\b/s.test(cleanAgent),
+  'agent.css .agent-launcher must not use unsafe align-items: center (clips top overflow on compact viewports)'
+);
+assert.match(
+  cleanAgent,
+  /\.agent-launcher\s*\{[^}]*align-items:\s*flex-start[^}]*overflow-y:\s*auto[^}]*overscroll-behavior:\s*contain/s,
+  'agent.css .agent-launcher must set align-items: flex-start, overflow-y: auto, and overscroll-behavior: contain'
+);
+assert.match(
+  cleanAgent,
+  /\.agent-launcher-card\s*\{[^}]*margin:\s*auto\s+0\s*;/s,
+  'agent.css .agent-launcher-card must set margin: auto 0 for safe vertical centering'
+);
+assert.ok(
+  !/\.agent-dir-empty-detail\s*\{[^}]*word-break:\s*break-all/s.test(cleanAgent),
+  'agent.css .agent-dir-empty-detail must not use word-break: break-all'
+);
+assert.match(
+  cleanAgent,
+  /\.agent-dir-empty-detail\s*\{[^}]*overflow-wrap:\s*anywhere/s,
+  'agent.css .agent-dir-empty-detail must use overflow-wrap: anywhere'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

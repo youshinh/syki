@@ -74,10 +74,11 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 20px;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   scroll-padding-block: 12px;
+  padding: 20px;
   background: rgb(var(--page-rgb) / 0.94);
   backdrop-filter: blur(8px);
 }
@@ -86,7 +87,7 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
   width: 100%;
   max-width: 440px;
   min-width: 0;
-  margin-block: auto;
+  margin: auto 0;
   padding: 18px 20px;
   border-radius: 10px;
   background: var(--bg-main);
@@ -434,7 +435,7 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
 
 .agent-dir-empty-detail {
   color: var(--text-muted);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .agent-dir-option {
