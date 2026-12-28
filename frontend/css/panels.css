@@ -1836,6 +1836,15 @@ body.is-panel-dragging * {
     border: 1px solid CanvasText;
     box-shadow: none;
   }
+
+  button.inline-prompt-badge {
+    border: 1px solid ButtonText;
+    padding: 0 8px;
+  }
+
+  button.inline-prompt-badge::after {
+    display: none;
+  }
 }
 
 .btn-task-action {

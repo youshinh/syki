@@ -5902,7 +5902,51 @@ console.log('a11y_test: all assertions passed');
         /@media\s*\(forced-colors:\s*active\)[\s\S]*#status-bar\s+\.ambient-pill:focus-visible\s*\{[^}]*border-color:\s*Highlight/,
         'chrome.css forced-colors must highlight .ambient-pill:focus-visible'
       );
-      console.log('PASS: Ambient pill target sizing and focus-visible CSS verified across style.css and chrome.css.');
+      const chromeForcedColorsBlocks = [
+        ...chromeCssSrc.matchAll(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/g),
+      ].map((m) => m[1]).join('\n');
+      const semanticActiveRuleMatch = chromeForcedColorsBlocks.match(
+        /(:where\([\s\S]*?\))\s*\{([^}]*)\}/
+      );
+      assert.ok(
+        semanticActiveRuleMatch,
+        'chrome.css @media (forced-colors: active) must define a :where(...) semantic ARIA active-state rule'
+      );
+      const semanticSel = semanticActiveRuleMatch[1];
+      const semanticBody = semanticActiveRuleMatch[2];
+      assert.match(
+        semanticBody,
+        /outline:\s*2px solid Highlight/,
+        'chrome.css semantic ARIA forced-colors rule must apply outline: 2px solid Highlight'
+      );
+      assert.match(
+        semanticBody,
+        /outline-offset:\s*-2px/,
+        'chrome.css semantic ARIA forced-colors rule must apply outline-offset: -2px'
+      );
+      for (const expectedSel of [
+        'button[aria-pressed="true"]:not(.accent-swatch):not(.clickable-badge):not(.status-ai-row)',
+        '[role="tab"][aria-selected="true"]',
+        '[role="checkbox"][aria-checked="true"]:not(.status-ai-row)',
+        '[role="switch"][aria-checked="true"]:not(.status-ai-row)',
+        '.settings-tab-btn.active',
+        '.shortcut-key-btn.recording',
+      ]) {
+        assert.ok(
+          semanticSel.includes(expectedSel),
+          `chrome.css forced-colors semantic active rule must include ${expectedSel}`
+        );
+      }
+      const panelsCssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'panels.css'), 'utf8');
+      const panelsForcedColorsBlocks = [
+        ...panelsCssSrc.matchAll(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/g),
+      ].map((m) => m[1]).join('\n');
+      assert.match(
+        panelsForcedColorsBlocks,
+        /button\.inline-prompt-badge\s*\{[^}]*border:\s*1px solid ButtonText[^}]*padding:\s*0\s+\d+px/,
+        'panels.css @media (forced-colors: active) must give button.inline-prompt-badge a 1px solid ButtonText border and horizontal padding'
+      );
+      console.log('PASS: Ambient pill target sizing, forced-colors semantic ARIA states, and button.inline-prompt-badge boundary verified across style.css, panels.css, and chrome.css.');
     }
 
     // Shared A11y.makeScrollableRegion helper and overlay focus/region contracts
