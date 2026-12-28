@@ -2856,10 +2856,21 @@
       const clean = String(label || '').trim();
       const backend = d.backend || (win && win.backend);
       if (backend && typeof backend.ptyRename === 'function') {
-        try { await backend.ptyRename(id, clean); } catch (_) {}
+        try {
+          await backend.ptyRename(id, clean);
+        } catch (err) {
+          notifyChange();
+          notifyUser(
+            t('agentSessionRenameFailed', 'Session rename failed: {err}', { err: err && err.message ? err.message : String(err) }),
+            4500,
+            { important: true }
+          );
+          return false;
+        }
       }
       if (s) s.label = clean;
       notifyChange();
+      return true;
     }
 
     function getSessionById(id) {
@@ -3900,9 +3911,29 @@
       return (doc && typeof doc.getElementById === 'function') ? doc.getElementById(id) : null;
     }
 
-    function notifyMessage(msg, ms, opts) {
-      if (typeof cfg.showMessage === 'function') {
-        cfg.showMessage(msg, ms, opts);
+    async function startLoopFromContext({ tab, block, ctrl, resolveMakerSessionId }) {
+      try {
+        const promoted = promoteBlockToHarnessInNote(tab, block);
+        if (typeof cfg.openAgentPane === 'function') await cfg.openAgentPane({ preserveFocus: true, skipLauncher: true });
+        const activeCtrl = ctrl || ensureCtrl();
+        if (!activeCtrl || !activeCtrl.startLoop) return null;
+        const makerSessionId = typeof resolveMakerSessionId === 'function'
+          ? resolveMakerSessionId(activeCtrl, promoted)
+          : '';
+        const res = await activeCtrl.startLoop(promoted, {
+          makerSessionId,
+          notePath: tab ? tab.path : '',
+          noteTabId: tab ? tab.id : '',
+          container: cfg.secondaryAgentPane,
+          preserveFocus: true
+        });
+        if (res && res.phase === 'failed' && res.statusText) {
+          toast(res.statusText, 5000, { important: true });
+        }
+        return res;
+      } catch (err) {
+        toast(t('agentLoopStartFailed', 'Loop start failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000, { important: true });
+        return null;
       }
     }
 
@@ -4819,14 +4850,11 @@
           if (!block) {
             block = { kind: 'selection', title: getLeftNoteSelectionOrLine() || 'Task', criteria: [] };
           }
-          block = promoteBlockToHarnessInNote(tab, block);
-          if (typeof cfg.openAgentPane === 'function') await cfg.openAgentPane({ preserveFocus: true, skipLauncher: true });
-          await ctrl.startLoop(block, {
-            makerSessionId: target ? target.id : '',
-            notePath: tab ? tab.path : '',
-            noteTabId: tab ? tab.id : '',
-            container: cfg.secondaryAgentPane,
-            preserveFocus: true
+          await startLoopFromContext({
+            tab,
+            block,
+            ctrl,
+            resolveMakerSessionId: () => (target ? target.id : '')
           });
         });
         bindAgentCtx('agent-ctx-loop-stop', () => {
@@ -4876,7 +4904,7 @@
           agentContextMenuTargetId = null;
           if (target && target.dir && typeof cfg.copyTextToClipboard === 'function') {
             await cfg.copyTextToClipboard(target.dir);
-            notifyMessage(t('agentPathCopied', 'Working folder path copied'), 3000);
+            toast(t('agentPathCopied', 'Working folder path copied'), 3000);
           }
         });
         bindAgentCtx('agent-ctx-reveal-explorer', async () => {
@@ -4888,7 +4916,11 @@
             try {
               await be.showInFileExplorer(target.dir);
             } catch (err) {
-              notifyMessage((err && err.message) ? err.message : String(err), 3500, { important: true });
+              toast(
+                t('agentRevealFolderFailed', 'Failed to open folder: {err}', { err: err && err.message ? err.message : String(err) }),
+                3500,
+                { important: true }
+              );
             }
           }
         });
@@ -4930,32 +4962,21 @@
       });
       bindCtx('ctx-harness-start', async () => {
         hideMenus();
-        try {
-          const tab = typeof cfg.getActiveTab === 'function' ? cfg.getActiveTab() : null;
-          let block = parseSelectedHarnessBlock();
-          if (!block) {
-            toast(t('agentHarnessNoTask', 'Select a task line or ## [ ] harness block first'));
-            return;
-          }
-          block = promoteBlockToHarnessInNote(tab, block);
-          if (typeof cfg.openAgentPane === 'function') await cfg.openAgentPane({ preserveFocus: true, skipLauncher: true });
-          const ctrl = ensureCtrl();
-          if (!ctrl || !ctrl.startLoop) return;
-          const act = ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-          const activeMakerId = (act && act.running && !isSessionOwnedByActiveLoop(ctrl, act.id)) ? act.id : '';
-          const res = await ctrl.startLoop(block, {
-            makerSessionId: block.makerId || block.makerSessionId || activeMakerId,
-            notePath: tab ? tab.path : '',
-            noteTabId: tab ? tab.id : '',
-            container: cfg.secondaryAgentPane,
-            preserveFocus: true
-          });
-          if (res && res.phase === 'failed' && res.statusText) {
-            toast(res.statusText, 5000, { important: true });
-          }
-        } catch (err) {
-          toast(t('agentLoopStartFailed', 'Loop start failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000, { important: true });
+        const tab = typeof cfg.getActiveTab === 'function' ? cfg.getActiveTab() : null;
+        const block = parseSelectedHarnessBlock();
+        if (!block) {
+          toast(t('agentHarnessNoTask', 'Select a task line or ## [ ] harness block first'));
+          return;
         }
+        await startLoopFromContext({
+          tab,
+          block,
+          resolveMakerSessionId: (activeCtrl, promoted) => {
+            const act = activeCtrl.getActiveSession ? activeCtrl.getActiveSession() : null;
+            const activeMakerId = (act && act.running && !isSessionOwnedByActiveLoop(activeCtrl, act.id)) ? act.id : '';
+            return promoted.makerId || promoted.makerSessionId || activeMakerId;
+          }
+        });
       });
       bindCtx('ctx-harness-stop', () => {
         hideMenus();
@@ -5207,7 +5228,7 @@
       const act = ctrl.getActiveSession ? ctrl.getActiveSession() : null;
       const others = (ctrl.getSessionsMeta ? ctrl.getSessionsMeta() : []).filter((s) => s.running && (!act || s.id !== act.id));
       if (others.length === 0) {
-        notifyMessage(t('agentRelayNoTarget', 'Open another agent session to relay output'), 3000);
+        toast(t('agentRelayNoTarget', 'Open another agent session to relay output'), 3000);
         return;
       }
       const out = ctrl.readActiveOutput(60);

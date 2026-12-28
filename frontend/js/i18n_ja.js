@@ -869,6 +869,8 @@
     agentSessionContinueFailed: "セッションの継続に失敗しました: {err}",
     agentNewSessionFailed: "新規セッションの起動に失敗しました: {err}",
     agentReviewSessionFailed: "レビューセッションの起動に失敗しました: {err}",
+    agentSessionRenameFailed: "セッション名の変更に失敗しました: {err}",
+    agentRevealFolderFailed: "フォルダを開けませんでした: {err}",
     liteStatusChecking: "syki-lite 状態を確認中...",
     liteStatusInstalled: "導入済み・オフライン利用可",
     liteStatusMissing: "未導入",
