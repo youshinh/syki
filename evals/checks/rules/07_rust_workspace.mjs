@@ -401,8 +401,265 @@ export function checkNextestFilterContract(repoRoot) {
   };
 }
 
-// Dynamically constructed translation keys verified in runtime callers.
-// Keep this allowlist minimal and cite the caller for every entry.
+// Explicit allowlist for pub fn items in internal library crates that intentionally have
+// no non-test callers (cross-crate test hooks, integration-test entry points, FFI/trait
+// entry points, or pre-existing helpers outside current pruning scope).
+// Format: '<repo-relative-path>::<fn_name>'. Cite the caller/reason for every entry.
+export const RUST_DEAD_PUB_ALLOWLIST = new Set([
+  // Cross-crate test hooks called by crates/syki-win/src/rpc_dispatch/tests.rs
+  'crates/syki-core/src/search.rs::is_dir_cached_in_search_cache',
+  'crates/syki-core/src/search.rs::has_active_search_worker_pool',
+  'crates/syki-core/src/semindex.rs::semantic_freshness_scan_count',
+  'crates/syki-core/src/storage/atomic.rs::reset_sync_all_count',
+  'crates/syki-core/src/storage/atomic.rs::sync_all_count',
+  // Cross-crate test helper called by crates/syki-win/src/webview_host.rs #[cfg(test)]
+  'crates/syki-core/src/storage/session.rs::save_delta_raw_with_durability',
+  // Integration-test entry points called by crates/syki-win/tests/*_e2e.rs
+  'crates/syki-win/src/decision.rs::standard_syki_choices',
+  'crates/syki-win/src/quick_capture.rs::submit_quick_capture_with_snapshots',
+  // Pre-existing constraint_verify helpers (unit-tested in constraint_verify.rs)
+  'crates/syki-core/src/constraint_verify.rs::is_constraint_failed',
+  'crates/syki-core/src/constraint_verify.rs::count_chars_no_ws',
+  'crates/syki-core/src/constraint_verify.rs::check_degeneration_with_base',
+]);
+
+const DEAD_PUB_TARGET_PREFIXES = [
+  'crates/syki-core/src/',
+  'crates/syki-win/src/',
+];
+
+function stripCfgTestItems(strippedSrc) {
+  const out = strippedSrc.split('');
+  const len = strippedSrc.length;
+  const cfgRe = /#\[\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]/g;
+  const itemKeywordRe = /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|async|unsafe|extern|fn|mod|impl|struct|enum|trait|type|static|use|macro_rules)\b/;
+
+  let m;
+  while ((m = cfgRe.exec(strippedSrc)) !== null) {
+    let i = m.index + m[0].length;
+    while (i < len) {
+      while (i < len && /\s/.test(strippedSrc[i])) i++;
+      if (strippedSrc[i] === '#' && strippedSrc[i + 1] === '[') {
+        let adepth = 0;
+        while (i < len) {
+          if (strippedSrc[i] === '[') {
+            adepth++;
+            i++;
+          } else if (strippedSrc[i] === ']') {
+            adepth--;
+            i++;
+            if (adepth === 0) break;
+          } else {
+            i++;
+          }
+        }
+        continue;
+      }
+      break;
+    }
+
+    const isItemDecl = itemKeywordRe.test(strippedSrc.slice(i, i + 64));
+    let braceDepth = 0;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let startedBrace = false;
+    while (i < len) {
+      const ch = strippedSrc[i];
+      if (ch === '{') {
+        braceDepth++;
+        startedBrace = true;
+      } else if (ch === '}') {
+        if (braceDepth > 0) braceDepth--;
+        if (startedBrace && braceDepth === 0) {
+          i++;
+          break;
+        }
+      } else if (ch === '(') {
+        parenDepth++;
+      } else if (ch === ')' && parenDepth > 0) {
+        parenDepth--;
+      } else if (ch === '[') {
+        bracketDepth++;
+      } else if (ch === ']' && bracketDepth > 0) {
+        bracketDepth--;
+      } else if (ch === ';' && !startedBrace && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        i++;
+        break;
+      } else if (!isItemDecl && ch === ',' && !startedBrace && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        i++;
+        break;
+      }
+      i++;
+    }
+
+    for (let k = m.index; k < i; k++) {
+      if (out[k] !== '\n') out[k] = ' ';
+    }
+    cfgRe.lastIndex = i;
+  }
+
+  return out.join('');
+}
+
+function findFnItemEnd(prodSrc, startIdx) {
+  const len = prodSrc.length;
+  let i = startIdx;
+  let braceDepth = 0;
+  let startedBrace = false;
+  while (i < len) {
+    const ch = prodSrc[i];
+    if (ch === '{') {
+      braceDepth++;
+      startedBrace = true;
+    } else if (ch === '}') {
+      if (braceDepth > 0) braceDepth--;
+      if (startedBrace && braceDepth === 0) return i + 1;
+    } else if (ch === ';' && !startedBrace && braceDepth === 0) {
+      return i + 1;
+    }
+    i++;
+  }
+  return len;
+}
+
+function findNonTestPubFns(prodSrc) {
+  const results = [];
+  const stack = [];
+  const len = prodSrc.length;
+  let i = 0;
+  let line = 1;
+  let stmtStart = 0;
+
+  while (i < len) {
+    const ch = prodSrc[i];
+    if (ch === '\n') {
+      line++;
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      const header = prodSrc.slice(stmtStart, i).trim();
+      const beforeWhere = header.split(/\bwhere\b/)[0];
+      let kind = 'other';
+      if (/\bimpl\b/.test(beforeWhere) && /\bfor\b/.test(beforeWhere) && !/\bfn\b/.test(beforeWhere)) {
+        kind = 'impl_trait';
+      } else if (/\bimpl\b/.test(beforeWhere) && !/\bfn\b/.test(beforeWhere)) {
+        kind = 'impl';
+      } else if (/\btrait\b/.test(beforeWhere) && !/\bfn\b/.test(beforeWhere)) {
+        kind = 'trait';
+      } else if (/\bmod\b/.test(beforeWhere) && !/\bfn\b/.test(beforeWhere)) {
+        kind = 'mod';
+      } else if (/\bfn\b/.test(beforeWhere)) {
+        kind = 'fn';
+      }
+      stack.push(kind);
+      stmtStart = i + 1;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      stack.pop();
+      stmtStart = i + 1;
+      i++;
+      continue;
+    }
+    if (ch === ';') {
+      stmtStart = i + 1;
+      i++;
+      continue;
+    }
+
+    const inAllowedScope = stack.every((k) => k === 'mod' || k === 'impl');
+    if (inAllowedScope && ch === 'p' && (i === 0 || !/[A-Za-z0-9_]/.test(prodSrc[i - 1]))) {
+      const sub = prodSrc.slice(i, i + 160);
+      const m = sub.match(/^pub\s+(?:(?:const|async|unsafe)\s+)*(extern\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\()/);
+      if (m) {
+        const isExtern = Boolean(m[1]);
+        const name = m[2];
+        if (!isExtern) {
+          results.push({
+            name,
+            line,
+            defStart: i,
+            defEnd: findFnItemEnd(prodSrc, i),
+          });
+        }
+        const matched = m[0];
+        for (let k = 0; k < matched.length; k++) {
+          if (matched[k] === '\n') line++;
+        }
+        i += matched.length;
+        continue;
+      }
+    }
+    i++;
+  }
+
+  return results;
+}
+
+export function checkRustDeadPubFunctions(repoRoot, allowlist = RUST_DEAD_PUB_ALLOWLIST) {
+  const cratesDir = path.join(repoRoot, 'crates');
+  if (!fs.existsSync(cratesDir)) {
+    return { ok: false, status: 'pending', detail: 'crates/ not created yet (#01)' };
+  }
+
+  const allRsFiles = walkFiles(cratesDir, (n) => n.endsWith('.rs')).sort();
+  const prodByFile = new Map();
+  const identCounts = new Map();
+  const identRe = /\b[A-Za-z_][A-Za-z0-9_]*\b/g;
+
+  for (const absPath of allRsFiles) {
+    const rel = path.relative(repoRoot, absPath).replace(/\\/g, '/');
+    if (/\/tests\//.test(rel) || /\/tests\.rs$/.test(rel) || /_tests\.rs$/.test(rel)) {
+      continue;
+    }
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const prod = stripCfgTestItems(stripRustCommentsAndStrings(raw));
+    prodByFile.set(rel, prod);
+
+    let m;
+    while ((m = identRe.exec(prod)) !== null) {
+      const ident = m[0];
+      identCounts.set(ident, (identCounts.get(ident) || 0) + 1);
+    }
+  }
+
+  const dead = [];
+  let checked = 0;
+  let scannedFiles = 0;
+
+  for (const [rel, prod] of prodByFile.entries()) {
+    if (!DEAD_PUB_TARGET_PREFIXES.some((prefix) => rel.startsWith(prefix))) continue;
+    if (rel.endsWith('/main.rs')) continue;
+    scannedFiles++;
+
+    const fns = findNonTestPubFns(prod);
+    for (const { name, line, defStart, defEnd } of fns) {
+      checked++;
+      if (allowlist.has(`${rel}::${name}`)) continue;
+
+      const selfSlice = prod.slice(defStart, defEnd);
+      const selfRe = new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g');
+      let selfCount = 0;
+      while (selfRe.exec(selfSlice) !== null) selfCount++;
+
+      const externalRefs = (identCounts.get(name) || 0) - selfCount;
+      if (externalRefs <= 0) {
+        dead.push(`${rel}:${line} (${name})`);
+      }
+    }
+  }
+
+  return {
+    ok: dead.length === 0,
+    status: dead.length === 0 ? 'pass' : 'fail',
+    detail:
+      dead.length === 0
+        ? `0 dead pub fn items across ${checked} pub fn(s) in ${scannedFiles} library Rust file(s)`
+        : `${dead.length} dead pub fn item(s) with zero non-test callers: ${dead.slice(0, 12).join(', ')}`,
+  };
+}
 
 export function run(repoRoot) {
   return {
@@ -410,5 +667,6 @@ export function run(repoRoot) {
     'rust.zero_powershell_static': checkRustStaticPattern(repoRoot, /powershell(?:\.exe)?/i, 'powershell'),
     'rust.zero_macos_static': checkRustStaticPattern(repoRoot, /target_os\s*=\s*"macos"|\b(?:objc|cocoa|core_foundation)\b/i, 'macOS/objc', ['crates/syki-mac/']),
     'rust.nextest_filter_contract': checkNextestFilterContract(repoRoot),
+    'rust.dead_pub_functions': checkRustDeadPubFunctions(repoRoot),
   };
 }
