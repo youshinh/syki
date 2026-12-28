@@ -18115,10 +18115,7 @@
   // macOS shortcut migration & safety net: move stale Zen Cmd+Shift+Z -> Ctrl+Cmd+Z and fall back mac-reserved Windows bindings to mac defaults.
   let shortcutMigrationDirty = false;
 
-  // "Insert line below/above" used to default to Ctrl/Cmd+Enter and Ctrl/Cmd+Shift+Enter. SlotAgent
-  // captures every Ctrl+Enter variant first (to run a slot), so those bindings never fired; the
-  // first replacement default for "below" was Alt+Enter. A config that still holds one of these old
-  // defaults is moved to the current default; any other value the user chose is left alone.
+  // Migrate legacy Insert Line defaults (Ctrl/Alt+Enter) to current defaults.
   function migrateInsertLineShortcuts() {
     if (!config.shortcuts) return;
     const oldDefaults = {
@@ -18136,9 +18133,7 @@
     });
   }
 
-  // Zen mode used to default to Ctrl+Shift+Z on Windows/Linux, which is Redo almost everywhere. It
-  // now defaults to Shift+F11 (next to F11) and Ctrl+Shift+Z is Redo again. macOS already moved
-  // (see migrateMacShortcuts), so this only touches the other platforms.
+  // Migrate legacy Windows/Linux Zen shortcut (Ctrl+Shift+Z) to Shift+F11.
   function migrateZenShortcut(showToast) {
     if (isMac || !config.shortcuts) return;
     const cur = config.shortcuts.zenMode;
@@ -18150,11 +18145,7 @@
     }
   }
 
-  // The inline bar (Ctrl+K) and the prompt dialog (Ctrl+L) became one ask bar on Ctrl+L. A saved Ctrl+K moves to the
-  // new default with one notice, unless another action already holds Ctrl+L (then the old key keeps working);
-  // the dialog's own binding has nothing left to open and is dropped. Anything else the user chose is kept.
-  // Only a config that still carries that dialog binding predates the change: the binding is dropped by the first
-  // run, so a Ctrl+K the user assigns to the ask bar afterwards is theirs and is not moved back at the next start.
+  // Migrate legacy Ctrl+K inlinePrompt binding to Ctrl+L when llmModal key is present, then drop llmModal.
   function migrateAskShortcuts(showToast) {
     if (!config.shortcuts) return;
     const oldCombo = normalizeComboForCompare('Ctrl+K');
@@ -18180,8 +18171,7 @@
     }
   }
 
-  // F11 (Ctrl+Cmd+F on macOS) used to be the key for "maximize"; it is full screen now. A config that still holds that old
-  // default for maximize hands the key to full screen and leaves maximize without one; a key the user chose is left alone.
+  // Migrate legacy F11 / Ctrl+Cmd+F maximize shortcut to toggleFullscreen.
   function migrateFullscreenShortcut() {
     if (!config.shortcuts) return;
     const cur = config.shortcuts.toggleMaximize;
@@ -18244,7 +18234,19 @@
     return null;
   }
 
-  function commitShortcutAssignment(actionKey, comboOrEmpty, conflictKeyToClear) {
+  function announceShortcutStatus(key, params) {
+    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+      window.A11y.announce(t(key, params), 'polite');
+    }
+  }
+
+  function focusShortcutButton(actionKey) {
+    const lb = actionKey && getShortcutsListBody();
+    const btn = lb && lb.querySelector(`[data-shortcut-action="${actionKey}"]`);
+    if (btn && typeof btn.focus === 'function') btn.focus({ preventScroll: true });
+  }
+
+  function commitShortcutAssignment(actionKey, comboOrEmpty, conflictKeyToClear, focusAction) {
     if (!config.shortcuts) config.shortcuts = {};
     if (conflictKeyToClear) {
       config.shortcuts[conflictKeyToClear] = '';
@@ -18252,8 +18254,13 @@
     config.shortcuts[actionKey] = comboOrEmpty;
     clearShortcutParseCache();
     shortcutsTableDirty = true;
-    renderShortcutsTable();
+    renderShortcutsTable(true, focusAction || actionKey);
     updateShortcutLabels();
+    const actLabel = t(getActionLabelKey(actionKey));
+    announceShortcutStatus(
+      comboOrEmpty ? 'shortcutAnnounceAssigned' : 'shortcutAnnounceCleared',
+      comboOrEmpty ? { action: actLabel, combo: formatShortcutForDisplay(comboOrEmpty) } : { action: actLabel }
+    );
   }
 
   const SHORTCUT_GROUPS = [
@@ -18399,15 +18406,18 @@
     return total;
   }
 
-  function renderShortcutsTable(force) {
+  function renderShortcutsTable(force, focusAction) {
     const shortcutsListBody = getShortcutsListBody();
     if (!shortcutsListBody) return;
     if (!force && shortcutsTableRendered && !shortcutsTableDirty && !activeRecordingAction) {
       return;
     }
+    const activeEl = document.activeElement;
+    const focusKey = focusAction || (activeEl && activeEl.getAttribute && activeEl.getAttribute('data-shortcut-action')) || null;
     const shortcutsHintEl = document.getElementById('shortcuts-hint');
     if (shortcutsHintEl) {
-      shortcutsHintEl.textContent = activeRecordingAction ? t('shortcutRecordingHint') : t('shortcutsHint');
+      const nextHint = activeRecordingAction ? t('shortcutRecordingHint') : t('shortcutsHint');
+      if (shortcutsHintEl.textContent !== nextHint) shortcutsHintEl.textContent = nextHint;
     }
 
     const filterInput = document.getElementById('cfg-shortcuts-filter');
@@ -18436,8 +18446,10 @@
         const tr = document.createElement('tr');
         tr.className = 'shortcut-action-row';
 
-        const tdAction = document.createElement('td');
-        tdAction.textContent = t(act.labelKey);
+        const actLabel = t(act.labelKey);
+        const tdAction = document.createElement('th');
+        tdAction.setAttribute('scope', 'row');
+        tdAction.textContent = actLabel;
         if (act.descKey) {
           const descEl = document.createElement('small');
           descEl.className = 'shortcut-action-desc';
@@ -18449,7 +18461,10 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'shortcut-key-btn';
-        if (activeRecordingAction === act.key) {
+        btn.setAttribute('data-shortcut-action', act.key);
+        const isRecording = activeRecordingAction === act.key;
+        btn.setAttribute('aria-pressed', isRecording ? 'true' : 'false');
+        if (isRecording) {
           btn.classList.add('recording');
           btn.textContent = t('shortcutPressKey');
         } else {
@@ -18464,15 +18479,14 @@
             btn.title = t('shortcutClickToAssign');
           }
         }
+        btn.setAttribute('aria-label', `${actLabel}: ${btn.textContent}`);
 
         btn.onclick = (e) => {
           e.stopPropagation();
-          if (activeRecordingAction === act.key) {
-            activeRecordingAction = null;
-          } else {
-            activeRecordingAction = act.key;
-          }
-          renderShortcutsTable(true);
+          const starting = activeRecordingAction !== act.key;
+          activeRecordingAction = starting ? act.key : null;
+          renderShortcutsTable(true, act.key);
+          announceShortcutStatus(starting ? 'shortcutAnnounceRecording' : 'shortcutAnnounceCanceled', { action: actLabel });
         };
 
         tdKey.appendChild(btn);
@@ -18499,14 +18513,10 @@
     shortcutsListBody.appendChild(fragment);
     shortcutsTableRendered = true;
     shortcutsTableDirty = false;
+    if (focusKey) focusShortcutButton(focusKey);
   }
 
-  // Maps a KeyboardEvent.code to the physical, un-shifted character it
-  // produces, independent of any Option/Alt-composed character in `.key`.
-  // Used by the shortcut recorder below (see the Option-composition problem
-  // documented on matchShortcut's own digit/punctuation fallback): without
-  // this, recording "Option+T" on macOS would store the mojibake
-  // "Option+†" instead of the intended "Option+T".
+  // Map KeyboardEvent.code to its physical un-shifted character (avoids macOS Option-composed mojibake).
   function physicalCharFromCode(code) {
     if (typeof code !== 'string') return '';
     if (code.slice(0, 3) === 'Key' && code.length === 4) return code.slice(3);
@@ -18518,10 +18528,7 @@
     return PUNCT[code] || '';
   }
 
-  // Turns a keydown event into the "Ctrl+Shift+X" style combo string the shortcut
-  // recorder stores/matches. Pure (no preventDefault, no access to
-  // activeRecordingAction or the DOM) so it can be unit tested directly; the
-  // recorder below is just "compute the combo, then decide what to do with it".
+  // Pure helper turning a KeyboardEvent into a "Ctrl+Shift+X" combo string.
   function comboFromKeyEvent(e) {
     const parts = [];
     if (isMac) {
@@ -18536,11 +18543,7 @@
     }
 
     let k = e.key;
-    // When Alt/Option is held, prefer the PHYSICAL character from e.code over
-    // the (possibly composed) e.key: on macOS, Option+T reports key '†', code
-    // 'KeyT' — without this, the recorder would store the mojibake "Option+†"
-    // instead of "Option+T". On Windows/Linux this is a no-op (Alt+letter
-    // already reports the plain letter in e.key), so behavior there is unchanged.
+    // Prefer physical char from e.code when Alt/Option is held (fixes macOS Option composition).
     if (e.altKey) {
       const physical = physicalCharFromCode(e.code);
       if (physical) k = physical;
@@ -18567,15 +18570,15 @@
 
       if (e.key === 'Escape') {
         activeRecordingAction = null;
-        renderShortcutsTable();
+        renderShortcutsTable(true, recordingKey);
+        announceShortcutStatus('shortcutAnnounceCanceled', { action: t(getActionLabelKey(recordingKey)) });
         return;
       }
 
-      // The registry already supports empty strings (several defaults are
-      // unassigned), so Backspace/Delete simply clears this action's binding.
+      // Clear this action's binding on Backspace/Delete.
       if (e.key === 'Backspace' || e.key === 'Delete') {
         activeRecordingAction = null;
-        commitShortcutAssignment(recordingKey, '', null);
+        commitShortcutAssignment(recordingKey, '', null, recordingKey);
         return;
       }
 
@@ -18584,24 +18587,27 @@
       activeRecordingAction = null;
 
       if (isReservedSystemShortcut(newCombo)) {
-        renderShortcutsTable();
+        renderShortcutsTable(true, recordingKey);
         showMessage(t('shortcutReservedByApp', { combo: formatShortcutForDisplay(newCombo) }), 4000);
         return;
       }
 
       const conflictKey = findShortcutConflict(newCombo, recordingKey);
       if (conflictKey) {
-        renderShortcutsTable();
+        renderShortcutsTable(true, recordingKey);
         const conflictLabel = t(getActionLabelKey(conflictKey));
         customConfirm(t('shortcutOverwriteConfirm', { action: conflictLabel })).then((confirmed) => {
           if (confirmed) {
-            commitShortcutAssignment(recordingKey, newCombo, conflictKey);
+            commitShortcutAssignment(recordingKey, newCombo, conflictKey, recordingKey);
+          } else {
+            focusShortcutButton(recordingKey);
+            announceShortcutStatus('shortcutAnnounceCanceled', { action: t(getActionLabelKey(recordingKey)) });
           }
         });
         return;
       }
 
-      commitShortcutAssignment(recordingKey, newCombo, null);
+      commitShortcutAssignment(recordingKey, newCombo, null, recordingKey);
     }
   }, true);
 

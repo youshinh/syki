@@ -2202,7 +2202,7 @@ body.high-contrast .ai-cloud-chip {
   border-collapse: collapse;
   font-size: 13px;
 }
-#settings-modal .shortcuts-table th {
+#settings-modal .shortcuts-table thead th {
   position: sticky;
   top: 0;
   background: var(--bg-modal);
@@ -2214,12 +2214,15 @@ body.high-contrast .ai-cloud-chip {
   font-size: 12px;
   z-index: 2;
 }
-#settings-modal .shortcuts-table td {
+#settings-modal .shortcuts-table td,
+#settings-modal .shortcut-action-row th[scope="row"] {
   height: 36px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--line-row);
   color: var(--text-main);
   vertical-align: middle;
+  text-align: left;
+  font-weight: 400;
 }
 #settings-modal .shortcut-action-desc {
   display: block;
@@ -2228,7 +2231,8 @@ body.high-contrast .ai-cloud-chip {
   line-height: 1.35;
   color: var(--text-muted);
 }
-#settings-modal .shortcuts-table tr:hover td {
+#settings-modal .shortcuts-table tr:hover td,
+#settings-modal .shortcuts-table tr:hover th[scope="row"] {
   background: var(--veil-03);
 }
 #settings-modal .shortcut-category-row th {
@@ -2237,6 +2241,7 @@ body.high-contrast .ai-cloud-chip {
   font-size: 12px !important;
   font-weight: 600 !important;
   letter-spacing: 0.03em;
+  text-align: left;
   padding: 14px 12px 4px !important;
   border-top: 0;
   border-bottom: 1px solid var(--panel-line);
