@@ -15053,8 +15053,10 @@
 
   // Global Keyboard Shortcuts
   window.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
     const isCtrl = e.ctrlKey || e.metaKey;
     const targetEditor = resolveEditorHost(e.target);
+    if (isEditorComposing(targetEditor)) return;
     if (!isCtrl && !e.altKey && e.key && e.key.length === 1 &&
         (targetEditor === editorEl || (editorSecondary && targetEditor === editorSecondary)) &&
         !hasUnmodifiedCharShortcut()) {
@@ -17847,7 +17849,7 @@
   }
 
   function matchShortcut(e, shortcutStr) {
-    if (!shortcutStr) return false;
+    if (!e || e.isComposing || !shortcutStr) return false;
     const parsed = parseShortcutString(shortcutStr);
     if (!parsed) return false;
     const hasCtrl = parsed.hasCtrl;
@@ -17894,8 +17896,8 @@
     if (target === 'ENTER' || target === 'RETURN') {
       return e.key === 'Enter';
     }
-    if (target.startsWith('F') && !isNaN(target.substring(1))) {
-      return e.key.toUpperCase() === target;
+    if (target.length > 1 && target.startsWith('F') && /^\d+$/.test(target.substring(1))) {
+      return Boolean(e.key && e.key.toUpperCase() === target);
     }
     // Digits: on macOS, holding Option/Alt composes a different character into
     // e.key (Option+1 -> '¡', Option+2 -> '™', Option+3 -> '£', ...), so a
@@ -17928,7 +17930,7 @@
     const chordHasShift = /(^|\+)shift(\+|$)/i.test(focusChromeChord);
     const backwards = Boolean(e.shiftKey) && !chordHasShift;
     const asPressed = backwards
-      ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false }
+      ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false, isComposing: Boolean(e.isComposing) }
       : e;
     if (!matchShortcut(asPressed, focusChromeChord)) return null;
     return { backwards };
