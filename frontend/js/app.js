@@ -806,52 +806,20 @@
 
   function translateDomSubtree(root, skipTitles) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
-    const applyAttr = (el, attr, targetAttr, prop) => {
+    const specs = [['data-i18n', null, 'textContent'], ['data-i18n-placeholder', null, 'placeholder'], ['data-i18n-aria-label', 'aria-label', null], ['data-i18n-label', 'label', null]];
+    if (!skipTitles) specs.push(['data-i18n-title', null, 'title']);
+    const apply = (el, a, ta, p) => {
       if (!el || typeof el.getAttribute !== 'function') return;
-      const key = el.getAttribute(attr);
-      if (!key) return;
-      const val = t(key);
-      if (val === key) return;
-      if (prop) {
-        if (el[prop] !== val) el[prop] = val;
-      } else if (el.getAttribute(targetAttr) !== val) {
-        el.setAttribute(targetAttr, val);
-      }
+      const k = el.getAttribute(a);
+      if (!k) return;
+      const v = t(k);
+      if (v === k) return;
+      if (p) { if (el[p] !== v) el[p] = v; } else if (el.getAttribute(ta) !== v) el.setAttribute(ta, v);
     };
-    applyAttr(root, 'data-i18n', null, 'textContent');
-    if (!skipTitles) applyAttr(root, 'data-i18n-title', null, 'title');
-    applyAttr(root, 'data-i18n-placeholder', null, 'placeholder');
-    applyAttr(root, 'data-i18n-aria-label', 'aria-label', null);
-    root.querySelectorAll('[data-i18n]').forEach(el => {
-      const key = el.getAttribute('data-i18n');
-      const val = t(key);
-      if (val !== key && el.textContent !== val) {
-        el.textContent = val;
-      }
-    });
-    if (!skipTitles) {
-      root.querySelectorAll('[data-i18n-title]').forEach(el => {
-        const key = el.getAttribute('data-i18n-title');
-        const val = t(key);
-        if (val !== key && el.title !== val) {
-          el.title = val;
-        }
-      });
+    for (const [a, ta, p] of specs) {
+      apply(root, a, ta, p);
+      root.querySelectorAll(`[${a}]`).forEach(el => apply(el, a, ta, p));
     }
-    root.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
-      const key = el.getAttribute('data-i18n-placeholder');
-      const val = t(key);
-      if (val !== key && el.placeholder !== val) {
-        el.placeholder = val;
-      }
-    });
-    root.querySelectorAll('[data-i18n-aria-label]').forEach(el => {
-      const key = el.getAttribute('data-i18n-aria-label');
-      const val = t(key);
-      if (val !== key && el.getAttribute('aria-label') !== val) {
-        el.setAttribute('aria-label', val);
-      }
-    });
   }
 
   let deferredModalI18nPending = false;
@@ -859,20 +827,10 @@
     const deferHiddenModals = !!(opts && opts.deferHiddenModals);
     if (typeof window !== 'undefined') window.__sykiApplyLangRan = true;
     const lang = (config.general && config.general.language) || 'en';
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.SykiI18n?.hasLocale === 'function' &&
-      typeof window.SykiI18n.ensureLocale === 'function' &&
-      !window.SykiI18n.hasLocale(lang)
-    ) {
-      window.SykiI18n.ensureLocale(lang)
-        .then(() => {
-          const activeLang = (config.general && config.general.language) || 'en';
-          if (activeLang === lang) {
-            applyLanguage();
-          }
-        })
-        .catch(() => {});
+    if (typeof window !== 'undefined' && typeof window.SykiI18n?.hasLocale === 'function' && typeof window.SykiI18n.ensureLocale === 'function' && !window.SykiI18n.hasLocale(lang)) {
+      window.SykiI18n.ensureLocale(lang).then(() => {
+        if (((config.general && config.general.language) || 'en') === lang) applyLanguage();
+      }).catch(() => {});
       return;
     }
     if (document.documentElement.lang !== lang) document.documentElement.lang = lang;
@@ -880,17 +838,13 @@
     if (deferHiddenModals) {
       deferredModalI18nPending = true;
       if (!(bootInitializing && lang === 'en')) {
-        const shellIds = ['skip-to-editor', 'workspace-heading', 'voice-recovery-bar', 'toolbar', 'tab-index-left', 'tab-index-right', 'status-bar', 'editor-pane', 'secondary-pane-header'];
-        for (let i = 0; i < shellIds.length; i++) {
-          const el = document.getElementById(shellIds[i]);
+        for (const id of ['skip-to-editor', 'workspace-heading', 'voice-recovery-bar', 'toolbar', 'tab-index-left', 'tab-index-right', 'status-bar', 'editor-pane', 'secondary-pane-header']) {
+          const el = document.getElementById(id);
           if (el) translateDomSubtree(el, true);
         }
       }
-    } else {
-      translateDomSubtree(document, false);
-    }
+    } else translateDomSubtree(document, false);
 
-    // Update status bar texts
     shortcutsTableDirty = true;
     renderAutosaveStatus();
     renderHighContrastStatus();
@@ -903,17 +857,11 @@
       btnHeaderOverflow.title = moreLabel;
       btnHeaderOverflow.setAttribute('aria-label', moreLabel);
     }
-    if (headerOverflowMenu) {
-      headerOverflowMenu.setAttribute('aria-label', t('headerMoreActionsTitle'));
-    }
-    if (statOverflowBtn) {
-      statOverflowBtn.textContent = t('statOverflowBtn');
-    }
+    if (headerOverflowMenu) headerOverflowMenu.setAttribute('aria-label', t('headerMoreActionsTitle'));
+    if (statOverflowBtn) statOverflowBtn.textContent = t('statOverflowBtn');
     if (statusOverflowMenu) {
       statusOverflowMenu.setAttribute('aria-label', t('statOverflowTitle'));
-      if (!statusOverflowMenu.classList.contains('hidden') && typeof renderStatusOverflowMenu === 'function') {
-        renderStatusOverflowMenu();
-      }
+      if (!statusOverflowMenu.classList.contains('hidden') && typeof renderStatusOverflowMenu === 'function') renderStatusOverflowMenu();
     }
     if (!bootInitializing && typeof refreshInlinePromptSuggestions === 'function') {
       const curTabForAsk = typeof getActiveTab === 'function' ? getActiveTab() : null;
@@ -924,16 +872,13 @@
     }
     if (!bootInitializing && typeof recomputeHeaderOverflow === 'function') recomputeHeaderOverflow();
     if (!deferHiddenModals) {
-      renderProviderDetectLine(); // Settings > AI Models "Protocol: ...", written once when the dialog opened
+      renderProviderDetectLine();
       updateShortcutLabels();
       if (typeof refreshGhostLocalUi === 'function') refreshGhostLocalUi();
       if (typeof refreshDecisionLocalUi === 'function') refreshDecisionLocalUi();
       if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
-      if (typeof window.SemanticSettings?.refresh === 'function') {
-        window.SemanticSettings.refresh();
-      }
+      window.SemanticSettings?.refresh?.();
     }
-    // The editor's row labels are translated text: redraw them if it is open.
     if (layoutSectionOpen()) renderLayoutEditors();
     if (typeof syncInlinePromptBadgeA11y === 'function') syncInlinePromptBadgeA11y();
     if (typeof updateCliFilterBarModeUI === 'function') updateCliFilterBarModeUI();
@@ -942,15 +887,11 @@
       window.TablePreview.refreshLanguage();
     }
     if (window.SykiFeatureRegistry) window.SykiFeatureRegistry.emitLanguageChange({ lang, deferHiddenModals, bootInitializing });
-    if (typeof refreshPluginsHub === 'function' && document.getElementById('plugins-list')) {
-      refreshPluginsHub();
-    }
-    // Icon-only buttons are named by their (translated) title: name them again.
+    if (typeof refreshPluginsHub === 'function' && document.getElementById('plugins-list')) refreshPluginsHub();
     if (!bootInitializing && window.A11y) {
       window.A11y.refresh();
       if (typeof window.A11y.syncEditorExitHint === 'function') {
-        const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
-        window.A11y.syncEditorExitHint(document, exitKey);
+        window.A11y.syncEditorExitHint(document, formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6'));
       }
     }
   }

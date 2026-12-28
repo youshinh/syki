@@ -673,7 +673,7 @@ assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCo
       while ((am = attrRe.exec(m[2])) !== null) {
         attrs[am[1]] = am[2];
       }
-      if (!attrs['data-i18n'] && !attrs['data-i18n-title'] && !attrs['data-i18n-placeholder'] && !attrs['data-i18n-aria-label'] && !attrs.id) {
+      if (!attrs['data-i18n'] && !attrs['data-i18n-title'] && !attrs['data-i18n-placeholder'] && !attrs['data-i18n-aria-label'] && !attrs['data-i18n-label'] && !attrs.id) {
         continue;
       }
       elements.push({
@@ -789,6 +789,59 @@ assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCo
       assert.equal(byId.get('zoom-pop-in').title, I18N[lang].zoomInTitle, `${lang} hydration must translate #zoom-pop-in title`);
       assert.equal(byId.get('zoom-pop-reset').title, I18N[lang].zoomResetTitle, `${lang} hydration must translate #zoom-pop-reset title`);
       assert.equal(byId.get('zoom-pop-reset').textContent, I18N[lang].zoomResetBtn, `${lang} hydration must translate #zoom-pop-reset label`);
+    }
+
+    // Settings modal static dropdowns: all <optgroup> and <option> elements in the 5 AI dropdowns
+    // must carry data-i18n-label / data-i18n and translate on EN <-> JA switches.
+    const settingsHtml = fs.readFileSync(path.join(frontendDir, 'partials/settings-modal.html'), 'utf8');
+    const targetSelectIds = [
+      'cfg-text-provider',
+      'cfg-fast-provider',
+      'cfg-thinking-provider',
+      'cfg-image-aspect-ratio',
+      'cfg-image-resolution',
+    ];
+    for (const selId of targetSelectIds) {
+      const selRe = new RegExp(`<select\\b[^>]*\\bid="${selId}"[^>]*>([\\s\\S]*?)<\\/select>`);
+      const selMatch = settingsHtml.match(selRe);
+      assert.ok(selMatch, `Expected <select id="${selId}"> in settings-modal.html`);
+      const inner = selMatch[1];
+      const optgroups = [...inner.matchAll(/<optgroup\b([^>]*)>/g)];
+      for (const og of optgroups) {
+        assert.ok(/\bdata-i18n-label="[^"]+"/.test(og[1]), `<optgroup> in #${selId} must declare data-i18n-label`);
+      }
+      const options = [...inner.matchAll(/<option\b([^>]*)>([^<]*)<\/option>/g)];
+      assert.ok(options.length > 0, `Expected <option> elements in #${selId}`);
+      for (const opt of options) {
+        assert.ok(/\bdata-i18n="[^"]+"/.test(opt[1]), `<option> in #${selId} (${opt[2]}) must declare data-i18n`);
+      }
+    }
+    for (const lang of ['en', 'ja']) {
+      const settingsRoot = await hydratePartialInLocale('settings-modal', 'partials/settings-modal.html', lang);
+      const optgroupNodes = settingsRoot.querySelectorAll('[data-i18n-label]');
+      assert.equal(optgroupNodes.length, 4, `Expected 4 localized <optgroup> elements in settings-modal.html (${lang})`);
+      for (const og of optgroupNodes) {
+        const key = og.getAttribute('data-i18n-label');
+        assert.equal(og.getAttribute('label'), I18N[lang][key], `${lang} hydration must translate optgroup ${key}`);
+      }
+      const optionNodes = settingsRoot._descendants.filter((n) => n.tag === 'option' && n.getAttribute('data-i18n'));
+      const keysFound = new Set(optionNodes.map((n) => n.getAttribute('data-i18n')));
+      for (const expectedKey of [
+        'providerOptCustom',
+        'imageAspect16x9',
+        'imageAspect1x1',
+        'imageAspect4x3',
+        'imageAspect3x4',
+        'imageAspect9x16',
+        'imageRes1k',
+        'imageRes05k',
+        'imageRes2k',
+        'imageRes4k',
+      ]) {
+        assert.ok(keysFound.has(expectedKey), `Expected option with data-i18n="${expectedKey}"`);
+        const node = optionNodes.find((n) => n.getAttribute('data-i18n') === expectedKey);
+        assert.equal(node.textContent, I18N[lang][expectedKey], `${lang} hydration must translate option ${expectedKey}`);
+      }
     }
 
     console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings, SykiI18n, lazy locale, HTML data-i18n containers & deferred menu hydration verified)`);

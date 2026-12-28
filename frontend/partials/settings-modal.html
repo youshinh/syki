@@ -284,28 +284,28 @@
                 <label for="cfg-text-provider" data-i18n="textProviderLabel">プロバイダ:</label>
                 <div style="display: flex; gap: 8px;">
                   <select id="cfg-text-provider" class="form-select" style="flex: 1;">
-                    <optgroup label="Local AI">
-                      <option value="syki-lite">syki</option>
-                      <option value="ollama">Ollama</option>
-                      <option value="lmstudio">LM Studio</option>
+                    <optgroup label="Local AI" data-i18n-label="providerGroupLocal">
+                      <option value="syki-lite" data-i18n="providerOptSykiLite">syki</option>
+                      <option value="ollama" data-i18n="providerOptOllama">Ollama</option>
+                      <option value="lmstudio" data-i18n="providerOptLmStudio">LM Studio</option>
                     </optgroup>
-                    <optgroup label="Global Cloud AI">
-                      <option value="gemini">Google</option>
-                      <option value="openai">OpenAI</option>
-                      <option value="claude">Anthropic</option>
-                      <option value="openrouter">OpenRouter</option>
-                      <option value="groq">Groq</option>
-                      <option value="mistral">Mistral AI</option>
+                    <optgroup label="Global Cloud AI" data-i18n-label="providerGroupGlobalCloud">
+                      <option value="gemini" data-i18n="providerOptGemini">Google</option>
+                      <option value="openai" data-i18n="providerOptOpenAI">OpenAI</option>
+                      <option value="claude" data-i18n="providerOptClaude">Anthropic</option>
+                      <option value="openrouter" data-i18n="providerOptOpenRouter">OpenRouter</option>
+                      <option value="groq" data-i18n="providerOptGroq">Groq</option>
+                      <option value="mistral" data-i18n="providerOptMistral">Mistral AI</option>
                     </optgroup>
-                    <optgroup label="Japan / Frontier">
-                      <option value="sakana">Sakana AI</option>
+                    <optgroup label="Japan / Frontier" data-i18n-label="providerGroupJapanFrontier">
+                      <option value="sakana" data-i18n="providerOptSakana">Sakana AI</option>
                     </optgroup>
-                    <optgroup label="China / Asia Top LLM">
-                      <option value="deepseek">DeepSeek</option>
-                      <option value="qwen">Alibaba Qwen</option>
-                      <option value="moonshot">Moonshot AI</option>
+                    <optgroup label="China / Asia Top LLM" data-i18n-label="providerGroupAsiaLlm">
+                      <option value="deepseek" data-i18n="providerOptDeepSeek">DeepSeek</option>
+                      <option value="qwen" data-i18n="providerOptQwen">Alibaba Qwen</option>
+                      <option value="moonshot" data-i18n="providerOptMoonshot">Moonshot AI</option>
                     </optgroup>
-                    <option value="custom">Custom</option>
+                    <option value="custom" data-i18n="providerOptCustom">Custom</option>
                   </select>
                   <button type="button" id="btn-fetch-models" class="btn-secondary" style="padding: 4px 12px; font-size: 12px; white-space: nowrap;" data-i18n="btnFetchModels" data-i18n-title="btnFetchModelsTitle" title="接続先から最新モデル一覧を取得">🔄 モデル取得</button>
                 </div>
@@ -426,20 +426,20 @@
                   <label for="cfg-fast-provider" data-i18n="fastProviderLabel">軽量プロバイダ:</label>
                   <select id="cfg-fast-provider" class="form-select">
                     <option value="inherit" data-i18n="inheritProviderOption">-- 標準と同じプロバイダを継承 --</option>
-                    <option value="syki-lite">syki</option>
-                    <option value="ollama">Ollama</option>
-                    <option value="lmstudio">LM Studio</option>
-                    <option value="gemini">Google</option>
-                    <option value="openai">OpenAI</option>
-                    <option value="claude">Anthropic</option>
-                    <option value="groq">Groq</option>
-                    <option value="deepseek">DeepSeek</option>
-                    <option value="qwen">Alibaba Qwen</option>
-                    <option value="mistral">Mistral AI</option>
-                    <option value="openrouter">OpenRouter</option>
-                    <option value="sakana">Sakana AI</option>
-                    <option value="moonshot">Moonshot AI</option>
-                    <option value="custom">Custom</option>
+                    <option value="syki-lite" data-i18n="providerOptSykiLite">syki</option>
+                    <option value="ollama" data-i18n="providerOptOllama">Ollama</option>
+                    <option value="lmstudio" data-i18n="providerOptLmStudio">LM Studio</option>
+                    <option value="gemini" data-i18n="providerOptGemini">Google</option>
+                    <option value="openai" data-i18n="providerOptOpenAI">OpenAI</option>
+                    <option value="claude" data-i18n="providerOptClaude">Anthropic</option>
+                    <option value="groq" data-i18n="providerOptGroq">Groq</option>
+                    <option value="deepseek" data-i18n="providerOptDeepSeek">DeepSeek</option>
+                    <option value="qwen" data-i18n="providerOptQwen">Alibaba Qwen</option>
+                    <option value="mistral" data-i18n="providerOptMistral">Mistral AI</option>
+                    <option value="openrouter" data-i18n="providerOptOpenRouter">OpenRouter</option>
+                    <option value="sakana" data-i18n="providerOptSakana">Sakana AI</option>
+                    <option value="moonshot" data-i18n="providerOptMoonshot">Moonshot AI</option>
+                    <option value="custom" data-i18n="providerOptCustom">Custom</option>
                   </select>
                 </div>
                 <div class="form-group">
@@ -485,20 +485,20 @@
                   <label for="cfg-thinking-provider" data-i18n="thinkingProviderLabel">思考プロバイダ:</label>
                   <select id="cfg-thinking-provider" class="form-select">
                     <option value="inherit" data-i18n="inheritProviderOption">-- 標準と同じプロバイダを継承 --</option>
-                    <option value="syki-lite">syki</option>
-                    <option value="ollama">Ollama</option>
-                    <option value="lmstudio">LM Studio</option>
-                    <option value="gemini">Google</option>
-                    <option value="openai">OpenAI</option>
-                    <option value="claude">Anthropic</option>
-                    <option value="groq">Groq</option>
-                    <option value="deepseek">DeepSeek</option>
-                    <option value="qwen">Alibaba Qwen</option>
-                    <option value="mistral">Mistral AI</option>
-                    <option value="openrouter">OpenRouter</option>
-                    <option value="sakana">Sakana AI</option>
-                    <option value="moonshot">Moonshot AI</option>
-                    <option value="custom">Custom</option>
+                    <option value="syki-lite" data-i18n="providerOptSykiLite">syki</option>
+                    <option value="ollama" data-i18n="providerOptOllama">Ollama</option>
+                    <option value="lmstudio" data-i18n="providerOptLmStudio">LM Studio</option>
+                    <option value="gemini" data-i18n="providerOptGemini">Google</option>
+                    <option value="openai" data-i18n="providerOptOpenAI">OpenAI</option>
+                    <option value="claude" data-i18n="providerOptClaude">Anthropic</option>
+                    <option value="groq" data-i18n="providerOptGroq">Groq</option>
+                    <option value="deepseek" data-i18n="providerOptDeepSeek">DeepSeek</option>
+                    <option value="qwen" data-i18n="providerOptQwen">Alibaba Qwen</option>
+                    <option value="mistral" data-i18n="providerOptMistral">Mistral AI</option>
+                    <option value="openrouter" data-i18n="providerOptOpenRouter">OpenRouter</option>
+                    <option value="sakana" data-i18n="providerOptSakana">Sakana AI</option>
+                    <option value="moonshot" data-i18n="providerOptMoonshot">Moonshot AI</option>
+                    <option value="custom" data-i18n="providerOptCustom">Custom</option>
                   </select>
                 </div>
                 <div class="form-group">
@@ -1126,20 +1126,20 @@
               <div class="form-group" style="flex: 1;">
                 <label for="cfg-image-aspect-ratio" data-i18n="aspectRatioLabel">Aspect Ratio:</label>
                 <select id="cfg-image-aspect-ratio" class="form-select">
-                  <option value="16:9">16:9 (Landscape - Default)</option>
-                  <option value="1:1">1:1 (Square)</option>
-                  <option value="4:3">4:3 (Standard)</option>
-                  <option value="3:4">3:4 (Portrait)</option>
-                  <option value="9:16">9:16 (Vertical)</option>
+                  <option value="16:9" data-i18n="imageAspect16x9">16:9 (Landscape - Default)</option>
+                  <option value="1:1" data-i18n="imageAspect1x1">1:1 (Square)</option>
+                  <option value="4:3" data-i18n="imageAspect4x3">4:3 (Standard)</option>
+                  <option value="3:4" data-i18n="imageAspect3x4">3:4 (Portrait)</option>
+                  <option value="9:16" data-i18n="imageAspect9x16">9:16 (Vertical)</option>
                 </select>
               </div>
               <div class="form-group" style="flex: 1;">
                 <label for="cfg-image-resolution" data-i18n="resolutionLabel">Resolution:</label>
                 <select id="cfg-image-resolution" class="form-select">
-                  <option value="1024">1K (1024px - Standard)</option>
-                  <option value="512">0.5K (512px - Fast / Draft)</option>
-                  <option value="2048">2K (2048px - High Res)</option>
-                  <option value="4096">4K (4096px - Ultra High Res)</option>
+                  <option value="1024" data-i18n="imageRes1k">1K (1024px - Standard)</option>
+                  <option value="512" data-i18n="imageRes05k">0.5K (512px - Fast / Draft)</option>
+                  <option value="2048" data-i18n="imageRes2k">2K (2048px - High Res)</option>
+                  <option value="4096" data-i18n="imageRes4k">4K (4096px - Ultra High Res)</option>
                 </select>
               </div>
             </div>

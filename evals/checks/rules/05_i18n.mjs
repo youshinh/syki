@@ -78,7 +78,7 @@ export function checkI18nContract(repoRoot) {
   const htmlFiles = collectFrontendHtmlFiles(repoRoot);
 
   const missingHtmlRefs = [];
-  const i18nAttrRe = /\bdata-i18n(?:-(?:title|placeholder|aria-label))?\s*=\s*["']([^"']+)["']/g;
+  const i18nAttrRe = /\bdata-i18n(?:-(?:title|placeholder|aria-label|label))?\s*=\s*["']([^"']+)["']/g;
   for (const p of htmlFiles) {
     const html = fs.readFileSync(p, 'utf8');
     let m;
