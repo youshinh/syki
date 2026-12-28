@@ -490,7 +490,15 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   .scraps-filter-btn.on,
   .scraps-filter-chip.on,
   .print-seg-btn.active,
-  .tab-index-btn.active {
+  .tab-index-btn.active,
+  :where(
+    button[aria-pressed="true"]:not(.accent-swatch):not(.clickable-badge):not(.status-ai-row),
+    [role="tab"][aria-selected="true"],
+    [role="checkbox"][aria-checked="true"]:not(.status-ai-row),
+    [role="switch"][aria-checked="true"]:not(.status-ai-row),
+    .settings-tab-btn.active,
+    .shortcut-key-btn.recording
+  ) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
