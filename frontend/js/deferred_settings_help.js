@@ -1503,34 +1503,12 @@
   function syncTextProviderSelect() {
     const sel = document.getElementById('cfg-text-provider');
     const url = (document.getElementById('cfg-base-url') && document.getElementById('cfg-base-url').value.trim()) || '';
+    const model = (document.getElementById('cfg-model') && document.getElementById('cfg-model').value.trim()) || '';
     if (!sel) return;
-    if (url.includes('generativelanguage.googleapis.com')) {
-      sel.value = 'gemini';
-    } else if (url.includes('api.deepseek.com')) {
-      sel.value = 'deepseek';
-    } else if (url.includes('dashscope') || url.includes('aliyuncs.com')) {
-      sel.value = 'qwen';
-    } else if (url.includes('moonshot.cn')) {
-      sel.value = 'moonshot';
-    } else if (url.includes('api.mistral.ai')) {
-      sel.value = 'mistral';
-    } else if (url.toLowerCase().startsWith('syki-lite://')) {
-      sel.value = 'syki-lite';
-    } else if (url.includes('11434')) {
-      sel.value = 'ollama';
-    } else if (url.includes('1234')) {
-      sel.value = 'lmstudio';
-    } else if (url.includes('api.openai.com')) {
-      sel.value = 'openai';
-    } else if (url.includes('openrouter.ai')) {
-      const model = (document.getElementById('cfg-model') && document.getElementById('cfg-model').value.trim()) || '';
-      if (model.includes('claude')) sel.value = 'claude';
-      else if (model.includes('sakana')) sel.value = 'sakana';
-      else sel.value = 'openrouter';
-    } else if (url.includes('groq.com')) {
-      sel.value = 'groq';
+    if (window.SykiSettingsModal && typeof window.SykiSettingsModal.inferProviderFromUrl === 'function') {
+      sel.value = window.SykiSettingsModal.inferProviderFromUrl(url, model, { allowInherit: false });
     } else {
-      sel.value = 'custom';
+      sel.value = url.toLowerCase().startsWith('syki-lite://') ? 'syki-lite' : 'custom';
     }
     const isLite = sel.value === 'syki-lite' || url.toLowerCase().startsWith('syki-lite://');
     const btnFetch = document.getElementById('btn-fetch-models');

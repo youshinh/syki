@@ -588,30 +588,14 @@
       setVal('cfg-thinking-key', tt.apiKey || '');
       setVal('cfg-thinking-max-output', tt.maxOutputChars > 0 ? tt.maxOutputChars : '');
 
-      const inferTierProvider = (url, model) => {
-        const u = String(url || '').trim().toLowerCase();
-        const m = String(model || '').trim().toLowerCase();
-        if (!u) return 'inherit';
-        if (u.startsWith('syki-lite://')) return 'syki-lite';
-        if (u.includes('generativelanguage.googleapis.com')) return 'gemini';
-        if (u.includes('api.openai.com')) return 'openai';
-        if (u.includes('openrouter.ai')) return m.includes('claude') ? 'claude' : 'openrouter';
-        if (u.includes('groq.com')) return 'groq';
-        if (u.includes('api.deepseek.com')) return 'deepseek';
-        if (u.includes('dashscope')) return 'qwen';
-        if (u.includes('api.mistral.ai')) return 'mistral';
-        if (u.includes('11434')) return 'ollama';
-        if (u.includes('1234')) return 'lmstudio';
-        return 'inherit';
-      };
-      const fastProvider = inferTierProvider(tf.baseUrl, tf.model);
-      const thinkingProvider = inferTierProvider(tt.baseUrl, tt.model);
+      const fastProvider = inferProviderFromUrl(tf.baseUrl, tf.model, { allowInherit: true });
+      const thinkingProvider = inferProviderFromUrl(tt.baseUrl, tt.model, { allowInherit: true });
       setVal('cfg-fast-provider', fastProvider);
       setVal('cfg-thinking-provider', thinkingProvider);
       const fastOverrideBox = byId('cfg-fast-override-box');
-      if (fastOverrideBox) fastOverrideBox.open = fastProvider !== 'inherit';
+      if (fastOverrideBox) fastOverrideBox.open = fastProvider !== 'inherit' || Boolean(String(tf.apiKey || '').trim());
       const thinkingOverrideBox = byId('cfg-thinking-override-box');
-      if (thinkingOverrideBox) thinkingOverrideBox.open = thinkingProvider !== 'inherit';
+      if (thinkingOverrideBox) thinkingOverrideBox.open = thinkingProvider !== 'inherit' || Boolean(String(tt.apiKey || '').trim());
 
       const tierSelectEl = byId('cfg-text-tier-select');
       const tierTabsEl = byId('ai-tier-tabs');
@@ -1068,6 +1052,29 @@
     return KNOWN_PRESET_BASE_URLS.has(current);
   }
 
+  function inferProviderFromUrl(url, model, options) {
+    const u = String(url == null ? '' : url).trim().toLowerCase();
+    const m = String(model == null ? '' : model).trim().toLowerCase();
+    const allowInherit = !!(options && options.allowInherit);
+    if (!u) return allowInherit ? 'inherit' : 'custom';
+    if (u.startsWith('syki-lite://')) return 'syki-lite';
+    if (u.includes('generativelanguage.googleapis.com')) return 'gemini';
+    if (u.includes('api.deepseek.com')) return 'deepseek';
+    if (u.includes('dashscope') || u.includes('aliyuncs.com')) return 'qwen';
+    if (u.includes('moonshot.cn')) return 'moonshot';
+    if (u.includes('api.mistral.ai')) return 'mistral';
+    if (u.includes('11434')) return 'ollama';
+    if (u.includes('1234')) return 'lmstudio';
+    if (u.includes('api.openai.com')) return 'openai';
+    if (u.includes('openrouter.ai')) {
+      if (m.includes('claude')) return 'claude';
+      if (m.includes('sakana')) return 'sakana';
+      return 'openrouter';
+    }
+    if (u.includes('groq.com')) return 'groq';
+    return 'custom';
+  }
+
   function syncDescribedByToken(el, tokenId, active) {
     const a11y = (global && global.A11y) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./a11y.js') : null);
     if (a11y && typeof a11y.syncDescribedByToken === 'function') {
@@ -1388,12 +1395,28 @@
           }
           return;
         }
+        if (val === 'custom') {
+          return;
+        }
         const preset = TEXT_PROVIDER_PRESETS[val];
         if (!preset) return;
         if (urlEl) urlEl.value = preset.baseUrl || '';
         if (modelEl) modelEl.value = preset[tierKey] || preset.defaultModel || '';
         updateModelSuggestionsList(preset.models, datalistId);
       });
+      const urlEl = doc.getElementById(urlId);
+      if (urlEl && typeof urlEl.addEventListener === 'function' && !(urlEl.dataset && urlEl.dataset.tierSyncBound)) {
+        if (urlEl.dataset) urlEl.dataset.tierSyncBound = '1';
+        const syncTierSelectFromUrl = () => {
+          const modelEl = doc.getElementById(modelId);
+          const inferred = inferProviderFromUrl(urlEl.value, modelEl ? modelEl.value : '', { allowInherit: true });
+          if (selEl.value !== inferred) {
+            selEl.value = inferred;
+          }
+        };
+        urlEl.addEventListener('input', syncTierSelectFromUrl);
+        urlEl.addEventListener('change', syncTierSelectFromUrl);
+      }
     }
 
     function bindModelBaseUrlAutoFill(modelId, baseUrlId, kind, onApplied) {
@@ -1428,17 +1451,21 @@
         if (modelInput && val !== 'custom') modelInput.value = preset.defaultModel;
         const fastProviderEl = doc.getElementById('cfg-fast-provider');
         const thinkingProviderEl = doc.getElementById('cfg-thinking-provider');
-        if (fastModelInput && val !== 'custom' && (!fastProviderEl || fastProviderEl.value === 'inherit')) {
+        const fastUrlInput = doc.getElementById('cfg-fast-url');
+        const thinkingUrlInput = doc.getElementById('cfg-thinking-url');
+        const fastInherits = (!fastProviderEl || fastProviderEl.value === 'inherit') && !(fastUrlInput && String(fastUrlInput.value || '').trim());
+        const thinkingInherits = (!thinkingProviderEl || thinkingProviderEl.value === 'inherit') && !(thinkingUrlInput && String(thinkingUrlInput.value || '').trim());
+        if (fastModelInput && val !== 'custom' && fastInherits) {
           fastModelInput.value = preset.fastModel || preset.defaultModel || '';
         }
-        if (thinkingModelInput && val !== 'custom' && (!thinkingProviderEl || thinkingProviderEl.value === 'inherit')) {
+        if (thinkingModelInput && val !== 'custom' && thinkingInherits) {
           thinkingModelInput.value = preset.thinkingModel || preset.defaultModel || '';
         }
         updateModelSuggestionsList(preset.models, 'text-model-suggestions');
-        if (!fastProviderEl || fastProviderEl.value === 'inherit') {
+        if (fastInherits) {
           updateModelSuggestionsList(preset.models, 'fast-model-suggestions');
         }
-        if (!thinkingProviderEl || thinkingProviderEl.value === 'inherit') {
+        if (thinkingInherits) {
           updateModelSuggestionsList(preset.models, 'thinking-model-suggestions');
         }
         if (syncCloudQuickPickChips) syncCloudQuickPickChips(val);
@@ -1509,9 +1536,20 @@
       baseUrl: settingValue('cfg-thinking-url') || settingValue('cfg-base-url'),
       apiKey: settingValue('cfg-thinking-key') || settingValue('cfg-api-key')
     });
-    const syncTierPresetSuggestionsOnFocus = (providerSelectId, datalistId) => {
+    const syncTierPresetSuggestionsOnFocus = (providerSelectId, urlInputId, datalistId) => {
       const sel = doc.getElementById(providerSelectId);
-      const prov = (!sel || sel.value === 'inherit') ? (doc.getElementById('cfg-text-provider')?.value || '') : sel.value;
+      const urlEl = urlInputId ? doc.getElementById(urlInputId) : null;
+      const tierUrl = urlEl ? String(urlEl.value || '').trim() : '';
+      const tierProvider = sel ? String(sel.value || '').trim() : '';
+      let prov = '';
+      if ((!tierProvider || tierProvider === 'inherit') && !tierUrl) {
+        prov = doc.getElementById('cfg-text-provider')?.value || '';
+      } else if (tierProvider && tierProvider !== 'inherit') {
+        prov = tierProvider;
+      } else {
+        return;
+      }
+      if (!prov || prov === 'custom') return;
       const preset = TEXT_PROVIDER_PRESETS[prov];
       if (preset && Array.isArray(preset.models)) {
         updateModelSuggestionsList(preset.models, datalistId);
@@ -1521,8 +1559,8 @@
     const textModelField = { input: doc.getElementById('cfg-model'), kind: 'text', endpoint: textEndpoint };
     [
       textModelField,
-      { input: doc.getElementById('cfg-fast-model'), kind: 'text', tier: 'fast', endpoint: fastEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-fast-provider', 'fast-model-suggestions') },
-      { input: doc.getElementById('cfg-thinking-model'), kind: 'text', tier: 'thinking', endpoint: thinkingEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-thinking-provider', 'thinking-model-suggestions') },
+      { input: doc.getElementById('cfg-fast-model'), kind: 'text', tier: 'fast', endpoint: fastEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-fast-provider', 'cfg-fast-url', 'fast-model-suggestions') },
+      { input: doc.getElementById('cfg-thinking-model'), kind: 'text', tier: 'thinking', endpoint: thinkingEndpoint, onFocus: () => syncTierPresetSuggestionsOnFocus('cfg-thinking-provider', 'cfg-thinking-url', 'thinking-model-suggestions') },
       { input: doc.getElementById('cfg-vision-model'), kind: 'text', endpoint: visionEndpoint },
       { input: doc.getElementById('cfg-voice-model-rt'), kind: 'voice', endpoint: visionEndpoint },
       { input: doc.getElementById('cfg-voice-model-bt'), kind: 'voice', endpoint: visionEndpoint },
@@ -1606,6 +1644,7 @@
   const api = {
     create,
     inferBaseUrlForModel,
+    inferProviderFromUrl,
     shouldAutoFillBaseUrl,
     validateUrlValue,
     validateNumericValue,
