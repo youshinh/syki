@@ -18442,7 +18442,7 @@
         { key: 'toggleFullscreen', labelKey: 'shortcutActionToggleFullscreen' },
         { key: 'toggleMaximize', labelKey: 'shortcutActionToggleMaximize' },
         { key: 'minimize', labelKey: 'shortcutActionMinimize' },
-        { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon', needsBackend: 'updateGlobalShortcut', needsCapability: 'globalHotkey' },
+        { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon', descKey: 'shortcutGlobalSummonDesc', needsBackend: 'updateGlobalShortcut', needsCapability: 'globalHotkey' },
         { key: 'quickCapture', labelKey: 'shortcutActionQuickCapture', needsBackend: 'openQuickCapture', needsCapability: 'globalHotkey' }
       ]
     },
@@ -18477,10 +18477,11 @@
       if (act.needsCapability && platformCapabilities[act.needsCapability] === false) return false;
       if (filterTerms.length === 0 || groupMatches) return true;
       const actLabel = t(act.labelKey).toLowerCase();
+      const actDesc = act.descKey ? t(act.descKey).toLowerCase() : '';
       const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
         ? config.shortcuts[act.key]
         : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
-      const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
+      const haystack = `${actLabel} ${actDesc} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
       return filterTerms.every(term => haystack.includes(term));
     });
     return { groupTitle, visibleActions };
@@ -18536,6 +18537,12 @@
 
         const tdAction = document.createElement('td');
         tdAction.textContent = t(act.labelKey);
+        if (act.descKey) {
+          const descEl = document.createElement('small');
+          descEl.className = 'shortcut-action-desc';
+          descEl.textContent = t(act.descKey);
+          tdAction.appendChild(descEl);
+        }
 
         const tdKey = document.createElement('td');
         const btn = document.createElement('button');
