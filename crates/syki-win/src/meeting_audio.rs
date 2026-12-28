@@ -1702,7 +1702,8 @@ mod tests {
                 "error": "some error",
                 "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "/tmp/meeting.wav",
-                "refineErr": ""
+                "refineErr": "",
+                "refineApplied": false
             })
         );
     }
@@ -1733,7 +1734,8 @@ mod tests {
                 "error": "no active meeting recording",
                 "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "",
-                "refineErr": ""
+                "refineErr": "",
+                "refineApplied": false
             })
         );
     }
@@ -1764,7 +1766,8 @@ mod tests {
                 "error": "no active meeting recording",
                 "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "",
-                "refineErr": ""
+                "refineErr": "",
+                "refineApplied": false
             })
         );
     }

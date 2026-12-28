@@ -820,6 +820,31 @@ mod tests {
         assert_eq!(refined["refineApplied"], json!(true));
         assert_eq!(refined["refineErr"], "");
         assert!(refined.get("refineErrorCode").is_none());
+
+        let meeting_err = build_voice_result_payload(
+            "req-42",
+            "hello world",
+            "some error",
+            None,
+            false,
+            "/tmp/meeting.wav",
+            "",
+            None,
+            false,
+            None,
+        );
+        assert_eq!(
+            meeting_err,
+            json!({
+                "reqId": "req-42",
+                "text": "hello world",
+                "error": "some error",
+                "errorCode": "SPEECH_IO_FAILED",
+                "cachePath": "/tmp/meeting.wav",
+                "refineErr": "",
+                "refineApplied": false
+            })
+        );
     }
 
     #[test]
