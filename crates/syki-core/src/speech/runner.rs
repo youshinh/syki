@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::speech::temp_file::TempFileGuard;
 
-static FFMPEG_WORK_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
-const MAX_FFMPEG_DIR_ATTEMPTS: usize = 32;
+static TRANSCODE_WORK_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_WORK_DIR_ATTEMPTS: usize = 32;
 
 pub const DEFAULT_LOCAL_STT_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_FFMPEG_TIMEOUT_SECS: u64 = 30;
@@ -206,18 +206,23 @@ fn format_timeout_duration(timeout: Duration) -> String {
     }
 }
 
-/// Runs `cmd` with piped stdout/stderr drained on background threads and kills the process
-/// if it does not finish within `timeout`.
-pub fn run_command_with_timeout(
+/// Runs `cmd` with optional stdin bytes written on a background thread and piped
+/// stdout/stderr drained on background threads, killing the process if it does not
+/// finish within `timeout`.
+pub fn run_command_with_timeout_and_stdin(
     cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
     timeout: Duration,
     label: &str,
 ) -> Result<std::process::Output, String> {
-    use std::io::Read;
+    use std::io::{Read, Write};
 
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    if stdin_bytes.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
@@ -228,6 +233,16 @@ pub fn run_command_with_timeout(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{label} spawn failed: {e}"))?;
+
+    let stdin_handle = stdin_bytes.map(|bytes| {
+        let payload = bytes.to_vec();
+        let stdin_pipe = child.stdin.take();
+        std::thread::spawn(move || {
+            if let Some(mut w) = stdin_pipe {
+                let _ = w.write_all(&payload);
+            }
+        })
+    });
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -273,6 +288,9 @@ pub fn run_command_with_timeout(
     };
 
     let status = status?;
+    if let Some(handle) = stdin_handle {
+        let _ = handle.join();
+    }
     let stdout = stdout_handle.join().unwrap_or_default();
     let stderr = stderr_handle.join().unwrap_or_default();
     Ok(std::process::Output {
@@ -282,16 +300,42 @@ pub fn run_command_with_timeout(
     })
 }
 
-fn create_isolated_ffmpeg_work_dir() -> Result<PathBuf, String> {
+/// Runs `cmd` with piped stdout/stderr drained on background threads and kills the process
+/// if it does not finish within `timeout`.
+pub fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    run_command_with_timeout_and_stdin(cmd, None, timeout, label)
+}
+
+/// Returns `true` if `path` starts with a 12-byte `RIFF....WAVE` header.
+pub fn is_riff_wav_file(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|mut f| {
+            use std::io::Read;
+            let mut hdr = [0u8; 12];
+            f.read_exact(&mut hdr).ok()?;
+            Some(&hdr[0..4] == b"RIFF" && &hdr[8..12] == b"WAVE")
+        })
+        .unwrap_or(false)
+}
+
+/// Creates a process-unique, owner-only (`0o700` on Unix) temporary working directory
+/// under `std::env::temp_dir()` with the given `prefix` (e.g. `"syki-ffmpeg"` or
+/// `"syki-afconvert"`), retrying on `AlreadyExists` and verifying `symlink_metadata`.
+pub fn create_isolated_work_dir(prefix: &str) -> Result<PathBuf, String> {
     let base = std::env::temp_dir();
     let pid = std::process::id();
-    for _ in 0..MAX_FFMPEG_DIR_ATTEMPTS {
+    for _ in 0..MAX_WORK_DIR_ATTEMPTS {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let seq = FFMPEG_WORK_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("syki-ffmpeg-{pid}-{nanos}-{seq}"));
+        let seq = TRANSCODE_WORK_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("{prefix}-{pid}-{nanos}-{seq}"));
 
         let create_res = {
             #[cfg(unix)]
@@ -309,23 +353,25 @@ fn create_isolated_ffmpeg_work_dir() -> Result<PathBuf, String> {
             Ok(()) => {
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
                     if let Err(err) =
                         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
                     {
                         let _ = std::fs::remove_dir_all(&dir);
                         return Err(err.to_string());
                     }
+                    let current_uid = unsafe { libc::geteuid() };
                     match std::fs::symlink_metadata(&dir) {
                         Ok(meta)
                             if !meta.file_type().is_symlink()
                                 && meta.is_dir()
+                                && meta.uid() == current_uid
                                 && (meta.permissions().mode() & 0o077) == 0 => {}
                         _ => {
                             let _ = std::fs::remove_dir_all(&dir);
-                            return Err(
-                                "failed to verify private ffmpeg temp directory".to_string()
-                            );
+                            return Err(format!(
+                                "failed to verify private {prefix} temp directory"
+                            ));
                         }
                     }
                 }
@@ -335,7 +381,52 @@ fn create_isolated_ffmpeg_work_dir() -> Result<PathBuf, String> {
             Err(err) => return Err(err.to_string()),
         }
     }
-    Err("failed to create isolated ffmpeg temporary directory".to_string())
+    Err(format!(
+        "failed to create isolated {prefix} temporary directory"
+    ))
+}
+
+/// Runs a caller-supplied transcoder command targeting an isolated `input16k.wav` file
+/// inside a private working directory, returning `(wav_path, TempFileGuard)` on success.
+///
+/// Verifies that the output exists as a non-symlink regular file with a valid RIFF/WAVE
+/// header and enforces `0o600` permissions on Unix. Any failure drops the guard and
+/// cleans up the temporary directory.
+pub fn transcode_to_isolated_wav<F>(
+    work_dir_prefix: &str,
+    label: &str,
+    timeout: Duration,
+    build_cmd: F,
+) -> Option<(PathBuf, TempFileGuard)>
+where
+    F: FnOnce(&Path) -> Command,
+{
+    let work_dir = create_isolated_work_dir(work_dir_prefix).ok()?;
+    let tmp_wav = work_dir.join("input16k.wav");
+    let tmp_guard = TempFileGuard::with_cleanup_dir(tmp_wav.clone(), work_dir);
+    let mut cmd = build_cmd(&tmp_wav);
+    let ok = run_command_with_timeout(&mut cmd, timeout, label)
+        .map(|out| out.status.success())
+        .unwrap_or(false);
+    let output_valid = ok
+        && std::fs::symlink_metadata(&tmp_wav)
+            .map(|m| !m.file_type().is_symlink() && m.is_file())
+            .unwrap_or(false)
+        && is_riff_wav_file(&tmp_wav);
+    if output_valid {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::set_permissions(&tmp_wav, std::fs::Permissions::from_mode(0o600)).is_err() {
+                drop(tmp_guard);
+                return None;
+            }
+        }
+        Some((tmp_wav, tmp_guard))
+    } else {
+        drop(tmp_guard);
+        None
+    }
 }
 
 /// Ensures `audio_path` is a RIFF/WAVE file, transcoding via `ffmpeg_bin` to 16kHz mono PCM16
@@ -345,58 +436,32 @@ pub fn ensure_wav_input_if_needed(
     ffmpeg_bin: Option<&Path>,
     timeout: Duration,
 ) -> (PathBuf, Option<TempFileGuard>, bool) {
-    let is_wav = std::fs::File::open(audio_path)
-        .ok()
-        .and_then(|mut f| {
-            use std::io::Read;
-            let mut hdr = [0u8; 12];
-            f.read_exact(&mut hdr).ok()?;
-            Some(&hdr[0..4] == b"RIFF" && &hdr[8..12] == b"WAVE")
-        })
-        .unwrap_or(false);
-    if is_wav {
+    if is_riff_wav_file(audio_path) {
         return (audio_path.to_path_buf(), None, true);
     }
     let Some(ffmpeg_path) = ffmpeg_bin else {
         return (audio_path.to_path_buf(), None, false);
     };
-    let Ok(work_dir) = create_isolated_ffmpeg_work_dir() else {
-        return (audio_path.to_path_buf(), None, false);
-    };
-    let tmp_wav = work_dir.join("input16k.wav");
-    let tmp_guard = TempFileGuard::with_cleanup_dir(tmp_wav.clone(), work_dir);
-    let mut cmd = Command::new(ffmpeg_path);
-    cmd.arg("-loglevel")
-        .arg("error")
-        .arg("-i")
-        .arg(audio_path)
-        .arg("-vn")
-        .arg("-ar")
-        .arg("16000")
-        .arg("-ac")
-        .arg("1")
-        .arg("-c:a")
-        .arg("pcm_s16le")
-        .arg(&tmp_wav);
-    let ok = run_command_with_timeout(&mut cmd, timeout, "ffmpeg")
-        .map(|out| out.status.success())
-        .unwrap_or(false);
-    let output_valid = ok
-        && std::fs::symlink_metadata(&tmp_wav)
-            .map(|m| !m.file_type().is_symlink() && m.is_file())
-            .unwrap_or(false);
-    if output_valid {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if std::fs::set_permissions(&tmp_wav, std::fs::Permissions::from_mode(0o600)).is_err() {
-                drop(tmp_guard);
-                return (audio_path.to_path_buf(), None, false);
-            }
-        }
+    if let Some((tmp_wav, tmp_guard)) =
+        transcode_to_isolated_wav("syki-ffmpeg", "ffmpeg", timeout, |tmp_wav| {
+            let mut cmd = Command::new(ffmpeg_path);
+            cmd.arg("-loglevel")
+                .arg("error")
+                .arg("-i")
+                .arg(audio_path)
+                .arg("-vn")
+                .arg("-ar")
+                .arg("16000")
+                .arg("-ac")
+                .arg("1")
+                .arg("-c:a")
+                .arg("pcm_s16le")
+                .arg(tmp_wav);
+            cmd
+        })
+    {
         (tmp_wav, Some(tmp_guard), true)
     } else {
-        drop(tmp_guard);
         (audio_path.to_path_buf(), None, false)
     }
 }
@@ -699,5 +764,133 @@ mod tests {
         assert!(locks.local_stt_lock().try_lock().is_err());
         assert_eq!(locks.next_temp_audio_seq(), 0);
         assert_eq!(locks.next_temp_audio_seq(), 1);
+    }
+
+    #[test]
+    fn format_timeout_duration_formats_seconds_and_subsecond_millis() {
+        assert_eq!(format_timeout_duration(Duration::from_secs(30)), "30s");
+        assert_eq!(format_timeout_duration(Duration::from_secs(1)), "1s");
+        assert_eq!(format_timeout_duration(Duration::from_millis(250)), "250ms");
+        assert_eq!(format_timeout_duration(Duration::from_millis(5)), "5ms");
+    }
+
+    #[test]
+    fn is_riff_wav_file_validates_12_byte_header() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let valid = dir.path().join("valid.wav");
+        std::fs::write(&valid, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        assert!(is_riff_wav_file(&valid));
+
+        let short = dir.path().join("short.wav");
+        std::fs::write(&short, b"RIFF0000WAV").unwrap();
+        assert!(!is_riff_wav_file(&short));
+
+        let wrong_magic = dir.path().join("wrong.wav");
+        std::fs::write(&wrong_magic, b"RIFF0000AVI ").unwrap();
+        assert!(!is_riff_wav_file(&wrong_magic));
+
+        let missing = dir.path().join("missing.wav");
+        assert!(!is_riff_wav_file(&missing));
+    }
+
+    #[test]
+    fn create_isolated_work_dir_creates_unique_private_directories() {
+        let d1 = create_isolated_work_dir("syki-test-dir").unwrap();
+        let d2 = create_isolated_work_dir("syki-test-dir").unwrap();
+        assert_ne!(d1, d2);
+        assert!(d1
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("syki-test-dir-"));
+        assert!(d1.is_dir());
+        assert!(d2.is_dir());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = std::fs::symlink_metadata(&d1).unwrap();
+            assert!(!meta.file_type().is_symlink());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        }
+
+        let _ = std::fs::remove_dir_all(&d1);
+        let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_and_stdin_pipes_bytes_and_handles_subsecond_timeout() {
+        let mut cat_cmd = Command::new("/bin/cat");
+        let out = run_command_with_timeout_and_stdin(
+            &mut cat_cmd,
+            Some(b"header = \"x-goog-api-key: secret\"\n"),
+            Duration::from_secs(5),
+            "cat",
+        )
+        .unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"header = \"x-goog-api-key: secret\"\n");
+
+        // Passing None attaches /dev/null so cat exits immediately with empty stdout.
+        let mut null_cmd = Command::new("/bin/cat");
+        let null_out =
+            run_command_with_timeout(&mut null_cmd, Duration::from_secs(5), "cat").unwrap();
+        assert!(null_out.status.success());
+        assert!(null_out.stdout.is_empty());
+
+        // Sub-second timeout clamps poll sleep to remaining duration and formats in ms.
+        let mut sleep_cmd = Command::new("/bin/sh");
+        sleep_cmd.args(["-c", "sleep 5"]);
+        let started = Instant::now();
+        let err = run_command_with_timeout_and_stdin(
+            &mut sleep_cmd,
+            None,
+            Duration::from_millis(10),
+            "sleeper",
+        )
+        .expect_err("sleeping subprocess should time out");
+        let elapsed = started.elapsed();
+        assert_eq!(err, "sleeper timed out after 10ms");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "sub-second timeout should clamp polling and return promptly, took {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_wav_input_rejects_and_cleans_up_non_riff_transcoder_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("clip.webm");
+        std::fs::write(&src, b"\x1a\x45\xdf\xa3").unwrap();
+
+        let recorded_out = dir.path().join("recorded-out.txt");
+        let bogus_ffmpeg = dir.path().join("bogus-ffmpeg.sh");
+        let script = format!(
+            "#!/bin/sh\nfor last; do true; done\nprintf '%s' \"$last\" > \"{}\"\nprintf 'NOT_A_WAV_FILE_CONTENT' > \"$last\"\nexit 0\n",
+            recorded_out.display()
+        );
+        std::fs::write(&bogus_ffmpeg, script).unwrap();
+        std::fs::set_permissions(&bogus_ffmpeg, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let (resolved, guard, ready) =
+            ensure_wav_input_if_needed(&src, Some(&bogus_ffmpeg), Duration::from_secs(5));
+        assert_eq!(resolved, src);
+        assert!(guard.is_none());
+        assert!(!ready, "non-RIFF transcoder output must be rejected");
+
+        let out_path = PathBuf::from(std::fs::read_to_string(&recorded_out).unwrap());
+        assert!(
+            !out_path.exists(),
+            "non-RIFF output file must be removed when rejected"
+        );
+        assert!(
+            !out_path.parent().unwrap().exists(),
+            "isolated work dir must be removed when non-RIFF output is rejected"
+        );
     }
 }
