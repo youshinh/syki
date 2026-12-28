@@ -1159,4 +1159,121 @@ function mountTierSearchModal(opts = {}) {
   assert.strictEqual(g1.classList.contains('settings-search-miss'), false, 'clearSearchIfActive resets filter');
 }
 
+// 16. Tier override boxes treat non-inherit select, non-empty URL, or non-empty API key as customized without DEFAULT_OVERRIDE_VALUES filtering, while non-tier boxes keep DEFAULT_OVERRIDE_VALUES
+{
+  const buildOverrideModal = () => {
+    const root = makeNode('div', { classes: ['modal-card'] });
+    const paneGeneral = makeNode('div', { id: 'pane-general', classes: ['settings-pane'] });
+    const paneModel = makeNode('div', { id: 'pane-model', classes: ['settings-pane'] });
+
+    const makeTierBox = (tierPrefix, boxId) => {
+      const panel = makeNode('div', { id: `text-tier-panel-${tierPrefix}` });
+      const provSel = makeNode('select', { id: `cfg-${tierPrefix}-provider`, value: 'inherit' });
+      const box = makeNode('details', { id: boxId, classes: ['ai-override-box'] });
+      const summary = makeNode('summary');
+      const badge = makeNode('span', { classes: ['ai-override-badge'] });
+      summary.appendChild(badge);
+      const urlEl = makeNode('input', { id: `cfg-${tierPrefix}-url`, type: 'text', attrs: { type: 'text' }, value: '' });
+      const keyEl = makeNode('input', { id: `cfg-${tierPrefix}-key`, type: 'password', attrs: { type: 'password' }, value: '' });
+      box.appendChild(summary);
+      box.appendChild(urlEl);
+      box.appendChild(keyEl);
+      panel.appendChild(provSel);
+      panel.appendChild(box);
+      paneModel.appendChild(panel);
+      return { provSel, box, badge, urlEl, keyEl };
+    };
+
+    const makeNonTierBox = (prefix, defaultUrl) => {
+      const box = makeNode('details', { classes: ['ai-override-box'] });
+      const summary = makeNode('summary');
+      const badge = makeNode('span', { classes: ['ai-override-badge'] });
+      summary.appendChild(badge);
+      const urlEl = makeNode('input', { id: `cfg-${prefix}-base-url`, type: 'text', attrs: { type: 'text' }, value: defaultUrl });
+      const keyEl = makeNode('input', { id: `cfg-${prefix}-api-key`, type: 'password', attrs: { type: 'password' }, value: '' });
+      box.appendChild(summary);
+      box.appendChild(urlEl);
+      box.appendChild(keyEl);
+      paneModel.appendChild(box);
+      return { box, badge, urlEl, keyEl };
+    };
+
+    const fast = makeTierBox('fast', 'cfg-fast-override-box');
+    const thinking = makeTierBox('thinking', 'cfg-thinking-override-box');
+    const vision = makeNonTierBox('vision', 'https://generativelanguage.googleapis.com');
+    const semantic = makeNonTierBox('semantic', 'http://localhost:11434');
+    const auto = makeNonTierBox('auto', 'https://openrouter.ai/api/v1');
+
+    root.appendChild(paneGeneral);
+    root.appendChild(paneModel);
+    const doc = createDoc(root);
+    return { root, doc, fast, thinking, vision, semantic, auto };
+  };
+
+  // Preset tier overrides without separate API key stay expanded and badged Custom
+  const presetTierCases = [
+    ['gemini', 'https://generativelanguage.googleapis.com'],
+    ['ollama', 'http://localhost:11434'],
+    ['claude', 'https://openrouter.ai/api/v1'],
+    ['openrouter', 'https://openrouter.ai/api/v1'],
+    ['moonshot', 'https://api.moonshot.cn/v1'],
+    ['sakana', 'https://openrouter.ai/api/v1'],
+    ['groq', 'https://api.groq.com/openai/v1'],
+    ['custom', 'https://my-corp.openai.azure.com/openai/deployments/fast'],
+    ['custom', 'http://localhost:8000/v1'],
+  ];
+
+  for (const [provider, url] of presetTierCases) {
+    const m = buildOverrideModal();
+    m.fast.provSel.value = provider;
+    m.fast.urlEl.value = url;
+    m.thinking.provSel.value = provider;
+    m.thinking.urlEl.value = url;
+
+    SettingsCompact.refresh(m.doc);
+
+    assert.strictEqual(m.fast.box.open, true, `fast ${provider} (${url}) stays open`);
+    assert.strictEqual(m.fast.badge.textContent, 'Custom', `fast ${provider} badged Custom`);
+    assert.strictEqual(m.fast.badge.classList.contains('is-custom'), true, `fast ${provider} has is-custom`);
+    assert.strictEqual(m.thinking.box.open, true, `thinking ${provider} (${url}) stays open`);
+    assert.strictEqual(m.thinking.badge.textContent, 'Custom', `thinking ${provider} badged Custom`);
+    assert.strictEqual(m.thinking.badge.classList.contains('is-custom'), true, `thinking ${provider} has is-custom`);
+
+    // Non-tier override boxes still treat DEFAULT_OVERRIDE_VALUES as Inherited
+    assert.strictEqual(m.vision.box.open, false, 'vision default URL remains collapsed');
+    assert.strictEqual(m.vision.badge.textContent, 'Inherited', 'vision default URL badged Inherited');
+    assert.strictEqual(m.semantic.box.open, false, 'semantic default URL remains collapsed');
+    assert.strictEqual(m.semantic.badge.textContent, 'Inherited', 'semantic default URL badged Inherited');
+    assert.strictEqual(m.auto.box.open, false, 'autocomplete default URL remains collapsed');
+    assert.strictEqual(m.auto.badge.textContent, 'Inherited', 'autocomplete default URL badged Inherited');
+  }
+
+  // Inherit + empty URL + empty key => Inherited/collapsed; non-empty key or non-inherit select => Custom/open
+  {
+    const m = buildOverrideModal();
+    SettingsCompact.refresh(m.doc);
+    assert.strictEqual(m.fast.box.open, false, 'inherited empty fast box is collapsed');
+    assert.strictEqual(m.fast.badge.textContent, 'Inherited', 'inherited empty fast box badged Inherited');
+
+    // Non-inherit select alone (e.g., user picked custom before typing URL)
+    m.fast.provSel.value = 'custom';
+    SettingsCompact.refresh(m.doc);
+    assert.strictEqual(m.fast.box.open, true, 'custom fast select opens box even before URL is typed');
+    assert.strictEqual(m.fast.badge.textContent, 'Custom', 'custom fast select badged Custom');
+
+    // Inherit select + non-empty tier API key
+    m.fast.provSel.value = 'inherit';
+    m.fast.keyEl.value = 'sk-fast-only';
+    SettingsCompact.refresh(m.doc);
+    assert.strictEqual(m.fast.box.open, true, 'fast box with API key opens');
+    assert.strictEqual(m.fast.badge.textContent, 'Custom', 'fast box with API key badged Custom');
+
+    // Inherit select + Gemini URL without key (still customized for tier boxes, unlike non-tier boxes)
+    m.fast.keyEl.value = '';
+    m.fast.urlEl.value = 'https://generativelanguage.googleapis.com';
+    assert.strictEqual(SettingsCompact.isOverrideCustomized(m.fast.box, m.doc), true, 'tier URL is not filtered by DEFAULT_OVERRIDE_VALUES');
+    assert.strictEqual(SettingsCompact.isOverrideCustomized(m.vision.box, m.doc), false, 'non-tier default URL still filtered by DEFAULT_OVERRIDE_VALUES');
+  }
+}
+
 console.log('PASS: settings_compact_test.js');

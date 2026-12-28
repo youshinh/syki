@@ -114,21 +114,21 @@ pub fn format_cache_timestamp(name: &str, meta: Option<&std::fs::Metadata>) -> S
             }
         }
     }
-    if name.len() >= 17
-        && name.as_bytes()[4] == b'-'
-        && name.as_bytes()[7] == b'-'
-        && name.as_bytes()[10] == b'-'
+    let bytes = name.as_bytes();
+    if bytes.len() >= 17
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'-'
+        && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+        && bytes[8..10].iter().all(|b| b.is_ascii_digit())
+        && bytes[11..17].iter().all(|b| b.is_ascii_digit())
     {
         let y = &name[0..4];
         let m = &name[5..7];
         let d = &name[8..10];
         let t = &name[11..17];
-        if [y, m, d, t]
-            .iter()
-            .all(|s| s.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return format!("{y}/{m}/{d} {}:{}:{}", &t[0..2], &t[2..4], &t[4..6]);
-        }
+        return format!("{y}/{m}/{d} {}:{}:{}", &t[0..2], &t[2..4], &t[4..6]);
     }
     if let Some(m) = meta {
         if let Ok(modified) = m.modified() {
@@ -974,6 +974,10 @@ mod tests {
             format_cache_timestamp("2026-12-20-101500.wav", None),
             "2026/12/20 10:15:00"
         );
+        assert_eq!(
+            format_cache_timestamp("2026-12-27-101500会議.wav", None),
+            "2026/12/27 10:15:00"
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("fallback.wav");
@@ -982,13 +986,21 @@ mod tests {
         let expected_mtime: chrono::DateTime<Local> = meta.modified().unwrap().into();
         let expected_mtime_str = expected_mtime.format("%Y/%m/%d %H:%M:%S").to_string();
 
-        // Prefixed non-meeting name and malformed meeting timestamps must fall back to mtime.
+        // Prefixed non-meeting name, malformed meeting timestamps, and legacy-like names
+        // with multi-byte UTF-8 or non-digit bytes must fall back to mtime without panicking.
         for name in [
             "my-meeting-20261215-093045.wav",
             "meeting-bad.wav",
             "meeting-seg-20261215-bad.wav",
             "meeting-20261215_093045.wav",
             "meeting-あいうえお-123456.wav",
+            "2026-12-27-1会議.wav",
+            "2026-12-27-あいう.wav",
+            "2026-12-27-12会議.wav",
+            "あ1-12-27-123456.wav",
+            "2026-é-27-123456.wav",
+            "2026-12-é-123456.wav",
+            "2026-12-27-12345a",
         ] {
             assert_eq!(
                 format_cache_timestamp(name, Some(&meta)),
@@ -997,14 +1009,16 @@ mod tests {
             );
         }
 
-        // Without metadata, malformed timestamps fall back to Local::now() format.
-        let now_fallback = format_cache_timestamp("meeting-bad.wav", None);
-        assert_eq!(now_fallback.len(), 19);
-        assert_eq!(&now_fallback[4..5], "/");
-        assert_eq!(&now_fallback[7..8], "/");
-        assert_eq!(&now_fallback[10..11], " ");
-        assert_eq!(&now_fallback[13..14], ":");
-        assert_eq!(&now_fallback[16..17], ":");
+        // Without metadata, malformed timestamps (including CJK legacy names) fall back to Local::now() format.
+        for name in ["meeting-bad.wav", "2026-12-27-1会議.wav"] {
+            let now_fallback = format_cache_timestamp(name, None);
+            assert_eq!(now_fallback.len(), 19, "unexpected format for {name}");
+            assert_eq!(&now_fallback[4..5], "/");
+            assert_eq!(&now_fallback[7..8], "/");
+            assert_eq!(&now_fallback[10..11], " ");
+            assert_eq!(&now_fallback[13..14], ":");
+            assert_eq!(&now_fallback[16..17], ":");
+        }
     }
 
     #[test]
@@ -1072,6 +1086,62 @@ mod tests {
         assert!(with_legacy
             .windows(2)
             .all(|w| w[0].timestamp >= w[1].timestamp));
+    }
+
+    #[test]
+    fn list_voice_caches_handles_cjk_legacy_filenames_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = voice_cache_dir(dir.path());
+        let meetings_dir = cache_dir.join("meetings");
+        std::fs::create_dir_all(&meetings_dir).unwrap();
+
+        let root_cjk = cache_dir.join("2026-12-27-1会議.wav");
+        let sub_cjk = meetings_dir.join("2026-12-27-12会議.wav");
+        let valid_with_cjk_suffix = meetings_dir.join("2026-12-27-101500会議.wav");
+        for path in [&root_cjk, &sub_cjk, &valid_with_cjk_suffix] {
+            std::fs::write(path, b"RIFF1234WAVE").unwrap();
+        }
+
+        let expected_root_ts: chrono::DateTime<Local> = std::fs::metadata(&root_cjk)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .into();
+        let expected_sub_ts: chrono::DateTime<Local> = std::fs::metadata(&sub_cjk)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .into();
+
+        let entries = list_voice_caches(dir.path(), &[("meetings", "meeting")]);
+        assert_eq!(entries.len(), 3);
+
+        let root_entry = entries
+            .iter()
+            .find(|e| e.filename == "2026-12-27-1会議.wav")
+            .expect("missing root CJK legacy entry");
+        assert_eq!(root_entry.kind, "voice");
+        assert_eq!(
+            root_entry.timestamp,
+            expected_root_ts.format("%Y/%m/%d %H:%M:%S").to_string()
+        );
+
+        let sub_entry = entries
+            .iter()
+            .find(|e| e.filename == "2026-12-27-12会議.wav")
+            .expect("missing meetings CJK legacy entry");
+        assert_eq!(sub_entry.kind, "meeting");
+        assert_eq!(
+            sub_entry.timestamp,
+            expected_sub_ts.format("%Y/%m/%d %H:%M:%S").to_string()
+        );
+
+        let valid_entry = entries
+            .iter()
+            .find(|e| e.filename == "2026-12-27-101500会議.wav")
+            .expect("missing valid legacy entry with CJK suffix");
+        assert_eq!(valid_entry.kind, "meeting");
+        assert_eq!(valid_entry.timestamp, "2026/12/27 10:15:00");
     }
 
     #[test]
