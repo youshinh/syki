@@ -2216,10 +2216,17 @@ body.high-contrast .ai-cloud-chip {
 }
 #settings-modal .shortcuts-table td {
   height: 36px;
-  padding: 0 12px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--line-row);
   color: var(--text-main);
   vertical-align: middle;
+}
+#settings-modal .shortcut-action-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
 }
 #settings-modal .shortcuts-table tr:hover td {
   background: var(--veil-03);

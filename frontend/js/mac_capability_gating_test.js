@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { extractFunctionSource: extractFunction } = require('../../tests/helpers/source_extract.js');
-const { createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { createMockNode, createMockDocument } = require('../../tests/helpers/mock_dom.js');
 const { createSandbox, loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -102,14 +102,37 @@ async function run() {
     assert.strictEqual(messages[0].msg, I18N.en.aiBackendUnavailable);
   }
 
-  // 5. loadPlatformCapabilities consumes globalHotkey=false and hides global hotkey shortcuts
+  // 5. loadPlatformCapabilities consumes globalHotkey=false and hides global hotkey shortcuts & inline caption
   {
-    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'deferred_settings_help.js'), 'utf8');
+    const settingsModalHtml = fs.readFileSync(
+      path.join(REPO_ROOT, 'frontend', 'partials', 'settings-modal.html'),
+      'utf8'
+    );
+    assert.strictEqual(
+      settingsModalHtml.includes('shortcutGlobalSummonDesc'),
+      false,
+      'settings-modal.html must not render a detached shortcutGlobalSummonDesc footer caption'
+    );
+
     const loadSrc = extractFunction(appSrc, /async\s+function\s+loadPlatformCapabilities\s*\(/);
     const applyHotkeySrc = extractFunction(appSrc, /function\s+applyGlobalHotkeyCapabilityUI\s*\(/);
     const matchSrc = extractFunction(appSrc, /function\s+getMatchingShortcutsForGroup\s*\(/);
+    const renderSrc = extractFunction(appSrc, /function\s+renderShortcutsTable\s*\(/);
+    const groupsMatch = appSrc.match(/const\s+SHORTCUT_GROUPS\s*=\s*\[[\s\S]*?\n\s*\];/);
+    assert.ok(groupsMatch, 'SHORTCUT_GROUPS definition must exist in app.js');
+
+    const doc = createMockDocument();
+    const shortcutsListBody = doc.createElement('tbody');
+    doc.body.appendChild(shortcutsListBody);
+    const filterInput = doc.createElement('input');
+    filterInput.value = '';
+    doc.registerElement('cfg-shortcuts-filter', filterInput);
+    const shortcutsHintEl = doc.createElement('small');
+    doc.registerElement('shortcuts-hint', shortcutsHintEl);
+
     let renderCalls = 0;
     const ctx = createSandbox({
+      document: doc,
       window: {
         backend: {
           getPlatformCapabilities: async () => ({
@@ -123,28 +146,66 @@ async function run() {
       },
       platformCapabilities: { os: 'darwin', nativeImeSwitch: true, tray: true, globalHotkey: true },
       activeRecordingAction: 'globalSummon',
-      shortcutsTableDirty: false,
-      shortcutsTableRendered: true,
+      shortcutsTableDirty: true,
+      shortcutsTableRendered: false,
       config: { shortcuts: {} },
       DEFAULT_SHORTCUTS: { globalSummon: 'Cmd+Alt+M', quickCapture: 'Cmd+Shift+Q', togglePreview: 'Cmd+Shift+P' },
-      t: (k) => k,
+      t: createTranslator(I18N, 'en'),
+      getShortcutsListBody: () => shortcutsListBody,
+      formatShortcutForDisplay: (s) => s,
       applyImeGuardianCapabilityDefault: () => {},
       applyTrayCapabilityUI: () => {},
-      renderShortcutsTable: () => { renderCalls += 1; },
       console: { warn: () => {} }
-    }, `${loadSrc}\n${applyHotkeySrc}\n${matchSrc}`);
+    }, `${groupsMatch[0]}\n${loadSrc}\n${applyHotkeySrc}\n${matchSrc}\n${renderSrc}`);
     ctx.S = ctx;
+
+    // 5a. When globalHotkey=true and filter is empty, globalSummon renders its inline caption
+    ctx.renderShortcutsTable(true);
+    let descs = shortcutsListBody.querySelectorAll('small.shortcut-action-desc');
+    assert.strictEqual(descs.length, 1, 'globalSummon row must render inline description when visible');
+    assert.strictEqual(descs[0].textContent, I18N.en.shortcutGlobalSummonDesc);
+
+    // 5b. Filtering by a term in shortcutGlobalSummonDesc keeps globalSummon and its caption visible
+    filterInput.value = 'anywhere';
+    ctx.renderShortcutsTable(true);
+    descs = shortcutsListBody.querySelectorAll('small.shortcut-action-desc');
+    assert.strictEqual(descs.length, 1, 'description terms must match globalSummon in filter');
+    assert.strictEqual(descs[0].textContent, I18N.en.shortcutGlobalSummonDesc);
+
+    // 5c. Filtering to exclude globalSummon hides the inline caption
+    filterInput.value = 'togglePreview';
+    ctx.renderShortcutsTable(true);
+    descs = shortcutsListBody.querySelectorAll('small.shortcut-action-desc');
+    assert.strictEqual(descs.length, 0, 'caption must not render when filter excludes globalSummon');
+
+    // 5d. Zero-match filter renders only the empty row with no caption
+    filterInput.value = 'zzz-no-match-shortcut';
+    ctx.renderShortcutsTable(true);
+    assert.strictEqual(shortcutsListBody.querySelectorAll('small.shortcut-action-desc').length, 0);
+    assert.strictEqual(shortcutsListBody.querySelectorAll('tr.shortcut-empty-row').length, 1);
+
+    // 5e. loadPlatformCapabilities sets globalHotkey=false, re-renders table, and hides globalSummon + caption
+    filterInput.value = '';
+    const origRender = ctx.renderShortcutsTable;
+    ctx.renderShortcutsTable = (force) => {
+      renderCalls += 1;
+      return origRender(force);
+    };
     await ctx.loadPlatformCapabilities();
     assert.strictEqual(ctx.platformCapabilities.globalHotkey, false);
     assert.strictEqual(ctx.activeRecordingAction, null);
-    assert.strictEqual(ctx.shortcutsTableDirty, true);
     assert.strictEqual(renderCalls, 1);
+    assert.strictEqual(
+      shortcutsListBody.querySelectorAll('small.shortcut-action-desc').length,
+      0,
+      'caption must not render when globalHotkey capability is false'
+    );
 
     const viewGroup = {
       titleKey: 'shortcutGroupView',
       actions: [
         { key: 'togglePreview', labelKey: 'shortcutActionTogglePreview' },
-        { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon', needsBackend: 'updateGlobalShortcut', needsCapability: 'globalHotkey' },
+        { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon', descKey: 'shortcutGlobalSummonDesc', needsBackend: 'updateGlobalShortcut', needsCapability: 'globalHotkey' },
         { key: 'quickCapture', labelKey: 'shortcutActionQuickCapture', needsBackend: 'openQuickCapture', needsCapability: 'globalHotkey' }
       ]
     };
