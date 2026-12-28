@@ -68,6 +68,57 @@ export default {
       assert.equal(narrow.flexBasis, 'auto', 'print side uses flex-basis: auto at 760px width');
       assert.equal(narrow.borderLeftWidth, '0px', 'print side removes left border at 760px width');
       assert.equal(narrow.borderTopWidth, '1px', 'print side shows top border at 760px width');
+
+      t.step('short narrow viewport (320x256) scrolls .print-card vertically without clipping .print-side or overflowing horizontally');
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 256, deviceScaleFactor: 1, mobile: false });
+      const short = await s.ev(`(function () {
+        var card = document.querySelector('#print-modal .print-card');
+        var side = document.querySelector('#print-modal .print-side');
+        var paper = document.getElementById('print-paper');
+        var sideStyle = getComputedStyle(side);
+        var sideRect = side.getBoundingClientRect();
+        var paperRect = paper.getBoundingClientRect();
+        return {
+          maxHeight: sideStyle.maxHeight,
+          overflowY: sideStyle.overflowY,
+          sideTop: sideRect.top,
+          sideBottom: sideRect.bottom,
+          paperTop: paperRect.top,
+          paperBottom: paperRect.bottom,
+          paperHeight: paperRect.height,
+          sideScrollHeight: side.scrollHeight,
+          sideClientHeight: side.clientHeight,
+          cardScrollHeight: card.scrollHeight,
+          cardClientHeight: card.clientHeight,
+          cardScrollWidth: card.scrollWidth,
+          cardClientWidth: card.clientWidth,
+          docScrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth
+        };
+      })()`);
+      assert.equal(short.maxHeight, 'none', 'print side clears max-height cap at 320x256');
+      assert.equal(short.overflowY, 'visible', 'print side removes nested vertical scroll trap at 320x256');
+      assert.ok(short.paperHeight > 0, '#print-paper has non-zero height at 320x256');
+      assert.ok(
+        short.paperTop >= short.sideTop - 1 && short.paperBottom <= short.sideBottom + 1,
+        `#print-paper (${short.paperTop}..${short.paperBottom}) is not clipped inside .print-side (${short.sideTop}..${short.sideBottom}) at 320x256`
+      );
+      assert.ok(
+        short.sideScrollHeight <= short.sideClientHeight + 1,
+        `.print-side does not create a nested vertical scroll container (${short.sideScrollHeight} <= ${short.sideClientHeight}) at 320x256`
+      );
+      assert.ok(
+        short.cardScrollHeight > short.cardClientHeight,
+        `.print-card scrolls vertically (${short.cardScrollHeight} > ${short.cardClientHeight}) at 320x256`
+      );
+      assert.ok(
+        short.docScrollWidth <= short.innerWidth + 1,
+        `document has no horizontal overflow (${short.docScrollWidth} <= ${short.innerWidth}) at 320x256`
+      );
+      assert.ok(
+        short.cardScrollWidth <= short.cardClientWidth + 1,
+        `.print-card has no horizontal overflow (${short.cardScrollWidth} <= ${short.cardClientWidth}) at 320x256`
+      );
     } finally {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: s.viewport.w, height: s.viewport.h, deviceScaleFactor: 1, mobile: false });
     }
