@@ -98,7 +98,7 @@ PR / push ではワークフロー単位の `concurrency` で古い PR 実行を
   - `coldAppReadyMs`: 回帰させない（ローカル `< 600 ms`・WR `437.6 ms`、CI 上で悪化傾向を監視）
 - **復帰速度**:
   - Suspended（トレイ常駐・WebView2 保持）からの復帰: `<= 20 ms`（内部 `perf.hotkey_wake_ms = 0 ms`、CI の `syki-cli` 経由ラウンドトリップ計測は `<= 100 ms`）
-  - Detached（WebView2 破棄）からの再アタッチ: `<= 600 ms`（現在ベースライン `~340 ms`・WR `269.5 ms`）
+  - Detached（WebView2 破棄）からの再アタッチ: `<= 600 ms`（現在ベースライン `~340 ms`・WR `130.8 ms`、単発最速 `120.6 ms`）
 - **省メモリ**:
   - `attached.appPwsMb <= 15 MB`、`detached.appPwsMb <= 5 MB`（WR `0.51 MB`）
   - `attached.totalPwsMb`（WebView2 含む）を不要に増やさないこと（ベースライン `~105 MB`、CI 上限 `<= 140 MB`）
@@ -108,7 +108,7 @@ PR / push ではワークフロー単位の `concurrency` で古い PR 実行を
   - `typingP95Ms <= 30 ms`（目標 `<= 20 ms`・WR `17.50 ms`、現行 `18.69 ms`）
   - `heartbeatMaxMs <= 50 ms`（WR `18 ms`）
   - `bulkInsertMs <= 90 ms`（目標 `<= 50 ms`・WR `31.30 ms`）
-  - `findMs <= 2 ms`（WR `0.18 ms`）
+  - `findMs <= 2 ms`（WR `0.11 ms`）
   - `autotune` 総合指標: `composite` WR `0.51`、`anchorRoundtripMs` WR `0.5 ms`（`scriptMs` / `taskMs` はタイピング 40 回＋ウォームアップ 3 回の現行計測基準で評価し、`vadOvershootMs` は `perf_params.json` 下限に基づく `65.0 ms` を基準とする）
   - `onEditorInput` や `scroll` 等の高頻度イベント内に同期レイアウト計測・重い DOM 操作・同期 IPC を追加しない。
 
