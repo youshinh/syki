@@ -14,6 +14,7 @@ const DYNAMIC_I18N_KEY_ALLOWLIST = new Set([
 
 // Explicit allowlist for non-translatable technical HTML placeholders (by exact placeholder text or element id)
 export const HTML_PLACEHOLDER_ALLOWLIST = new Set([]);
+export const HTML_ARIA_LABEL_ALLOWLIST = new Set([]);
 
 // Keys that intentionally keep raw Ctrl+/Alt+ in i18n dictionaries:
 // - agentLoopStopImmediateTitle: terminal SIGINT is Ctrl+C on all platforms including macOS
@@ -124,6 +125,7 @@ export function checkI18nContract(repoRoot) {
   const legacyBrandRe = /syki::sok/i;
   const unlocalizedHtml = [];
   const unlocalizedPlaceholders = [];
+  const unlocalizedAriaLabels = [];
   const legacyBrandRefs = [];
   for (const p of htmlFiles) {
     const rel = path.relative(repoRoot, p);
@@ -160,6 +162,15 @@ export function checkI18nContract(repoRoot) {
           unlocalizedPlaceholders.push(`${rel} <${tag}${id ? ` id="${id}"` : ''} placeholder="${phVal.slice(0, 40)}">`);
         }
       }
+      const ariaMatch = /\baria-label\s*=\s*["']([^"']+)["']/i.exec(attrs);
+      if (ariaMatch && !/\bdata-i18n-aria-label\s*=/i.test(attrs)) {
+        const idMatch = /\bid\s*=\s*["']([^"']+)["']/i.exec(attrs);
+        const id = idMatch ? idMatch[1] : '';
+        const ariaVal = ariaMatch[1].trim();
+        if (ariaVal && !HTML_ARIA_LABEL_ALLOWLIST.has(ariaVal) && (!id || !HTML_ARIA_LABEL_ALLOWLIST.has(id))) {
+          unlocalizedAriaLabels.push(`${rel} <${tag}${id ? ` id="${id}"` : ''} aria-label="${ariaVal.slice(0, 40)}">`);
+        }
+      }
     }
 
     const elemRe = /<([a-zA-Z0-9-]+)([^>]*)>([^<]+)<\/\1>/g;
@@ -180,6 +191,9 @@ export function checkI18nContract(repoRoot) {
   }
   if (unlocalizedPlaceholders.length > 0) {
     issues.push(`unlocalized HTML placeholders (${unlocalizedPlaceholders.length}): ${unlocalizedPlaceholders.slice(0, 8).join(', ')}`);
+  }
+  if (unlocalizedAriaLabels.length > 0) {
+    issues.push(`unlocalized HTML aria-labels (${unlocalizedAriaLabels.length}): ${unlocalizedAriaLabels.slice(0, 8).join(', ')}`);
   }
 
   // 3a. Flag hardcoded Ctrl+/Alt+ shortcuts and legacy syki::sok literals in i18n dictionaries & frontend JS
@@ -277,6 +291,60 @@ export function checkI18nContract(repoRoot) {
   }
   if (unlocalizedAppJs.length > 0) {
     issues.push(`unlocalized app.js UI literals (${unlocalizedAppJs.length}): ${unlocalizedAppJs.slice(0, 8).join(', ')}`);
+  }
+
+  // 3b-2. Flag raw Japanese string literals in showMessage(...) calls across production frontend JS
+  const unlocalizedShowMessages = [];
+  if (fs.existsSync(jsDir)) {
+    const jsFilesForShowMsg = fs.readdirSync(jsDir).filter((f) => (
+      f.endsWith('.js') && !f.endsWith('_test.js') && f !== 'i18n.js' && f !== 'i18n_en.js' && f !== 'i18n_ja.js'
+    )).sort();
+    const featuresDirForShowMsg = path.join(jsDir, 'features');
+    if (fs.existsSync(featuresDirForShowMsg)) {
+      for (const f of fs.readdirSync(featuresDirForShowMsg).filter((n) => n.endsWith('.js') && !n.startsWith('.') && !n.endsWith('_test.js')).sort()) {
+        jsFilesForShowMsg.push(path.join('features', f));
+      }
+    }
+    const showMsgCallRe = /(?:^|[^\w$.])showMessage\s*\(/gm;
+    const strLitRe = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
+    for (const f of jsFilesForShowMsg) {
+      const strippedJs = fs.readFileSync(path.join(jsDir, f), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(^|[^:])\/\/[^\n]*/gm, '$1');
+      showMsgCallRe.lastIndex = 0;
+      let cm;
+      while ((cm = showMsgCallRe.exec(strippedJs))) {
+        const openParen = cm.index + cm[0].length - 1;
+        let depth = 1;
+        let i = openParen + 1;
+        let quote = '';
+        while (i < strippedJs.length && depth > 0) {
+          const ch = strippedJs[i];
+          if (quote) {
+            if (ch === '\\') { i += 2; continue; }
+            if (ch === quote) quote = '';
+          } else if (ch === '\'' || ch === '"' || ch === '`') {
+            quote = ch;
+          } else if (ch === '(') {
+            depth++;
+          } else if (ch === ')') {
+            depth--;
+          }
+          i++;
+        }
+        const argsSrc = strippedJs.slice(openParen + 1, Math.max(openParen + 1, i - 1));
+        strLitRe.lastIndex = 0;
+        let sm;
+        while ((sm = strLitRe.exec(argsSrc))) {
+          if (jpRe.test(sm[2])) {
+            unlocalizedShowMessages.push(`${f.replace(/\\/g, '/')}:"${sm[2].slice(0, 24)}"`);
+          }
+        }
+      }
+    }
+  }
+  if (unlocalizedShowMessages.length > 0) {
+    issues.push(`unlocalized showMessage literals (${unlocalizedShowMessages.length}): ${unlocalizedShowMessages.slice(0, 8).join(', ')}`);
   }
 
   // 3c. Targeted check for hardcoded Japanese UI literals outside UiLocale::Ja arms in quick_capture.rs

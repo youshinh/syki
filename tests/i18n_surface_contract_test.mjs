@@ -465,7 +465,37 @@ function extractFunction(src, headerRe) {
     }
   }
 
-  console.log('PASS: checkI18nContract rejects unlocalized strings, placeholders, raw shortcuts, legacy syki::sok, and unreferenced i18n keys');
+  // Unlocalized HTML aria-label without data-i18n-aria-label must fail
+  {
+    const dir = makeTempRepo({
+      indexHtml: `<div data-i18n="hello">Hello</div><div id="demo-group" role="group" aria-label="Demo controls"></div>`,
+    });
+    try {
+      const res = checkI18nContract(dir);
+      assert.equal(res.ok, false, 'unlocalized HTML aria-label must fail checkI18nContract');
+      assert.match(res.detail, /unlocalized HTML aria-labels \(1\)/);
+      assert.match(res.detail, /demo-group/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Raw Japanese literal in showMessage(...) must fail
+  {
+    const dir = makeTempRepo({
+      appJs: `const INLINE_REWRITE_PRESETS = [{ value: '/a', labelKey: 'hello', instruction: '要約' }];\nasync function refreshInlinePromptSuggestions() { return t('hello'); }\nfunction renderStatusOverflowMenu() { return t('hello'); }\nfunction onCopyEmpty() { showMessage('コピーする通知メッセージがありません', 2000); }`,
+    });
+    try {
+      const res = checkI18nContract(dir);
+      assert.equal(res.ok, false, 'raw Japanese literal in showMessage must fail checkI18nContract');
+      assert.match(res.detail, /unlocalized showMessage literals \(1\)/);
+      assert.match(res.detail, /app\.js/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('PASS: checkI18nContract rejects unlocalized strings, placeholders, aria-labels, showMessage literals, raw shortcuts, legacy syki::sok, and unreferenced i18n keys');
 }
 
 // 4. Speech catalog i18n coverage contract (Windows speech.rs & macOS speech_mac.rs -> CATALOG_I18N_KEYS + i18n_en/ja)
@@ -986,4 +1016,292 @@ function extractFunction(src, headerRe) {
     }
   }
   console.log('PASS: Diagram PNG export fallback toasts localize cleanly in EN and JA');
+}
+
+// 9. Core surfaces localization: status bar copy, table preview, outline & search line prefixes, and chrome ARIA labels
+{
+  const { loadI18n } = require('./helpers/vm_harness.js');
+  const fullI18N = loadI18n(path.join(REPO_ROOT, 'frontend', 'js'));
+  const jpRe = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
+
+  function makeFullTranslator(lang) {
+    return (key, vars) => {
+      let s = (fullI18N[lang] && fullI18N[lang][key]) || key;
+      if (vars && typeof vars === 'object') {
+        for (const [k, v] of Object.entries(vars)) {
+          s = s.split(`{${k}}`).join(String(v));
+        }
+      }
+      return s;
+    };
+  }
+
+  // 9a. Status bar copy actions: empty-message toast & Copy All Status Info prefixes (EN & JA)
+  {
+    const marker = '// Status Bar Context Menu Actions';
+    const startIdx = appSrc.indexOf(marker);
+    assert.ok(startIdx >= 0, 'Status Bar Context Menu Actions section must exist in app.js');
+    const ifStart = appSrc.indexOf('if (statusContextMenu', startIdx);
+    const openBrace = appSrc.indexOf('{', ifStart);
+    let depth = 0;
+    let endIdx = -1;
+    for (let i = openBrace; i < appSrc.length; i++) {
+      if (appSrc[i] === '{') depth++;
+      else if (appSrc[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          endIdx = i + 1;
+          break;
+        }
+      }
+    }
+    assert.ok(endIdx > openBrace, 'Status Bar Context Menu Actions block must be balanced');
+    const blockSrc = appSrc.slice(ifStart, endIdx);
+
+    for (const lang of ['en', 'ja']) {
+      const t = makeFullTranslator(lang);
+      const shown = [];
+      const copied = [];
+      const btnCopyMsg = makeNode('button', 'stat-ctx-copy-message');
+      const btnCopyAll = makeNode('button', 'stat-ctx-copy-all-info');
+      const statMessage = makeNode('span', 'stat-message');
+      const statCursor = makeNode('span', 'stat-cursor');
+      const statChars = makeNode('span', 'stat-chars');
+      const statSelection = makeNode('span', 'stat-selection');
+      const statEncoding = makeNode('span', 'stat-encoding');
+      const statAutosave = makeNode('span', 'stat-autosave');
+
+      statCursor.textContent = t('lineCol', { line: 3, col: 7 });
+      statChars.textContent = t('charCount', { count: 42 });
+      statEncoding.textContent = 'UTF-8';
+      statAutosave.textContent = t('statAutosaveOn');
+
+      const byIdMap = {
+        'stat-ctx-copy-message': btnCopyMsg,
+        'stat-ctx-copy-all-info': btnCopyAll,
+        'stat-cursor': statCursor,
+        'stat-chars': statChars,
+        'stat-selection': statSelection,
+        'stat-encoding': statEncoding,
+        'stat-autosave': statAutosave,
+      };
+      const ctx = {
+        statusContextMenu: makeNode('div', 'status-context-menu'),
+        statMessage,
+        document: { getElementById: (id) => byIdMap[id] || null },
+        hideAllContextMenus: () => {},
+        copyTextToClipboard: async (txt) => { copied.push(txt); },
+        showMessage: (msg, ms) => { shown.push({ msg, ms }); },
+        dismissFloatingToast: () => {},
+        toastSeq: 0,
+        lastNonInteractiveToast: null,
+        t,
+      };
+      vm.runInNewContext(blockSrc, ctx);
+
+      // Empty message branch emits localized toast
+      await btnCopyMsg.onclick();
+      assert.equal(shown.length, 1, `${lang}: empty copy emits one toast`);
+      assert.equal(shown[0].msg, fullI18N[lang].statCtxNoMessage);
+      if (lang === 'en') {
+        assert.ok(!jpRe.test(shown[0].msg), `EN empty status copy toast must not contain Japanese: ${shown[0].msg}`);
+      }
+
+      // Copy All Status Info uses localized Encoding and Message prefixes
+      statMessage.textContent = lang === 'ja' ? '保存完了' : 'Saved';
+      await btnCopyAll.onclick();
+      assert.equal(copied.length, 1, `${lang}: copy all writes clipboard once`);
+      assert.ok(copied[0].includes(t('statCtxEncodingPrefix', { value: 'UTF-8' })), `${lang}: localized encoding prefix`);
+      assert.ok(copied[0].includes(t('statCtxMessagePrefix', { value: statMessage.textContent })), `${lang}: localized message prefix`);
+      if (lang === 'ja') {
+        assert.ok(!copied[0].includes('Encoding:'), `JA copy all must not leak English Encoding prefix: ${copied[0]}`);
+        assert.ok(!copied[0].includes('Message:'), `JA copy all must not leak English Message prefix: ${copied[0]}`);
+      }
+    }
+    console.log('PASS: status bar copy empty toast and copy-all prefixes localize cleanly in EN and JA');
+  }
+
+  // 9b. Table preview resizer tooltips, pagination button, fallback without SykiI18n, and language-switch refresh
+  {
+    const tpSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'table_preview.js'), 'utf8');
+    const platSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'platform.js'), 'utf8');
+    const i18nRuntimeSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'i18n.js'), 'utf8');
+
+    const makeTablePane = () => {
+      const resizers = [];
+      const moreBtns = [];
+      const pane = {
+        _html: '',
+        classList: { remove: () => {}, add: () => {} },
+        set innerHTML(html) {
+          this._html = html;
+          resizers.length = 0;
+          moreBtns.length = 0;
+          for (const m of html.matchAll(/<span class="tp-resizer"[^>]*data-i18n-title="([^"]+)"[^>]*title="([^"]*)"/g)) {
+            resizers.push({ title: m[2], dataset: { i18nTitle: m[1] } });
+          }
+          for (const m of html.matchAll(/<button[^>]*class="tp-more-btn"[^>]*>([^<]*)<\/button>/g)) {
+            moreBtns.push({ textContent: m[1] });
+          }
+        },
+        get innerHTML() { return this._html; },
+        get firstElementChild() {
+          return {
+            querySelector: (sel) => (sel === '.tp-more-btn' ? (moreBtns[0] ? { addEventListener: () => {} } : null) : null),
+          };
+        },
+        querySelectorAll: (sel) => {
+          if (sel === '.tp-resizer[data-i18n-title]') return resizers;
+          if (sel === '.tp-more-btn') return moreBtns;
+          return [];
+        },
+      };
+      return { pane, resizers, moreBtns };
+    };
+
+    const bigCsv = Array.from({ length: 505 }, (_, i) => `a${i},b${i}`).join('\n');
+
+    // Isolated fallback when window.SykiI18n is absent
+    {
+      const sandbox = { window: {}, document: { documentElement: { lang: 'en' } } };
+      sandbox.window = sandbox;
+      sandbox.globalThis = sandbox;
+      vm.runInNewContext(`${platSrc}\n${tpSrc}`, sandbox);
+      const { pane, resizers, moreBtns } = makeTablePane();
+      sandbox.TablePreview.renderTablePreview(bigCsv, pane, { id: 't-fallback', path: 'data.csv' });
+      assert.equal(resizers.length, 2);
+      assert.equal(resizers[0].title, 'Drag to resize / Double-click to fit');
+      assert.equal(resizers[0].dataset.i18nTitle, 'tablePreviewResizerTitle');
+      assert.equal(moreBtns.length, 1);
+      assert.equal(moreBtns[0].textContent, 'Load next 500 rows');
+    }
+
+    // With SykiI18n: EN -> JA -> EN language switch updates open table preview
+    {
+      const docEl = { lang: 'en' };
+      const { pane, resizers, moreBtns } = makeTablePane();
+      const sandbox = {
+        document: {
+          documentElement: docEl,
+          querySelectorAll: (sel) => pane.querySelectorAll(sel),
+        },
+        I18N: fullI18N,
+      };
+      sandbox.window = sandbox;
+      sandbox.globalThis = sandbox;
+      vm.runInNewContext(`${platSrc}\n${i18nRuntimeSrc}\n${tpSrc}`, sandbox);
+
+      sandbox.TablePreview.renderTablePreview(bigCsv, pane, { id: 't-live', path: 'data.csv' });
+      assert.equal(resizers[0].title, fullI18N.en.tablePreviewResizerTitle);
+      assert.equal(moreBtns[0].textContent, fullI18N.en.tablePreviewLoadMoreRows.replace('{count}', '500'));
+
+      docEl.lang = 'ja';
+      sandbox.TablePreview.refreshLanguage();
+      assert.equal(resizers[0].title, fullI18N.ja.tablePreviewResizerTitle);
+      assert.equal(moreBtns[0].textContent, fullI18N.ja.tablePreviewLoadMoreRows.replace('{count}', '500'));
+
+      docEl.lang = 'en';
+      sandbox.TablePreview.refreshLanguage();
+      assert.equal(resizers[0].title, fullI18N.en.tablePreviewResizerTitle);
+      assert.equal(moreBtns[0].textContent, fullI18N.en.tablePreviewLoadMoreRows.replace('{count}', '500'));
+    }
+
+    // Verify applyLanguage in app.js invokes TablePreview.refreshLanguage()
+    const applyLangSrc = extractFunction(appSrc, /function\s+applyLanguage\s*\(/);
+    assert.ok(applyLangSrc.includes('TablePreview.refreshLanguage'), 'applyLanguage must call TablePreview.refreshLanguage()');
+    console.log('PASS: table preview tooltips, pagination button, fallback, and language switch verified');
+  }
+
+  // 9c. Heading outline & workspace search match line prefixes (EN & JA, consistent with lineCol)
+  {
+    const buildHeadingsSrc = extractFunction(appSrc, /function\s+buildQuickPickHeadingItems\s*\(/);
+    const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'search_workbench.js'), 'utf8');
+    assert.ok(
+      searchSrc.includes("<span class=\"scraps-match-line\">${escapeHtml(t('lineNumberShort', { line: lines }))}</span>"),
+      'search_workbench.js must render match line numbers via lineNumberShort'
+    );
+
+    for (const lang of ['en', 'ja']) {
+      const t = makeFullTranslator(lang);
+      const expectedPrefix = fullI18N[lang].lineCol.split('{line}')[0];
+      assert.ok(
+        fullI18N[lang].lineNumberShort.startsWith(expectedPrefix),
+        `${lang}: lineNumberShort (${fullI18N[lang].lineNumberShort}) must match lineCol prefix (${expectedPrefix})`
+      );
+
+      const ctx = {
+        window: {
+          DocOutline: {
+            parseHeadings: () => [{ level: 2, line: 12, slug: 'intro', text: 'Intro' }],
+            filterHeadings: (hs) => hs,
+          },
+        },
+        getOutlineSourceContent: () => '## Intro',
+        quickPickHeadingCache: { source: null, headings: null },
+        jumpToHeading: () => {},
+        t,
+      };
+      const items = vm.runInNewContext(`${buildHeadingsSrc}\nbuildQuickPickHeadingItems('');`, ctx);
+      assert.equal(items.length, 1);
+      assert.equal(items[0].desc, `H2 · ${t('lineNumberShort', { line: 12 })}`);
+      assert.equal(t('lineNumberShort', { line: '3–5' }), lang === 'ja' ? '行 3–5' : 'Ln 3–5');
+    }
+    console.log('PASS: heading outline and search match line prefixes localize consistently in EN and JA');
+  }
+
+  // 9d. Core chrome ARIA labels resolve via translateDomSubtree in EN and JA
+  {
+    const translateSubtreeSrc = extractFunction(appSrc, /function\s+translateDomSubtree\s*\(/);
+    const expectedAriaBindings = [
+      { file: 'frontend/index.html', id: 'tabs-list', key: 'tabsListAriaLabel' },
+      { file: 'frontend/index.html', id: 'tabs-list-right', key: 'tabsListRightAriaLabel' },
+      { file: 'frontend/index.html', className: 'rec-split', key: 'voiceSplitTitle' },
+      { file: 'frontend/index.html', className: 'rec-stop', key: 'voiceStopTitle' },
+      { file: 'frontend/partials/encoding-popover.html', id: 'encoding-popover', key: 'encodingPopoverTitle' },
+      { file: 'frontend/partials/print-modal.html', id: 'print-orientation', key: 'printOrientation' },
+      { file: 'frontend/partials/print-modal.html', id: 'print-margin', key: 'printMargin' },
+      { file: 'frontend/partials/help-menu.html', id: 'help-menu', key: 'helpTitle' },
+      { file: 'frontend/partials/scraps-search-modal.html', id: 'scraps-search-mode', key: 'scrapsModeLabel' },
+    ];
+
+    const nodes = expectedAriaBindings.map((spec) => {
+      const html = fs.readFileSync(path.join(REPO_ROOT, spec.file), 'utf8');
+      const needle = spec.id ? `id="${spec.id}"` : `class="${spec.className}"`;
+      const idx = html.indexOf(needle);
+      assert.ok(idx >= 0, `${spec.file}: missing ${needle}`);
+      const tagStart = html.lastIndexOf('<', idx);
+      const tagEnd = html.indexOf('>', idx);
+      const tagText = html.slice(tagStart, tagEnd + 1);
+      const ariaKeyMatch = /\bdata-i18n-aria-label\s*=\s*["']([^"']+)["']/.exec(tagText);
+      const ariaValMatch = /\baria-label\s*=\s*["']([^"']+)["']/.exec(tagText);
+      assert.ok(ariaKeyMatch, `${spec.file} (${needle}) must have data-i18n-aria-label`);
+      assert.equal(ariaKeyMatch[1], spec.key, `${spec.file} (${needle}) data-i18n-aria-label mismatch`);
+      assert.ok(ariaValMatch, `${spec.file} (${needle}) must keep fallback aria-label`);
+      return {
+        spec,
+        node: makeNode('div', spec.id || spec.className, {
+          'aria-label': ariaValMatch[1],
+          'data-i18n-aria-label': ariaKeyMatch[1],
+        }),
+      };
+    });
+
+    const root = {
+      getAttribute: () => null,
+      querySelectorAll: (sel) => (sel === '[data-i18n-aria-label]' ? nodes.map((n) => n.node) : []),
+    };
+
+    for (const lang of ['en', 'ja']) {
+      const t = makeFullTranslator(lang);
+      vm.runInNewContext(`${translateSubtreeSrc}\ntranslateDomSubtree(root, false);`, { root, t });
+      for (const { spec, node } of nodes) {
+        assert.equal(
+          node.getAttribute('aria-label'),
+          fullI18N[lang][spec.key],
+          `${lang}: ${spec.file} (${spec.id || spec.className}) aria-label must match ${spec.key}`
+        );
+      }
+    }
+    console.log('PASS: core chrome ARIA labels localize cleanly via translateDomSubtree in EN and JA');
+  }
 }
