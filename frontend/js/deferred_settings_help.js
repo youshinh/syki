@@ -1056,7 +1056,13 @@
     if (scrapDirEl) {
       scrapDirEl.value = (S.config.scraps && S.config.scraps.scrapDir) || '~/Documents/syki-sok/scraps';
     }
-    if (ctrl) ctrl.open();
+    const beforeBaseline = options && typeof options === 'object' && typeof options.beforeBaseline === 'function'
+      ? options.beforeBaseline
+      : null;
+    if (ctrl) {
+      if (beforeBaseline) ctrl.open({ beforeBaseline });
+      else ctrl.open();
+    }
     setAiSetupIntentUi(null);
     if (initialTab) {
       switchSettingsTab(initialTab);

@@ -520,7 +520,7 @@
       }
     }
 
-    function open() {
+    function open(openOptions) {
       const els = deps.getElements ? deps.getElements() : {};
       const {
         settingsModal,
@@ -785,6 +785,17 @@
         );
         return shown || tabBtnGeneral || null;
       };
+
+      const beforeBaseline = openOptions && typeof openOptions === 'object' && typeof openOptions.beforeBaseline === 'function'
+        ? openOptions.beforeBaseline
+        : null;
+      if (beforeBaseline) {
+        try {
+          beforeBaseline();
+        } catch (e) {
+          // Caller callback errors must not prevent baseline capture or dirty UI sync.
+        }
+      }
 
       if (settingsModal) {
         if (win && win.A11y && typeof win.A11y.registerDialog === 'function') {

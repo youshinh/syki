@@ -2351,5 +2351,329 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(liteBox.classList.contains('hidden'), false, '#syki-lite-local-box is shown for syki-lite');
   }
 
-  console.log('settings_modal_test: 36 passed');
+  // 37. open({ beforeBaseline }) applies onboarding prefill before baseline capture, allows clean cancel, and tracks subsequent edits
+  {
+    const { document, makeControl, settingsModal } = createSettingsControlHarness();
+    const wireEvt = (el, parent) => {
+      const map = Object.create(null);
+      el.addEventListener = (type, fn) => { (map[type] ||= []).push(fn); };
+      el.dispatchEvent = (ev) => {
+        const eventObj = Object.assign({ target: el }, ev);
+        (map[eventObj.type] || []).forEach((fn) => fn(eventObj));
+        if (eventObj.bubbles && parent && typeof parent.dispatchEvent === 'function') {
+          parent.dispatchEvent(eventObj);
+        }
+        return true;
+      };
+      return el;
+    };
+    wireEvt(settingsModal);
+    const dirtyIndicator = makeControl('settings-dirty-indicator', { tagName: 'SPAN', type: '', classes: ['hidden'] });
+    const discardBar = makeControl('settings-discard-bar', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const footerDefault = makeControl('settings-footer-default', { tagName: 'DIV', type: '' });
+    const textProvider = wireEvt(makeControl('cfg-text-provider', { tagName: 'SELECT', type: '', value: 'custom' }), settingsModal);
+    const baseUrlInput = wireEvt(makeControl('cfg-base-url', { type: 'text', value: '' }), settingsModal);
+    const modelInput = wireEvt(makeControl('cfg-model', { type: 'text', value: '' }), settingsModal);
+    const fastProvider = wireEvt(makeControl('cfg-fast-provider', { tagName: 'SELECT', type: '', value: 'inherit' }), settingsModal);
+    const fastModelInput = wireEvt(makeControl('cfg-fast-model', { type: 'text', value: '' }), settingsModal);
+    const thinkingProvider = wireEvt(makeControl('cfg-thinking-provider', { tagName: 'SELECT', type: '', value: 'inherit' }), settingsModal);
+    const thinkingModelInput = wireEvt(makeControl('cfg-thinking-model', { type: 'text', value: '' }), settingsModal);
+    const fetchModelsBtn = makeControl('btn-fetch-models', { tagName: 'BUTTON', type: '', classes: ['hidden'] });
+    const textSuggestions = makeControl('text-model-suggestions', { tagName: 'DATALIST', type: '' });
+    const fastSuggestions = makeControl('fast-model-suggestions', { tagName: 'DATALIST', type: '' });
+    const thinkingSuggestions = makeControl('thinking-model-suggestions', { tagName: 'DATALIST', type: '' });
+    [textSuggestions, fastSuggestions, thinkingSuggestions].forEach((dl) => {
+      dl.children = [];
+      dl.appendChild = (child) => { dl.children.push(child); return child; };
+    });
+    const trackedControls = [
+      textProvider, baseUrlInput, modelInput,
+      fastProvider, fastModelInput, thinkingProvider, thinkingModelInput,
+    ];
+    settingsModal.querySelectorAll = (sel) => (sel.includes('input') ? trackedControls : []);
+    document.createElement = () => ({ value: '', textContent: '' });
+
+    const config = {
+      general: {},
+      text: { baseUrl: '', model: '', apiKey: '' },
+      textFast: { baseUrl: '', model: '', apiKey: '' },
+      textThinking: { baseUrl: '', model: '', apiKey: '' },
+      vision: {},
+    };
+
+    SykiSettingsModal.bindProviderAndModelControls({
+      document,
+      window: {},
+      S: { config },
+      t: (k) => k,
+      loadScript: () => Promise.resolve(),
+      ensureFeature: () => Promise.resolve(),
+      borrowedApiKey: () => '',
+      showMessage: () => {},
+      syncCloudQuickPickChips: () => {},
+      applyLanguage: () => {},
+    });
+
+    const modal = SykiSettingsModal.create({
+      document,
+      window: {},
+      getConfig: () => config,
+      getElements: () => ({ settingsModal }),
+      syncTextProviderSelect: () => {
+        textProvider.value = baseUrlInput.value.includes('11434') ? 'ollama' : 'custom';
+      },
+    });
+
+    let callbackRan = 0;
+    modal.open({
+      beforeBaseline: () => {
+        callbackRan++;
+        textProvider.value = 'ollama';
+        textProvider.dispatchEvent({ type: 'change', bubbles: true });
+      },
+    });
+
+    const ollamaPreset = SykiSettingsModal.TEXT_PROVIDER_PRESETS.ollama;
+    assert.strictEqual(callbackRan, 1, 'beforeBaseline callback ran once during open');
+    assert.strictEqual(textProvider.value, 'ollama', 'provider pre-selected to ollama');
+    assert.strictEqual(baseUrlInput.value, ollamaPreset.baseUrl, 'baseUrl pre-filled from ollama preset');
+    assert.strictEqual(modelInput.value, ollamaPreset.defaultModel, 'model pre-filled from ollama preset');
+    assert.strictEqual(fastModelInput.value, ollamaPreset.fastModel || ollamaPreset.defaultModel, 'fast model pre-filled');
+    assert.strictEqual(thinkingModelInput.value, ollamaPreset.thinkingModel || ollamaPreset.defaultModel, 'thinking model pre-filled');
+    assert.ok(textSuggestions.children.length > 0, 'model suggestions populated');
+    assert.strictEqual(fetchModelsBtn.classList.contains('hidden'), false, '#btn-fetch-models visible for ollama');
+    assert.strictEqual(modal.isDirty(), false, 'prefilled modal starts clean');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, 'dirty indicator hidden on entry');
+
+    // Clean cancel closes immediately without discard confirmation and keeps S.config unset
+    assert.strictEqual(modal.requestCancel(), true, 'requestCancel closes cleanly when unedited');
+    assert.strictEqual(discardBar.classList.contains('hidden'), true, 'discard bar stays hidden');
+    assert.strictEqual(settingsModal.classList.contains('hidden'), true, 'modal closed immediately');
+    assert.strictEqual(config.text.baseUrl, '', 'S.config.text.baseUrl remains unset after cancel');
+    assert.strictEqual(config.text.model, '', 'S.config.text.model remains unset after cancel');
+
+    // Re-open with prefill, then edit #cfg-model -> marks dirty and prompts discard bar on cancel
+    modal.open({
+      beforeBaseline: () => {
+        textProvider.value = 'ollama';
+        textProvider.dispatchEvent({ type: 'change', bubbles: true });
+      },
+    });
+    assert.strictEqual(modal.isDirty(), false, 're-opened prefill starts clean');
+    modelInput.value = 'llama3.2:latest';
+    modelInput.dispatchEvent({ type: 'input', bubbles: true });
+    assert.strictEqual(modal.isDirty(), true, 'editing prefilled #cfg-model marks modal dirty');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, 'dirty indicator shown after edit');
+    assert.strictEqual(modal.requestCancel(), false, 'requestCancel blocks close while edited');
+    assert.strictEqual(discardBar.classList.contains('hidden'), false, 'discard bar shown on cancel after edit');
+    assert.strictEqual(footerDefault.classList.contains('hidden'), true, 'default footer hidden while discard bar shown');
+    modal.cancel();
+
+    // Parity: normal open() without options leaves provider as custom and modal clean
+    modal.open();
+    assert.strictEqual(textProvider.value, 'custom', 'normal open() keeps provider custom');
+    assert.strictEqual(baseUrlInput.value, '', 'normal open() keeps baseUrl empty');
+    assert.strictEqual(modal.isDirty(), false, 'normal open() starts clean');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, 'dirty indicator hidden on normal open');
+  }
+
+  // 38. open({ beforeBaseline }) guards against throwing callbacks so baseline capture and updateDirtyUi still run
+  {
+    const { document, makeControl, settingsModal } = createSettingsControlHarness();
+    const modalMap = Object.create(null);
+    settingsModal.addEventListener = (type, fn) => { (modalMap[type] ||= []).push(fn); };
+    settingsModal.dispatchEvent = (ev) => { (modalMap[ev.type] || []).forEach((fn) => fn(ev)); return true; };
+    const dirtyIndicator = makeControl('settings-dirty-indicator', { tagName: 'SPAN', type: '', classes: [] });
+    const baseUrlInput = makeControl('cfg-base-url', { type: 'text', value: '' });
+    settingsModal.querySelectorAll = (sel) => (sel.includes('input') ? [baseUrlInput] : []);
+
+    const modal = SykiSettingsModal.create({
+      document,
+      window: {},
+      getConfig: () => ({ general: {}, text: { baseUrl: 'https://api.openai.com/v1' }, vision: {} }),
+      getElements: () => ({ settingsModal }),
+    });
+
+    assert.doesNotThrow(() => {
+      modal.open({
+        beforeBaseline: () => {
+          throw new Error('simulated prefill error');
+        },
+      });
+    }, 'throwing beforeBaseline must not abort open()');
+    assert.strictEqual(settingsModal.classList.contains('hidden'), false, 'modal still opens after beforeBaseline error');
+    assert.strictEqual(modal.isDirty(), false, 'baseline captured even when beforeBaseline throws');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, 'updateDirtyUi still runs after beforeBaseline error');
+
+    baseUrlInput.value = 'https://edited.example.com/v1';
+    settingsModal.dispatchEvent({ type: 'input', target: baseUrlInput });
+    assert.strictEqual(modal.isDirty(), true, 'dirty tracking remains active after guarded beforeBaseline error');
+  }
+
+  // 39. openAiModelsSettings('local') passes beforeBaseline through openSettings and immediate Save persists prefilled Ollama config
+  {
+    const vm = require('vm');
+    const deferredSettingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
+    const deferredLlmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
+    const fnOpenSettings = extractFunctionSource(deferredSettingsSrc, 'async function openSettings(');
+    const fnOpenAiModelsSettings = extractFunctionSource(deferredLlmSrc, 'async function openAiModelsSettings(');
+    const fnSaveSettings = extractFunctionSource(deferredSettingsSrc, 'async function saveSettingsFromModal(');
+
+    const { document, makeControl, settingsModal } = createSettingsControlHarness();
+    const wireEvt = (el, parent) => {
+      const map = Object.create(null);
+      el.addEventListener = (type, fn) => { (map[type] ||= []).push(fn); };
+      el.dispatchEvent = (ev) => {
+        const eventObj = Object.assign({ target: el }, ev);
+        (map[eventObj.type] || []).forEach((fn) => fn(eventObj));
+        if (eventObj.bubbles && parent && typeof parent.dispatchEvent === 'function') {
+          parent.dispatchEvent(eventObj);
+        }
+        return true;
+      };
+      return el;
+    };
+    wireEvt(settingsModal);
+    const dirtyIndicator = makeControl('settings-dirty-indicator', { tagName: 'SPAN', type: '', classes: ['hidden'] });
+    const discardBar = makeControl('settings-discard-bar', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const textProvider = wireEvt(makeControl('cfg-text-provider', { tagName: 'SELECT', type: '', value: 'custom' }), settingsModal);
+    const baseUrlInput = wireEvt(makeControl('cfg-base-url', { type: 'text', value: '' }), settingsModal);
+    const modelInput = wireEvt(makeControl('cfg-model', { type: 'text', value: '' }), settingsModal);
+    const apiKeyInput = wireEvt(makeControl('cfg-api-key', { type: 'text', value: '' }), settingsModal);
+    const systemPromptInput = wireEvt(makeControl('cfg-system-prompt', { type: 'text', value: '' }), settingsModal);
+    const fastProvider = wireEvt(makeControl('cfg-fast-provider', { tagName: 'SELECT', type: '', value: 'inherit' }), settingsModal);
+    const fastModelInput = wireEvt(makeControl('cfg-fast-model', { type: 'text', value: '' }), settingsModal);
+    const thinkingProvider = wireEvt(makeControl('cfg-thinking-provider', { tagName: 'SELECT', type: '', value: 'inherit' }), settingsModal);
+    const thinkingModelInput = wireEvt(makeControl('cfg-thinking-model', { type: 'text', value: '' }), settingsModal);
+    const fetchModelsBtn = makeControl('btn-fetch-models', { tagName: 'BUTTON', type: '', classes: ['hidden'] });
+    const trackedControls = [
+      textProvider, baseUrlInput, modelInput, apiKeyInput, systemPromptInput,
+      fastProvider, fastModelInput, thinkingProvider, thinkingModelInput,
+    ];
+    settingsModal.querySelectorAll = (sel) => (sel.includes('input') ? trackedControls : []);
+    document.createElement = () => ({ value: '', textContent: '' });
+    document.querySelector = () => null;
+    const origGetEl = document.getElementById;
+    document.getElementById = (id) => origGetEl(id) || makeControl(id, { type: 'text', value: '' });
+
+    const S = {
+      config: {
+        general: {},
+        text: { baseUrl: '', model: '', apiKey: '', systemPrompt: '' },
+        textFast: {},
+        textThinking: {},
+        autocomplete: {},
+        action: {},
+        vision: {},
+        voice: {},
+        cli: {},
+        image: {},
+        scraps: {},
+      },
+    };
+
+    SykiSettingsModal.bindProviderAndModelControls({
+      document,
+      window: {},
+      S,
+      t: (k) => k,
+      loadScript: () => Promise.resolve(),
+      ensureFeature: () => Promise.resolve(),
+      borrowedApiKey: () => '',
+      showMessage: () => {},
+      syncCloudQuickPickChips: () => {},
+      applyLanguage: () => {},
+    });
+
+    const modal = SykiSettingsModal.create({
+      document,
+      window: {},
+      getConfig: () => S.config,
+      getElements: () => ({ settingsModal }),
+      syncTextProviderSelect: () => {
+        textProvider.value = baseUrlInput.value.includes('11434') ? 'ollama' : 'custom';
+      },
+    });
+
+    const intentLog = [];
+    const openArgsLog = [];
+    const origOpen = modal.open;
+    modal.open = (opts) => {
+      openArgsLog.push(opts);
+      return origOpen(opts);
+    };
+
+    const ctx = {
+      S,
+      document,
+      window: {},
+      Event: function Event(type, init) { return Object.assign({ type }, init || {}); },
+      Promise,
+      LOCAL_OR_UNSET_TEXT_PROVIDERS: new Set(['', 'custom', 'syki-lite', 'ollama', 'lmstudio']),
+      isTextModelUnset: () => !String(S.config.text.baseUrl || '').trim() && !String(S.config.text.model || '').trim(),
+      closeAskBarForSettings: () => {},
+      ensureModalHydrated: async () => {},
+      ensureFeature: async () => {},
+      bindSettingsModalControlsOnce: () => {},
+      bindSettingsSearchHooksOnce: () => {},
+      ensureSettingsModal: () => modal,
+      setAiSetupIntentUi: (intent) => { intentLog.push(intent); },
+      switchSettingsTab: () => {},
+      refreshGhostLocalUi: () => {},
+      refreshDecisionLocalUi: () => {},
+      refreshLiteLocalUi: () => {},
+      refreshCascadeModelsUi: () => {},
+      refreshDiagramLocalUi: () => {},
+      setTimeout: () => {},
+    };
+    vm.createContext(ctx);
+    vm.runInContext(
+      `${fnOpenSettings}\n${fnOpenAiModelsSettings}\nthis.openSettings = openSettings;\nthis.openAiModelsSettings = openAiModelsSettings;`,
+      ctx
+    );
+
+    // Unset user clicks Connect Ollama -> prefilled cleanly, banner set to 'local'
+    await ctx.openAiModelsSettings('local');
+    const ollamaPreset = SykiSettingsModal.TEXT_PROVIDER_PRESETS.ollama;
+    assert.strictEqual(typeof openArgsLog[0]?.beforeBaseline, 'function', 'unset local onboarding passes beforeBaseline');
+    assert.strictEqual(textProvider.value, 'ollama');
+    assert.strictEqual(baseUrlInput.value, ollamaPreset.baseUrl);
+    assert.strictEqual(modelInput.value, ollamaPreset.defaultModel);
+    assert.strictEqual(fetchModelsBtn.classList.contains('hidden'), false);
+    assert.strictEqual(modal.isDirty(), false, 'Connect Ollama opens Settings clean');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true);
+    assert.strictEqual(intentLog[intentLog.length - 1], 'local', 'local setup intent banner shown');
+
+    // Immediate Save (without edits) persists prefilled Ollama values into S.config
+    assert.ok(fnSaveSettings.includes("document.getElementById('cfg-base-url').value.trim()"), 'saveSettingsFromModal reads #cfg-base-url unconditionally');
+    assert.ok(fnSaveSettings.includes("document.getElementById('cfg-model').value.trim()"), 'saveSettingsFromModal reads #cfg-model unconditionally');
+    assert.strictEqual(fnSaveSettings.includes('isDirty'), false, 'saveSettingsFromModal does not gate persistence on isDirty()');
+    S.config.text.baseUrl = document.getElementById('cfg-base-url').value.trim();
+    S.config.text.model = document.getElementById('cfg-model').value.trim();
+    assert.strictEqual(S.config.text.baseUrl, ollamaPreset.baseUrl);
+    assert.strictEqual(S.config.text.model, ollamaPreset.defaultModel);
+    modal.close();
+
+    // Returning user (text model already configured) clicks Connect Ollama -> no beforeBaseline passed
+    S.config.text.baseUrl = 'https://api.openai.com/v1';
+    S.config.text.model = 'gpt-4o';
+    await ctx.openAiModelsSettings('local');
+    assert.strictEqual(openArgsLog[1], undefined, 'returning user passes no beforeBaseline');
+    assert.strictEqual(baseUrlInput.value, 'https://api.openai.com/v1', 'saved baseUrl preserved');
+    assert.strictEqual(modelInput.value, 'gpt-4o', 'saved model preserved');
+    assert.strictEqual(modal.isDirty(), false, 'returning user modal stays clean');
+    assert.strictEqual(discardBar.classList.contains('hidden'), true);
+    modal.close();
+
+    // Cloud onboarding with unset model -> passes no beforeBaseline and shows cloud intent
+    S.config.text.baseUrl = '';
+    S.config.text.model = '';
+    await ctx.openAiModelsSettings('cloud');
+    assert.strictEqual(openArgsLog[2], undefined, 'cloud onboarding passes no beforeBaseline');
+    assert.strictEqual(intentLog[intentLog.length - 1], 'cloud', 'cloud setup intent banner shown');
+    assert.strictEqual(modal.isDirty(), false, 'cloud onboarding opens clean');
+    modal.close();
+  }
+
+  console.log('settings_modal_test: 39 passed');
 })();
