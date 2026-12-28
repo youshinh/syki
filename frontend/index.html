@@ -168,7 +168,7 @@
            second page's, shown only for the view with two note pages (app.js syncStripMode). Nothing in a strip may be renamed: tests, flows and the manual use these ids. -->
       <div id="tab-index-left" class="tab-index" data-side="left" data-syki-part="tabs">
         <div id="tabs-scroll">
-          <div id="tabs-list" role="list" aria-label="Tabs"></div>
+          <div id="tabs-list" role="list" aria-label="Tabs" data-i18n-aria-label="tabsListAriaLabel"></div>
         </div>
         <div class="tab-index-foot">
           <button id="btn-new-tab" class="tab-index-btn" data-i18n-title="newTabTitle" title="New Tab (Ctrl+N)">
@@ -201,7 +201,7 @@
       </div>
       <div id="tab-index-right" class="tab-index" data-side="right" data-syki-part="tabs" hidden>
         <div id="tabs-scroll-right">
-          <div id="tabs-list-right" role="list" aria-label="Tabs of the right page"></div>
+          <div id="tabs-list-right" role="list" aria-label="Tabs of the right page" data-i18n-aria-label="tabsListRightAriaLabel"></div>
         </div>
       </div>
 
@@ -251,7 +251,7 @@
       </div>
       <div class="status-right">
         <!-- Every item on the right is a real <button> (a 24px target, in the Tab order). The AI item (status_ai.js) groups Text prediction / Suggestions / Voice tidy-up behind one popover and says which model answers. -->
-        <div id="stat-recording" class="clickable-badge recording-status hidden" role="group" title="Recording. Click to stop (Esc discards)" data-i18n-title="voiceStatusTitle"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label"></span><span class="rec-time"></span><span class="rec-mode"></span><span class="rec-warn"></span><button type="button" class="rec-split" aria-label="Split and continue" data-i18n-title="voiceSplitTitle"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg></button><button type="button" class="rec-stop" aria-label="Stop" data-i18n-title="voiceStopTitle"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button></div>
+        <div id="stat-recording" class="clickable-badge recording-status hidden" role="group" title="Recording. Click to stop (Esc discards)" data-i18n-title="voiceStatusTitle"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label"></span><span class="rec-time"></span><span class="rec-mode"></span><span class="rec-warn"></span><button type="button" class="rec-split" aria-label="Split and continue" data-i18n-aria-label="voiceSplitTitle" data-i18n-title="voiceSplitTitle"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg></button><button type="button" class="rec-stop" aria-label="Stop" data-i18n-aria-label="voiceStopTitle" data-i18n-title="voiceStopTitle"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button></div>
         <span id="stat-plugin-pill" class="plugin-status-pill hidden" role="status" aria-live="polite"><button type="button" id="stat-plugin-review-btn" class="clickable-badge plugin-status-review-btn"><span class="plugin-status-dot" aria-hidden="true"></span><span id="stat-plugin-pill-text"></span></button><button type="button" id="stat-plugin-dismiss-btn" class="plugin-status-dismiss-btn" data-i18n-title="pluginPillDismiss" data-i18n-aria-label="pluginPillDismiss" title="Dismiss plugin review notice" aria-label="Dismiss plugin review notice">✕</button></span>
         <button type="button" id="stat-tasks" class="clickable-badge hidden" aria-haspopup="dialog" aria-expanded="false" aria-controls="running-tasks-panel" data-i18n-title="taskListTitle" title="Task list (Alt+T)"><span class="task-badge-spinner"></span><span id="stat-tasks-count">Running: 0</span></button>
         <button type="button" id="stat-high-contrast" class="clickable-badge status-high-contrast status-action-secondary hidden" aria-pressed="false" data-i18n-title="statHighContrastTooltip" title="High Contrast mode is off (Click to toggle)">High Contrast: OFF</button>

@@ -173,6 +173,31 @@
     return s == null ? '' : String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  function translateText(key, fallback, params) {
+    const i18n = global && global.SykiI18n;
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate(key, { fallback, params });
+    }
+    let out = String(fallback != null ? fallback : key);
+    if (params && typeof params === 'object') {
+      const keys = Object.keys(params);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (params[k] === undefined) continue;
+        out = out.split('{' + k + '}').join(String(params[k]));
+      }
+    }
+    return out;
+  }
+
+  function getResizerTitle() {
+    return translateText('tablePreviewResizerTitle', 'Drag to resize / Double-click to fit');
+  }
+
+  function getLoadMoreRowsLabel() {
+    return translateText('tablePreviewLoadMoreRows', 'Load next {count} rows', { count: DEFAULT_CHUNK_ROWS });
+  }
+
   function buildRowsHtml(rows, colCount, startRowNumber) {
     const out = new Array(rows.length);
     for (let r = 0; r < rows.length; r++) {
@@ -223,13 +248,14 @@
   function syncHeaderCols(theadRow, colCount) {
     if (!theadRow) return;
     const existing = theadRow.children.length - 1;
+    const resizerTitle = escapeHtml(getResizerTitle());
     for (let c = existing; c < colCount; c++) {
       const th = document.createElement('th');
       const parityClass = c % 2 === 0 ? 'tp-col-even' : 'tp-col-odd';
       th.className = `tp-col-hdr ${parityClass}`;
       th.setAttribute('scope', 'col');
       th.dataset.col = String(c);
-      th.innerHTML = `<span class="tp-col-label">${columnLabel(c)}</span><span class="tp-resizer" data-col="${c}" title="Drag to resize / Double-click to fit"></span>`;
+      th.innerHTML = `<span class="tp-col-label">${columnLabel(c)}</span><span class="tp-resizer" data-col="${c}" data-i18n-title="tablePreviewResizerTitle" title="${resizerTitle}"></span>`;
       theadRow.appendChild(th);
     }
   }
@@ -341,20 +367,21 @@
 
     const colTags = [`<col class="tp-col-rownum" style="width:${ROWNUM_COL_WIDTH}px;">`];
     const headTags = ['<th class="tp-corner" scope="col"></th>'];
+    const resizerTitle = escapeHtml(getResizerTitle());
     for (let c = 0; c < parsed.colCount; c++) {
       const parityClass = c % 2 === 0 ? 'tp-col-even' : 'tp-col-odd';
       colTags.push(`<col style="width:${widths[c]}px;">`);
       headTags.push(
         `<th class="tp-col-hdr ${parityClass}" scope="col" data-col="${c}">` +
         `<span class="tp-col-label">${columnLabel(c)}</span>` +
-        `<span class="tp-resizer" data-col="${c}" title="Drag to resize / Double-click to fit"></span>` +
+        `<span class="tp-resizer" data-col="${c}" data-i18n-title="tablePreviewResizerTitle" title="${resizerTitle}"></span>` +
         `</th>`
       );
     }
 
     const bodyHtml = buildRowsHtml(parsed.rows, parsed.colCount, 1);
     const moreHtml = parsed.truncated
-      ? `<div class="tp-more-bar"><button type="button" class="tp-more-btn">Load next ${DEFAULT_CHUNK_ROWS} rows</button></div>`
+      ? `<div class="tp-more-bar"><button type="button" class="tp-more-btn">${escapeHtml(getLoadMoreRowsLabel())}</button></div>`
       : '';
 
     targetPane.innerHTML =
@@ -502,6 +529,21 @@
     };
   }
 
+  function refreshLanguage(root) {
+    const scope = root || (typeof document !== 'undefined' ? document : null);
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    const resizerTitle = getResizerTitle();
+    const resizers = scope.querySelectorAll('.tp-resizer[data-i18n-title]');
+    for (let i = 0; i < resizers.length; i++) {
+      resizers[i].title = resizerTitle;
+    }
+    const loadMoreLabel = getLoadMoreRowsLabel();
+    const moreBtns = scope.querySelectorAll('.tp-more-btn');
+    for (let i = 0; i < moreBtns.length; i++) {
+      moreBtns[i].textContent = loadMoreLabel;
+    }
+  }
+
   const api = {
     detectDelimiter,
     isTableDocument,
@@ -510,7 +552,8 @@
     computeInitialWidths,
     buildRowsHtml,
     renderTablePreview,
-    expandAllRowsForPrint
+    expandAllRowsForPrint,
+    refreshLanguage
   };
 
   global.TablePreview = api;

@@ -224,9 +224,14 @@
     previewImageBlocked: "Image blocked for security",
     previewImageUnsavedRelative: "Save note to preview relative image",
     previewImageLoadFailed: "Image could not be loaded",
+    tablePreviewResizerTitle: "Drag to resize / Double-click to fit",
+    tablePreviewLoadMoreRows: "Load next {count} rows",
+    tabsListAriaLabel: "Tabs",
+    tabsListRightAriaLabel: "Tabs of the right page",
 
     // Status Bar
     lineCol: "Ln {line}, Col {col}",
+    lineNumberShort: "Ln {line}",
     charCount: "Chars: {count}", // not "{count} chars": t() has no plural form, and "1 chars" is wrong
     selectionCount: "(Sel: {count})",
     llmProcessing: "AI working... (typing enabled)",
@@ -1192,7 +1197,10 @@
     statCtxClearMessage: "Clear Status Message",
     statCtxOpenTasks: "View Running Tasks",
     statCtxMessageCopied: "Status message copied to clipboard!",
+    statCtxNoMessage: "No status message to copy",
     statCtxAllInfoCopied: "Status info copied to clipboard!",
+    statCtxEncodingPrefix: "Encoding: {value}",
+    statCtxMessagePrefix: "Message: {value}",
     languageLabel: "Language:",
     restoreSessionLabel: "Restore open tabs & unsaved notes on startup",
     splitViewOnStartupLabel: "Launch in 2-pane split view by default",

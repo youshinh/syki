@@ -545,7 +545,7 @@
           <div class="scraps-match-item ${isSelected}" data-idx="${idx}"${heading}>
             <div class="scraps-match-header">
               <span class="scraps-match-file">${escapeHtml(displayFile)}</span>
-              <span class="scraps-match-line">Ln ${lines}</span>
+              <span class="scraps-match-line">${escapeHtml(t('lineNumberShort', { line: lines }))}</span>
             </div>
             <div class="scraps-match-snippet">${escapeHtml(previewText)}</div>
           </div>

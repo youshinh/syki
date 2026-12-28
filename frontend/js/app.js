@@ -938,6 +938,9 @@
     if (typeof syncInlinePromptBadgeA11y === 'function') syncInlinePromptBadgeA11y();
     if (typeof updateCliFilterBarModeUI === 'function') updateCliFilterBarModeUI();
     if (typeof updatePluginStatusPill === 'function') updatePluginStatusPill();
+    if (typeof window !== 'undefined' && window.TablePreview && typeof window.TablePreview.refreshLanguage === 'function') {
+      window.TablePreview.refreshLanguage();
+    }
     if (window.SykiFeatureRegistry) window.SykiFeatureRegistry.emitLanguageChange({ lang, deferHiddenModals, bootInitializing });
     if (typeof refreshPluginsHub === 'function' && document.getElementById('plugins-list')) {
       refreshPluginsHub();
@@ -12840,7 +12843,7 @@
     return filtered.map((h) => ({
       id: `heading_${h.line}_${h.slug}`,
       title: h.text,
-      desc: `H${h.level} · Ln ${h.line}`,
+      desc: `H${h.level} · ${t('lineNumberShort', { line: h.line })}`,
       headingLevel: h.level,
       iconHtml: `<span class="quick-pick-heading-badge">H${h.level}</span>`,
       action: () => jumpToHeading(h)
@@ -16207,7 +16210,7 @@
         if (tab && tab.path && window.backend && window.backend.showInFileExplorer) {
           window.backend.showInFileExplorer(tab.path);
         } else if (!tab || !tab.path) {
-          showMessage(t('noteNotSavedOnDisk') || 'ノートがまだディスクに保存されていません', 3000, { important: true });
+          showMessage(t('noteNotSavedOnDisk'), 3000, { important: true });
         }
       };
     }
@@ -16226,7 +16229,7 @@
           await copyTextToClipboard(msgText);
           showMessage(t('statCtxMessageCopied') || 'Status message copied!', 2500);
         } else {
-          showMessage('コピーする通知メッセージがありません', 2000);
+          showMessage(t('statCtxNoMessage'), 2000);
         }
       };
     }
@@ -16242,7 +16245,14 @@
         const auto = document.getElementById('stat-autosave') ? document.getElementById('stat-autosave').textContent : '';
         const msg = statMessage ? statMessage.textContent.trim() : '';
 
-        const fullInfo = [cur, chars, sel, `Encoding: ${enc}`, auto, msg ? `Message: ${msg}` : '']
+        const fullInfo = [
+          cur,
+          chars,
+          sel,
+          t('statCtxEncodingPrefix', { value: enc }),
+          auto,
+          msg ? t('statCtxMessagePrefix', { value: msg }) : ''
+        ]
           .filter(Boolean)
           .join(' | ');
 
