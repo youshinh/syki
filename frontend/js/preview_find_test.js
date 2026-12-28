@@ -487,18 +487,19 @@ function createMockDocument() {
   assert.ok(panelsCss.includes('.find-count.is-error') && panelsCss.includes('pointer-events: auto') && panelsCss.includes('cursor: help'), 'panels.css styles hoverable .find-count.is-error');
   assert.ok(panelsCss.includes('.find-input-wrap input[aria-invalid="true"]') && panelsCss.includes('var(--status-error)'), 'panels.css styles invalid #find-input border');
 
-  // Verify replaceOne and replaceAll use getActivePaneTarget, expandReplacement, and refresh live preview
+  // Verify runReplaceOperation, replaceOne, and replaceAll use getActivePaneTarget, expandReplacement, and refresh live preview
+  const runReplaceMatch = appJs.match(/async function runReplaceOperation\([\s\S]*?\n  \}/);
   const replaceOneMatch = appJs.match(/async function replaceOne\(\)[\s\S]*?\n  \}/);
   const replaceAllMatch = appJs.match(/async function replaceAll\(\)[\s\S]*?\n  \}/);
+  assert.ok(runReplaceMatch, 'runReplaceOperation is async');
   assert.ok(replaceOneMatch, 'replaceOne is async');
   assert.ok(replaceAllMatch, 'replaceAll is async');
-  assert.ok(replaceOneMatch[0].includes('await togglePreview()'), 'replaceOne exits preview mode');
-  assert.ok(replaceAllMatch[0].includes('await togglePreview()'), 'replaceAll exits preview mode');
-  assert.ok(replaceOneMatch[0].includes('getActivePaneTarget()'), 'replaceOne uses getActivePaneTarget');
-  assert.ok(replaceAllMatch[0].includes('getActivePaneTarget()'), 'replaceAll uses getActivePaneTarget');
+  assert.ok(replaceOneMatch[0].includes('runReplaceOperation('), 'replaceOne delegates to runReplaceOperation');
+  assert.ok(replaceAllMatch[0].includes('runReplaceOperation('), 'replaceAll delegates to runReplaceOperation');
+  assert.ok(runReplaceMatch[0].includes('await togglePreview()'), 'runReplaceOperation exits preview mode');
+  assert.ok(runReplaceMatch[0].includes('getActivePaneTarget()'), 'runReplaceOperation uses getActivePaneTarget');
   assert.ok(replaceOneMatch[0].includes('expandReplacement('), 'replaceOne expands regex replacement groups');
-  assert.ok(replaceOneMatch[0].includes('debouncedLivePreview()'), 'replaceOne refreshes live preview');
-  assert.ok(replaceAllMatch[0].includes('debouncedLivePreview()'), 'replaceAll refreshes live preview');
+  assert.ok(runReplaceMatch[0].includes('debouncedLivePreview()'), 'runReplaceOperation refreshes live preview');
 
   // Verify invalid regex tooltip helpers and closeFindBar preview focus restoration
   const setErrMatch = appJs.match(/function setFindCountRegexError\([\s\S]*?\n  \}/);
@@ -511,8 +512,7 @@ function createMockDocument() {
     setErrMatch[0].includes("'aria-invalid', 'true'"),
     'setFindCountRegexError sets localized title, aria-label, is-error, and aria-invalid'
   );
-  assert.ok(replaceOneMatch[0].includes('setFindCountRegexError('), 'replaceOne surfaces regex errors via setFindCountRegexError');
-  assert.ok(replaceAllMatch[0].includes('setFindCountRegexError('), 'replaceAll surfaces regex errors via setFindCountRegexError');
+  assert.ok(runReplaceMatch[0].includes('setFindCountRegexError('), 'runReplaceOperation surfaces regex errors via setFindCountRegexError');
   const closeFindMatch = appJs.match(/function closeFindBar\(\)[\s\S]*?\n  \}/);
   assert.ok(closeFindMatch && closeFindMatch[0].includes('clearFindCountError()'), 'closeFindBar clears error tooltip');
   assert.ok(closeFindMatch && closeFindMatch[0].includes('previewPane.focus()'), 'closeFindBar restores focus to previewPane in preview mode');
@@ -535,8 +535,7 @@ function createMockDocument() {
   assert.ok(exitPreviewMatch && exitPreviewMatch[0].includes('await togglePreview()') && exitPreviewMatch[0].includes("activePane = 'primary'"), 'exitPreviewFindForReplace handles full preview and split side preview');
   const openFindMatch = appJs.match(/async function openFindBar\([\s\S]*?\n  \}/);
   assert.ok(openFindMatch && openFindMatch[0].includes('exitPreviewFindForReplace()'), 'openFindBar routes replace through exitPreviewFindForReplace');
-  assert.ok(replaceOneMatch[0].includes('exitPreviewFindForReplace()'), 'replaceOne routes through exitPreviewFindForReplace');
-  assert.ok(replaceAllMatch[0].includes('exitPreviewFindForReplace()'), 'replaceAll routes through exitPreviewFindForReplace');
+  assert.ok(runReplaceMatch[0].includes('exitPreviewFindForReplace()'), 'runReplaceOperation routes through exitPreviewFindForReplace');
 
   // Verify renderPreview clears preview highlights
   const renderPreviewMatch = appJs.match(/async function renderPreview\(\)[\s\S]*?\n  \}/);
@@ -585,6 +584,7 @@ function createMockDocument() {
     'function closeFindBar(',
     'async function toggleReplaceRow(',
     'function searchMatches(',
+    'async function runReplaceOperation(',
     'async function replaceOne(',
     'async function replaceAll(',
   ].map((s) => extractFn(appJs, s)).join('\n\n');

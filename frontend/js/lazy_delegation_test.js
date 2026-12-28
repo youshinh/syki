@@ -68,14 +68,18 @@ assert.ok(searchMatch, 'searchMatches function missing');
 assert.ok(searchMatch[0].includes("ensureFeature('search')"), 'searchMatches must guard with ensureFeature(\'search\')');
 assert.ok(searchMatch[0].includes('window.FindReplaceEngine'), 'searchMatches must delegate to window.FindReplaceEngine');
 
+const runReplaceMatch = appSrc.match(/async\s+function\s+runReplaceOperation\s*\([\s\S]*?\n  \}/);
+assert.ok(runReplaceMatch, 'runReplaceOperation function missing');
+assert.ok(runReplaceMatch[0].includes("ensureFeature('search')"), 'runReplaceOperation must guard with ensureFeature(\'search\')');
+assert.ok(runReplaceMatch[0].includes('window.FindReplaceEngine'), 'runReplaceOperation must delegate to window.FindReplaceEngine');
+
 const replaceOneMatch = appSrc.match(/function\s+replaceOne\s*\([\s\S]*?\n  \}/);
 assert.ok(replaceOneMatch, 'replaceOne function missing');
-assert.ok(replaceOneMatch[0].includes("ensureFeature('search')"), 'replaceOne must guard with ensureFeature(\'search\')');
+assert.ok(replaceOneMatch[0].includes('runReplaceOperation('), 'replaceOne must delegate to runReplaceOperation');
 
 const replaceAllMatch = appSrc.match(/function\s+replaceAll\s*\([\s\S]*?\n  \}/);
 assert.ok(replaceAllMatch, 'replaceAll function missing');
-assert.ok(replaceAllMatch[0].includes("ensureFeature('search')"), 'replaceAll must guard with ensureFeature(\'search\')');
-assert.ok(replaceAllMatch[0].includes('window.FindReplaceEngine'), 'replaceAll must delegate to window.FindReplaceEngine');
+assert.ok(replaceAllMatch[0].includes('runReplaceOperation('), 'replaceAll must delegate to runReplaceOperation');
 
 // 5. Line operations must guard with ensureFeature('editorTools') and delegate to window.LineOperations
 for (const fnName of ['executeMoveLine', 'executeDuplicateLine', 'executeDeleteLine']) {
