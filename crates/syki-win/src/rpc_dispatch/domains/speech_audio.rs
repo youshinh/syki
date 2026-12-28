@@ -155,12 +155,13 @@ fn handle_retry_voice_cache_async(state: &CoreState, req: &RpcRequest) -> RpcRes
     let task_guard = state.acquire_task_guard();
     std::thread::spawn(move || {
         let _task_guard = task_guard;
-        let outcome = speech::transcribe_cached_file_outcome_with_config(
+        let mut outcome = speech::transcribe_cached_file_outcome_with_config(
             &data_dir,
             Path::new(cache_path.trim()),
             &voice_cfg,
             true,
         );
+        speech::apply_cloud_refinement_for_config_json(&data_dir, &voice_cfg, &mut outcome);
         if let Some(tx) = sender {
             tx(RpcEvent {
                 topic: "voice:result".to_string(),

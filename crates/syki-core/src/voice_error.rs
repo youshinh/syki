@@ -422,6 +422,7 @@ pub fn build_voice_result_payload(
     cache_path: &str,
     refine_err: &str,
     refine_error_code: Option<&str>,
+    refine_applied: bool,
     failed_chunks: Option<&[usize]>,
 ) -> Value {
     let sanitized_error = sanitize_error_line(error, DEFAULT_ERROR_MAX_CHARS);
@@ -446,12 +447,16 @@ pub fn build_voice_result_payload(
         None
     };
 
+    let effective_refine_applied =
+        refine_applied && sanitized_refine_err.is_empty() && effective_refine_code.is_none();
+
     let mut payload = json!({
         "reqId": req_id,
         "text": text,
         "error": sanitized_error,
         "cachePath": cache_path,
-        "refineErr": sanitized_refine_err
+        "refineErr": sanitized_refine_err,
+        "refineApplied": effective_refine_applied
     });
     if effective_no_speech {
         payload["noSpeech"] = json!(true);
@@ -761,11 +766,13 @@ mod tests {
             "",
             "",
             None,
+            false,
             None,
         );
         assert_eq!(no_speech["errorCode"], SPEECH_NO_SPEECH);
         assert_eq!(no_speech["noSpeech"], json!(true));
         assert_eq!(no_speech["error"], NO_SPEECH_ERROR_MSG);
+        assert_eq!(no_speech["refineApplied"], json!(false));
         assert!(no_speech.get("refineErrorCode").is_none());
 
         let cloud_err = build_voice_result_payload(
@@ -777,10 +784,12 @@ mod tests {
             "/tmp/a.wav",
             "推敲が5秒以内に終わりませんでした (Bearer tok_1234567890)",
             None,
+            true,
             Some(&[1, 2]),
         );
         assert_eq!(cloud_err["errorCode"], SPEECH_CLOUD_AUTH);
         assert_eq!(cloud_err["refineErrorCode"], SPEECH_REFINE_TIMEOUT);
+        assert_eq!(cloud_err["refineApplied"], json!(false));
         assert_eq!(cloud_err["failedChunks"], json!([1, 2]));
         let err_str = cloud_err["error"].as_str().unwrap();
         assert!(!err_str.contains('\n'));
@@ -788,10 +797,29 @@ mod tests {
         let ref_str = cloud_err["refineErr"].as_str().unwrap();
         assert!(!ref_str.contains("tok_1234567890"));
 
-        let ok = build_voice_result_payload("req-3", "hello", "", None, false, "", "", None, None);
+        let ok = build_voice_result_payload(
+            "req-3", "hello", "", None, false, "", "", None, false, None,
+        );
         assert!(ok.get("errorCode").is_none());
         assert!(ok.get("refineErrorCode").is_none());
         assert!(ok.get("noSpeech").is_none());
+        assert_eq!(ok["refineApplied"], json!(false));
+
+        let refined = build_voice_result_payload(
+            "req-4",
+            "- 議事録の要点をまとめる",
+            "",
+            None,
+            false,
+            "",
+            "",
+            None,
+            true,
+            None,
+        );
+        assert_eq!(refined["refineApplied"], json!(true));
+        assert_eq!(refined["refineErr"], "");
+        assert!(refined.get("refineErrorCode").is_none());
     }
 
     #[test]

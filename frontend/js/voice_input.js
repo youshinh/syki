@@ -1939,7 +1939,7 @@
   // ---- __onVoiceResult callback + rescue click handling ----------------------------------------
 
   // refineErr: the reason the second stage failed ("" = it worked or was not asked for). text is then the
-  // transcript as spoken. meta: optional structured metadata { noSpeech, errorCode, refineErrorCode } or boolean noSpeech.
+  // transcript as spoken. meta: optional structured metadata { noSpeech, errorCode, refineErrorCode, refineApplied } or boolean noSpeech.
   global.__onVoiceResult = function (reqId, text, err, cachePath, refineErr, meta) {
     // The answer to a bar's voice button goes into that bar's box, not into the note (js/bar_voice.js).
     if (typeof global.__barVoiceHandle === 'function' && global.__barVoiceHandle(reqId, text, err, meta)) return;
@@ -1960,9 +1960,10 @@
     const prevCache = getCacheEntry(id);
     const prevPartial = (prevCache && prevCache.partial) || '';
     const original = markerReplacement(id);
+    const refineApplied = m.refineApplied === true;
     const refineInput = refineErrorCode ? { code: refineErrorCode, message: refineErr || '' } : refineErr;
     const formattedRefineErr = (refineErr || refineErrorCode) ? formatVoiceError(refineInput, { bridge: bridge }) : '';
-    const editFailed = !!(formattedRefineErr && original);
+    const editFailed = !!(original && (!refineApplied || formattedRefineErr));
     const trimmedText = String(text || '').trim();
     const inferredCode = (!errorCode && err) ? resolveVoiceErrorCode(err, { bridge: bridge }) : '';
     const explicitNoSpeech = meta === true || m.noSpeech === true || errorCode === 'SPEECH_NO_SPEECH' || inferredCode === 'SPEECH_NO_SPEECH';
@@ -2050,7 +2051,12 @@
       dropInflight(id);
       clearCacheEntry(id);
       hideRescuePill(id);
-      if (formattedRefineErr) toast(bridge, editFailed ? 'voiceEditFailed' : 'voiceRefineFailed', { error: formattedRefineErr }, ERROR_TOAST_MS);
+      if (editFailed) {
+        const editErr = formattedRefineErr || formatVoiceError({ code: 'SPEECH_REFINE_FAILED', message: '' }, { bridge: bridge });
+        toast(bridge, 'voiceEditFailed', { error: editErr }, ERROR_TOAST_MS);
+      } else if (formattedRefineErr) {
+        toast(bridge, 'voiceRefineFailed', { error: formattedRefineErr }, ERROR_TOAST_MS);
+      }
     }
   };
 

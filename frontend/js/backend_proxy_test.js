@@ -515,6 +515,28 @@ async function run() {
         refineErr: ''
       }
     });
+    wv.emit({
+      topic: 'voice:result',
+      payload: {
+        reqId: 'voice_ok03',
+        text: '- 議事録の要点をまとめる',
+        error: '',
+        cachePath: '',
+        refineErr: '',
+        refineApplied: true
+      }
+    });
+    wv.emit({
+      topic: 'voice:result',
+      payload: {
+        reqId: 'voice_truthy',
+        text: 'raw',
+        error: '',
+        cachePath: '',
+        refineErr: '',
+        refineApplied: 'true'
+      }
+    });
 
     assert.deepStrictEqual(voiceCalls, [
       {
@@ -523,7 +545,7 @@ async function run() {
         err: '話し声が検出されませんでした',
         cachePath: '',
         refineErr: '',
-        meta: { noSpeech: true, errorCode: 'SPEECH_NO_SPEECH', refineErrorCode: '' }
+        meta: { noSpeech: true, errorCode: 'SPEECH_NO_SPEECH', refineErrorCode: '', refineApplied: false }
       },
       {
         reqId: 'voice_ref',
@@ -531,7 +553,7 @@ async function run() {
         err: '',
         cachePath: '',
         refineErr: 'timed out',
-        meta: { noSpeech: false, errorCode: '', refineErrorCode: 'SPEECH_REFINE_TIMEOUT' }
+        meta: { noSpeech: false, errorCode: '', refineErrorCode: 'SPEECH_REFINE_TIMEOUT', refineApplied: false }
       },
       {
         reqId: 'voice_ok02',
@@ -539,7 +561,23 @@ async function run() {
         err: '',
         cachePath: '',
         refineErr: '',
-        meta: { noSpeech: false, errorCode: '', refineErrorCode: '' }
+        meta: { noSpeech: false, errorCode: '', refineErrorCode: '', refineApplied: false }
+      },
+      {
+        reqId: 'voice_ok03',
+        text: '- 議事録の要点をまとめる',
+        err: '',
+        cachePath: '',
+        refineErr: '',
+        meta: { noSpeech: false, errorCode: '', refineErrorCode: '', refineApplied: true }
+      },
+      {
+        reqId: 'voice_truthy',
+        text: 'raw',
+        err: '',
+        cachePath: '',
+        refineErr: '',
+        meta: { noSpeech: false, errorCode: '', refineErrorCode: '', refineApplied: false }
       }
     ]);
     backend.__dispose();
