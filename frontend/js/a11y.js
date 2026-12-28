@@ -510,8 +510,10 @@
 
   function canFocusNode(node, doc) {
     if (!node || (doc && node === doc.body)) return false;
-    if (node.disabled || node.isConnected === false || typeof node.focus !== 'function') return false;
-    if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('hidden')) return false;
+    if (node.disabled || node.hidden || node.isConnected === false || typeof node.focus !== 'function') return false;
+    for (let cur = node; cur && cur !== doc && cur !== (doc && doc.body); cur = cur.parentElement || cur.parentNode) {
+      if (cur.hidden || (cur.classList && typeof cur.classList.contains === 'function' && cur.classList.contains('hidden'))) return false;
+    }
     if (typeof node.getBoundingClientRect === 'function' && !isVisible(node)) return false;
     return true;
   }

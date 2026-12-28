@@ -6266,6 +6266,27 @@ console.log('a11y_test: all assertions passed');
       );
       console.log('PASS: hidden #cfg-theme, span.form-group-label, swatch aria-labels, bubbling change, and arrow-key navigation verified.');
     }
+
+    // A11y.canFocusNode hidden and ancestor .hidden checks
+    {
+      const { createMockDocument } = require('../../tests/helpers/mock_dom.js');
+      const doc = createMockDocument();
+      const parentBox = createMockNode('div', doc, { id: 'box' });
+      const btnA = createMockNode('button', doc, { id: 'btn-a' });
+      parentBox.appendChild(btnA);
+      doc.body.appendChild(parentBox);
+
+      assert.strictEqual(A11y.canFocusNode(btnA, doc), true);
+      btnA.hidden = true;
+      assert.strictEqual(A11y.canFocusNode(btnA, doc), false, 'canFocusNode rejects node.hidden === true');
+      btnA.hidden = false;
+      parentBox.classList.add('hidden');
+      assert.strictEqual(A11y.canFocusNode(btnA, doc), false, 'canFocusNode rejects node inside .hidden ancestor');
+      parentBox.classList.remove('hidden');
+      assert.strictEqual(A11y.canFocusNode(btnA, doc), true);
+
+      console.log('PASS: A11y.canFocusNode hidden/ancestor checks verified.');
+    }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);
