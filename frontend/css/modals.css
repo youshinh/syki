@@ -1179,6 +1179,57 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   .print-error-panel { padding: 12px 16px; }
 }
 
+/* Short-viewport reflow (WCAG 2.2 SC 1.4.10, C31/C32): scroll the entire Print card with a sticky footer */
+@media (max-height: 420px) {
+  .print-card {
+    height: auto;
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    scroll-padding-bottom: 64px;
+  }
+
+  .print-card .modal-header {
+    height: auto;
+    min-height: 36px;
+    padding: 4px var(--modal-pad-x);
+  }
+
+  .print-body {
+    flex-direction: column;
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .print-stage {
+    flex: 0 0 auto;
+    min-height: 150px;
+    height: 150px;
+    overflow-y: auto;
+  }
+
+  .print-side {
+    flex: 0 0 auto;
+    max-height: none;
+    overflow-y: visible;
+    border-left: 0;
+    border-top: 1px solid var(--border-color);
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .print-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    min-height: 0;
+    padding: 6px var(--modal-pad-x);
+    gap: 4px 8px;
+    background: var(--sheet);
+  }
+}
+
 /* Domain-split modal & overlay rules (extracted from style.css) */
 .modal.hidden {
   content-visibility: hidden;

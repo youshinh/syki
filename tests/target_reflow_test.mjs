@@ -548,6 +548,53 @@ assert.match(
     'modals.css @media (max-width: 760px) must stack .print-body and restyle .print-side'
   );
 
+  // @media (max-height: 420px) Print short-viewport reflow must come after @media (max-width: 760px)
+  const printShortMediaIdx = cleanModals.search(/@media\s*\(max-height:\s*420px\)\s*\{\s*\.print-card\s*\{/);
+  assert.ok(
+    printShortMediaIdx > printMediaIdx,
+    'modals.css must define @media (max-height: 420px) Print short-viewport reflow after @media (max-width: 760px)'
+  );
+  // Extract the exact @media (max-height: 420px) block for Print modal by balanced braces
+  let depth = 0;
+  let printShortBlockEnd = -1;
+  for (let i = cleanModals.indexOf('{', printShortMediaIdx); i < cleanModals.length; i++) {
+    if (cleanModals[i] === '{') depth++;
+    else if (cleanModals[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        printShortBlockEnd = i + 1;
+        break;
+      }
+    }
+  }
+  assert.ok(printShortBlockEnd > printShortMediaIdx, 'modals.css Print @media (max-height: 420px) block must have balanced braces');
+  const printShortBlock = cleanModals.slice(printShortMediaIdx, printShortBlockEnd);
+  assert.match(
+    printShortBlock,
+    /\.print-card\s*\{[^}]*height:\s*auto[^}]*max-height:\s*calc\(100vh\s*-\s*16px\)[^}]*max-height:\s*calc\(100dvh\s*-\s*16px\)[^}]*overflow-x:\s*hidden[^}]*overflow-y:\s*auto[^}]*scroll-padding-bottom:/s,
+    'modals.css Print @media (max-height: 420px) must make .print-card a vertical scroll container with scroll-padding-bottom'
+  );
+  assert.match(
+    printShortBlock,
+    /\.print-body\s*\{[^}]*flex-direction:\s*column[^}]*flex:\s*0\s+0\s+auto[^}]*overflow:\s*visible/s,
+    'modals.css Print @media (max-height: 420px) must stack .print-body with flex: 0 0 auto and overflow: visible'
+  );
+  assert.match(
+    printShortBlock,
+    /\.print-stage\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*min-height:\s*150px[^}]*overflow-y:\s*auto/s,
+    'modals.css Print @media (max-height: 420px) must keep .print-stage non-collapsing with vertical scroll support'
+  );
+  assert.match(
+    printShortBlock,
+    /\.print-side\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*max-height:\s*none[^}]*overflow-y:\s*visible[^}]*border-left:\s*0[^}]*border-top:\s*1px\s+solid\s+var\(--border-color\)/s,
+    'modals.css Print @media (max-height: 420px) must clear max-height: none and overflow-y: visible on .print-side'
+  );
+  assert.match(
+    printShortBlock,
+    /\.print-footer\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*background:\s*var\(--sheet\)/s,
+    'modals.css Print @media (max-height: 420px) must pin .print-footer as a sticky footer'
+  );
+
   // Orphaned Print modal selectors must no longer live in style.css, while shared switch rules remain
   for (const sel of ['.print-hint', '.print-meta', '.print-summary', '.print-scope-note', '.print-footer', '.print-spacer']) {
     assert.ok(!cleanStyle.includes(sel), `style.css must not retain orphaned ${sel} rule`);
