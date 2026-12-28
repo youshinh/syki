@@ -556,15 +556,19 @@ fn emit_install_event(
     }
 }
 
+struct InstallProgress<'a> {
+    emit: &'a Option<EmitJs>,
+    req_id: &'a str,
+    stage: &'a str,
+    label: &'a str,
+}
+
 fn download_with_curl(
     url: &str,
     dest_part: &Path,
     expected_total: u64,
     hf_token: Option<&str>,
-    emit: &Option<EmitJs>,
-    req_id: &str,
-    stage: &str,
-    label: &str,
+    progress: &InstallProgress<'_>,
 ) -> Result<(), String> {
     if let Some(parent) = dest_part.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -607,13 +611,13 @@ fn download_with_curl(
                 if last_emit.elapsed() >= Duration::from_millis(350) {
                     let done = std::fs::metadata(dest_part).map(|m| m.len()).unwrap_or(0);
                     emit_install_event(
-                        emit,
-                        req_id,
-                        stage,
+                        progress.emit,
+                        progress.req_id,
+                        progress.stage,
                         "progress",
                         done,
                         expected_total,
-                        label,
+                        progress.label,
                     );
                     last_emit = Instant::now();
                 }
@@ -772,10 +776,12 @@ pub fn install_lite_async(
                 &archive_part,
                 LLAMA_MACOS_RUNTIME.size,
                 None,
-                &emit,
-                &req_id,
-                "runtime",
-                "llama-server",
+                &InstallProgress {
+                    emit: &emit,
+                    req_id: &req_id,
+                    stage: "runtime",
+                    label: "llama-server",
+                },
             ) {
                 let state = if e == "__CANCELED__" {
                     "canceled"
@@ -857,10 +863,12 @@ pub fn install_lite_async(
                 &part,
                 spec.expected_size,
                 token_opt,
-                &emit,
-                &req_id,
-                "model",
-                spec.filename,
+                &InstallProgress {
+                    emit: &emit,
+                    req_id: &req_id,
+                    stage: "model",
+                    label: spec.filename,
+                },
             ) {
                 let state = if e == "__CANCELED__" {
                     "canceled"

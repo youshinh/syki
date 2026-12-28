@@ -52,7 +52,14 @@ gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
 <details>
 <summary>macOS (Apple Silicon)</summary>
 
-Download `syki-v<ver>-macos-arm64.zip`, unzip `syki.app`, and launch (or build with `bash scripts/build_mac.sh`).
+Download `syki-v<ver>-macos-arm64.zip`, unzip it, move `syki.app` to `/Applications`, and launch (or build with `bash scripts/build_mac.sh`).
+
+> **Note:** Prebuilt macOS releases are ad-hoc signed and not yet Apple-notarized. If macOS shows *"syki.app is damaged and can't be opened. You should move it to the Trash."* after downloading via a browser, remove the quarantine attribute once and launch:
+>
+> ```bash
+> xattr -cr /Applications/syki.app
+> open /Applications/syki.app
+> ```
 
 - Local STT (**`Haas-ja`** via `speech.cpp` Metal) requires `nyosegawa/speech.cpp` (optional: `brew install ffmpeg`).
 - Windows-only features (global hotkey popup, Win32 tray, WASAPI meeting audio) are not included in `syki-mac`.

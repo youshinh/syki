@@ -141,4 +141,10 @@ ${ICON_KEY}
 </plist>
 EOF
 
+if command -v codesign >/dev/null 2>&1; then
+  echo "[build_mac] Applying ad-hoc signature..."
+  codesign --force --deep --sign - "$APP_DIR"
+  codesign --verify --deep --strict "$APP_DIR"
+fi
+
 echo "[build_mac] Done: $APP_DIR"
