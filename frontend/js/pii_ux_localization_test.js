@@ -871,6 +871,139 @@ function createPiiSandbox(lang, opts = {}) {
     assert.equal(removeBtn.classList.contains('hidden'), true);
   }
 
+  // 3. AI Activity Log render-time localization: secCode, kind prefixes, EN->JA switch, and legacy entries
+  {
+    const llmBarsSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
+    const kindMapStart = llmBarsSrc.indexOf('  const AI_ACTIVITY_KIND_I18N_MAP = {');
+    const kindMapEnd = llmBarsSrc.indexOf('  };', kindMapStart) + 4;
+    assert.ok(kindMapStart > 0 && kindMapEnd > kindMapStart, 'Expected AI_ACTIVITY_KIND_I18N_MAP in deferred_llm_bars.js');
+    const kindMapSrc = llmBarsSrc.slice(kindMapStart, kindMapEnd);
+    const fnResolveKind = extractFunctionSource(llmBarsSrc, 'function resolveAiActivityKindLabel(');
+    const fnResolveSec = extractFunctionSource(llmBarsSrc, 'function resolveAiActivitySecurityLabel(');
+    const fnGetSecMeta = extractFunctionSource(llmBarsSrc, 'function getLLMSecurityMeta(');
+    const fnLoadLogs = extractFunctionSource(llmBarsSrc, 'function loadAiActivityLogs(');
+    const fnOpenLogModal = extractFunctionSource(llmBarsSrc, 'function openAiActivityLogModal(');
+
+    const localStorage = createMemoryStorage();
+    const doc = createMockDocument();
+    let activeLang = 'en';
+    const ctx = {
+      AI_ACTIVITY_LOG_KEY: 'syki_ai_activity_log_v1',
+      AI_ACTIVITY_LOG_MAX: 30,
+      config: {
+        text: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' },
+        vision: { baseUrl: 'syki-lite://local', model: 'syki-vision' },
+        piiMask: { enabled: true, key: true }
+      },
+      t: (k, p) => makeT(activeLang)(k, p),
+      localStorage,
+      document: doc,
+      formatPiiCategoryBreakdown: () => '',
+      JSON,
+      String,
+      Number,
+      Boolean,
+      Array,
+      Object,
+      Date
+    };
+    ctx.window = { PiiMasker, localStorage };
+    ctx.S = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(
+      [
+        kindMapSrc,
+        fnResolveKind,
+        fnResolveSec,
+        fnGetSecMeta,
+        fnLoadLogs,
+        fnSanitizeSummary,
+        fnRecordActivity,
+        fnOpenLogModal
+      ].join('\n\n') +
+      '\nthis.getLLMSecurityMeta = getLLMSecurityMeta;' +
+      '\nthis.recordAiActivity = recordAiActivity;' +
+      '\nthis.openAiActivityLogModal = openAiActivityLogModal;' +
+      '\nthis.resolveAiActivityKindLabel = resolveAiActivityKindLabel;' +
+      '\nthis.resolveAiActivitySecurityLabel = resolveAiActivitySecurityLabel;',
+      ctx
+    );
+
+    // 3a. getLLMSecurityMeta returns locale-independent secCode alongside secLabel
+    assert.equal(ctx.getLLMSecurityMeta('llm_1', { baseUrl: 'syki-lite://local', model: 'syki-lite' }).secCode, 'local');
+    assert.equal(ctx.getLLMSecurityMeta('llm_2', { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }).secCode, 'pii_on');
+    PiiMasker.saveMaskSettings(localStorage, { enabled: false });
+    assert.equal(ctx.getLLMSecurityMeta('llm_3', { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }).secCode, 'pii_off');
+    PiiMasker.saveMaskSettings(localStorage, { enabled: true });
+
+    // 3b. Record entries while EN is active
+    const reqIds = [
+      ['llm_1', { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }, 'aiHistoryKindLlm'],
+      ['rewrite_2', { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }, 'aiHistoryKindRewrite'],
+      ['imgprompt_3', { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }, 'aiHistoryKindImgPrompt'],
+      ['pty_sum_4', { baseUrl: 'syki-lite://local', model: 'syki-lite' }, 'aiHistoryKindPty'],
+      ['ac_5', { baseUrl: 'syki-lite://local', model: 'syki-lite' }, 'aiHistoryKindAutocomplete'],
+      ['dec_6', { baseUrl: 'syki-lite://local', model: 'syki-lite' }, 'aiHistoryKindDecision'],
+      ['unknownprefix_7', { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }, 'aiHistoryKindOther']
+    ];
+    for (const [reqId, info] of reqIds) {
+      ctx.recordAiActivity(reqId, info, 'ok', '');
+    }
+    const recorded = JSON.parse(localStorage.getItem('syki_ai_activity_log_v1'));
+    assert.equal(recorded[0].securityCode, 'pii_on');
+    assert.equal(recorded[1].securityCode, 'local');
+
+    // Append legacy entries lacking securityCode
+    recorded.push(
+      { ts: Date.now() - 1000, kind: 'llm', model: 'gpt-4o', security: 'PII Masked', ok: true, detail: 'legacy en pii' },
+      { ts: Date.now() - 2000, kind: 'rewrite', model: 'syki-lite', security: 'Local', ok: true, detail: 'legacy en local' },
+      { ts: Date.now() - 3000, kind: 'ask', model: 'gpt-4o', security: '機密保護', ok: true, detail: 'legacy ja pii' },
+      { ts: Date.now() - 4000, kind: 'vision', model: 'gpt-4o', security: '機密保護OFF', ok: true, detail: 'legacy ja pii off' }
+    );
+    localStorage.setItem('syki_ai_activity_log_v1', JSON.stringify(recorded));
+
+    const collectRowHeaders = () => {
+      const overlay = doc.body.children.find((c) => c.id === 'ai-activity-log-modal');
+      assert.ok(overlay, 'Expected #ai-activity-log-modal to be appended to body');
+      const modalBody = overlay.children[0].children[1];
+      return modalBody.children.map((row) => row.children[0].children[0].textContent);
+    };
+
+    // Verify EN rendering
+    activeLang = 'en';
+    ctx.openAiActivityLogModal();
+    const enHeaders = collectRowHeaders();
+    assert.ok(enHeaders.some((h) => h.includes(`· ${I18N.en.aiHistoryKindLlm} ·`)), 'EN renders Text generation');
+    assert.ok(enHeaders.some((h) => h.includes(`· ${I18N.en.aiHistoryKindRewrite} ·`)), 'EN renders Rewrite');
+    assert.ok(enHeaders.some((h) => h.includes(`· ${I18N.en.aiHistoryKindImgPrompt} ·`)), 'EN renders Image prompt');
+    assert.ok(enHeaders.some((h) => h.includes(`· ${I18N.en.aiHistoryKindPty} ·`)), 'EN renders Terminal summary');
+    assert.ok(enHeaders.some((h) => h.includes(`· ${I18N.en.aiHistoryKindAutocomplete} ·`)), 'EN renders Autocomplete');
+    assert.ok(enHeaders.some((h) => h.includes(`· ${I18N.en.aiHistoryKindDecision} ·`)), 'EN renders Decision check');
+    assert.ok(enHeaders.some((h) => h.includes(`· ${I18N.en.aiHistoryKindOther} ·`)), 'EN renders fallback AI task');
+    assert.ok(!enHeaders.some((h) => /·\s*(llm|rewrite|imgprompt|pty|ac|dec|unknownprefix)\s*·/.test(h)), 'EN never exposes raw internal prefixes');
+    // Legacy JA security entries resolve to EN when EN is active
+    assert.ok(enHeaders[enHeaders.length - 2].endsWith(`· ${I18N.en.llmSecPiiOn}`), 'Legacy JA 機密保護 resolves to EN PII Masked');
+    assert.ok(enHeaders[enHeaders.length - 1].endsWith(`· ${I18N.en.llmSecPiiOff}`), 'Legacy JA 機密保護OFF resolves to EN PII Off');
+
+    // Switch UI language to JA and reopen modal -> entries recorded in EN + legacy EN entries now render in JA
+    activeLang = 'ja';
+    doc.body.children = [];
+    ctx.openAiActivityLogModal();
+    const jaHeaders = collectRowHeaders();
+    assert.ok(jaHeaders.some((h) => h.includes(`· ${I18N.ja.aiHistoryKindLlm} ·`)), 'JA renders テキスト生成');
+    assert.ok(jaHeaders.some((h) => h.includes(`· ${I18N.ja.aiHistoryKindRewrite} ·`)), 'JA renders 書き換え');
+    assert.ok(jaHeaders.some((h) => h.includes(`· ${I18N.ja.aiHistoryKindImgPrompt} ·`)), 'JA renders 画像プロンプト');
+    assert.ok(jaHeaders.some((h) => h.includes(`· ${I18N.ja.aiHistoryKindPty} ·`)), 'JA renders ターミナル要約');
+    assert.ok(jaHeaders.some((h) => h.includes(`· ${I18N.ja.aiHistoryKindAutocomplete} ·`)), 'JA renders 入力予測');
+    assert.ok(jaHeaders.some((h) => h.includes(`· ${I18N.ja.aiHistoryKindDecision} ·`)), 'JA renders 判定処理');
+    assert.ok(jaHeaders.some((h) => h.includes(`· ${I18N.ja.aiHistoryKindOther} ·`)), 'JA renders fallback AI 処理');
+    assert.ok(!jaHeaders.some((h) => /·\s*(llm|rewrite|imgprompt|pty|ac|dec|unknownprefix)\s*·/.test(h)), 'JA never exposes raw internal prefixes');
+    assert.ok(jaHeaders[0].endsWith(`· ${I18N.ja.llmSecPiiOn}`), 'EN-recorded pii_on entry renders 機密保護 in JA');
+    assert.ok(jaHeaders[1].endsWith(`· ${I18N.ja.llmSecLocal}`), 'EN-recorded local entry renders ローカル in JA');
+    assert.ok(jaHeaders[jaHeaders.length - 4].endsWith(`· ${I18N.ja.llmSecPiiOn}`), 'Legacy EN PII Masked renders 機密保護 in JA');
+    assert.ok(jaHeaders[jaHeaders.length - 3].endsWith(`· ${I18N.ja.llmSecLocal}`), 'Legacy EN Local renders ローカル in JA');
+  }
+
   console.log('All pii_ux_localization tests passed.');
 })().catch((err) => {
   console.error(err);

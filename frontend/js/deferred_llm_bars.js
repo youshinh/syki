@@ -1152,24 +1152,49 @@
   const AI_ACTIVITY_LOG_KEY = 'syki_ai_activity_log_v1';
   const AI_ACTIVITY_LOG_MAX = 30;
 
+  const AI_ACTIVITY_KIND_I18N_MAP = {
+    llm: 'aiHistoryKindLlm', rewrite: 'aiHistoryKindRewrite', imgprompt: 'aiHistoryKindImgPrompt',
+    pty: 'aiHistoryKindPty', ac: 'aiHistoryKindAutocomplete', dec: 'aiHistoryKindDecision',
+    vision: 'aiHistoryKindVision', ocr: 'aiHistoryKindVision', mermaid: 'aiHistoryKindMermaid',
+    img: 'aiHistoryKindImage', correct: 'aiHistoryKindCorrect', cli: 'aiHistoryKindCli',
+    aicli: 'aiHistoryKindAiCli', ask: 'aiHistoryKindAsk'
+  };
+
+  function resolveAiActivityKindLabel(kind) {
+    const raw = String(kind || '').trim().toLowerCase();
+    const key = AI_ACTIVITY_KIND_I18N_MAP[raw] || AI_ACTIVITY_KIND_I18N_MAP[raw.split('_')[0]] || 'aiHistoryKindOther';
+    return t(key) || 'AI task';
+  }
+
+  function resolveAiActivitySecurityLabel(item) {
+    const code = String((item && item.securityCode) || '').trim().toLowerCase();
+    const raw = String((item && item.security) || '').trim();
+    const lo = raw.toLowerCase();
+    if (code === 'local' || (!code && (lo === 'local' || raw === 'ローカル'))) return t('llmSecLocal') || 'Local';
+    if (code === 'pii_on' || (!code && (lo === 'pii masked' || raw === '機密保護'))) return t('llmSecPiiOn') || 'PII Masked';
+    if (code === 'pii_off' || (!code && (lo === 'pii off' || lo === '機密保護off'))) return t('llmSecPiiOff') || 'PII Off';
+    return raw || '-';
+  }
+
   function getLLMSecurityMeta(reqId, info) {
     const isVision = typeof reqId === 'string' && (reqId.startsWith('vision_') || reqId.startsWith('ocr_'));
     const activeCfg = isVision ? (S.config && S.config.vision) : ((S.config && (S.config.text || S.config.llm)) || {});
     const modelName = (info && info.model) || (activeCfg && activeCfg.model) || '';
     const baseUrl = String((info && info.baseUrl) || (activeCfg && activeCfg.baseUrl) || '').toLowerCase();
     const isLocal = baseUrl.startsWith('syki-lite://') || baseUrl.startsWith('syki-diagram://') || baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
+    let secCode = 'pii_off';
     let secLabel = '';
-    if (isLocal) secLabel = t('llmSecLocal') || 'Local'; else {
+    if (isLocal) { secCode = 'local'; secLabel = t('llmSecLocal') || 'Local'; } else {
       const pii = (S.config && S.config.piiMask) || {};
       const loadedPii = window.PiiMasker && typeof window.localStorage !== 'undefined'
-        ? window.PiiMasker.loadMaskSettings(window.localStorage)
-        : null;
+        ? window.PiiMasker.loadMaskSettings(window.localStorage) : null;
       const masterOn = loadedPii ? loadedPii.enabled !== false : pii.enabled !== false;
       const g = (loadedPii && loadedPii.groups) || pii;
       const piiOn = masterOn && (g.key !== false || g.entities !== false || g.contact !== false || g.id !== false || g.fin !== false || g.tech !== false);
+      secCode = piiOn ? 'pii_on' : 'pii_off';
       secLabel = piiOn ? (t('llmSecPiiOn') || 'PII Masked') : (t('llmSecPiiOff') || 'PII Off');
     }
-    return { modelName, secLabel };
+    return { modelName, secLabel, secCode };
   }
 
   function loadAiActivityLogs() {
@@ -1186,146 +1211,98 @@
     if (total <= 0) return null;
     const categories = {};
     if (summary.categories && typeof summary.categories === 'object') {
-      const keys = Object.keys(summary.categories);
-      for (let i = 0; i < keys.length; i++) {
-        const k = String(keys[i]).toLowerCase();
-        const c = Number(summary.categories[keys[i]]) || 0;
+      for (const k0 of Object.keys(summary.categories)) {
+        const k = String(k0).toLowerCase(), c = Number(summary.categories[k0]) || 0;
         if (k && c > 0) categories[k] = c;
       }
     }
-    return {
-      total,
-      categories,
-      mode: summary.mode === 'auto' ? 'auto' : 'ask'
-    };
+    return { total, categories, mode: summary.mode === 'auto' ? 'auto' : 'ask' };
   }
 
   function recordAiActivity(reqId, reqInfo, resultText, errorText) {
     try {
       const list = loadAiActivityLogs();
-      const { modelName, secLabel } = getLLMSecurityMeta(reqId, reqInfo);
-      const kind = String(reqId || '').split('_')[0] || 'llm';
+      const { modelName, secLabel, secCode } = getLLMSecurityMeta(reqId, reqInfo);
+      const kind = String(reqId || '').split('_')[0].trim().toLowerCase() || 'llm';
       const detail = errorText
         ? String(errorText).trim().slice(0, 300)
         : String(resultText || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-      const entry = {
-        ts: Date.now(),
-        kind,
-        model: modelName || '-',
-        security: secLabel || '-',
-        ok: !errorText,
-        detail
-      };
+      const entry = { ts: Date.now(), kind, model: modelName || '-', security: secLabel || '-', ok: !errorText, detail };
+      if (secCode) entry.securityCode = secCode;
       const safePii = sanitizePiiSummaryForLog(reqInfo && reqInfo.piiSummary);
       if (safePii) entry.pii = safePii;
       list.unshift(entry);
       localStorage.setItem(AI_ACTIVITY_LOG_KEY, JSON.stringify(list.slice(0, AI_ACTIVITY_LOG_MAX)));
-    } catch (_) { /* ignore storage quota */ }
+    } catch (_) {}
   }
 
   function openAiActivityLogModal() {
     const existing = document.getElementById('ai-activity-log-modal');
-    if (existing) {
-      if (typeof existing._closeModal === 'function') existing._closeModal();
-      else existing.remove();
-    }
+    if (existing) { if (typeof existing._closeModal === 'function') existing._closeModal(); else existing.remove(); }
     const logs = loadAiActivityLogs();
-    const overlay = document.createElement('div');
+    const mk = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
+    const overlay = mk('div', 'modal-backdrop');
     overlay.id = 'ai-activity-log-modal';
-    overlay.className = 'modal-backdrop';
-    const box = document.createElement('div');
-    box.className = 'modal-card ai-activity-modal-card';
-    const header = document.createElement('div');
-    header.className = 'modal-header';
-    const heading = document.createElement('h2');
+    const box = mk('div', 'modal-card ai-activity-modal-card');
+    const header = mk('div', 'modal-header');
+    const heading = mk('h2');
     heading.textContent = t('aiHistoryModalTitle') || 'AI Activity & Error Log';
-    const closeBtn = document.createElement('button');
+    const closeBtn = mk('button', 'btn-icon modal-close');
     closeBtn.type = 'button';
-    closeBtn.className = 'btn-icon modal-close';
     const closeLabel = t('aiHistoryClose') || 'Close';
     closeBtn.title = closeLabel;
     closeBtn.setAttribute('aria-label', closeLabel);
     closeBtn.textContent = '✕';
     header.appendChild(heading);
     header.appendChild(closeBtn);
-    const footer = document.createElement('div');
-    footer.className = 'modal-footer';
-    const clearBtn = document.createElement('button');
+    const footer = mk('div', 'modal-footer');
+    const clearBtn = mk('button', 'btn-secondary');
     clearBtn.type = 'button';
-    clearBtn.className = 'btn-secondary';
     clearBtn.textContent = t('aiHistoryClear') || 'Clear';
     footer.appendChild(clearBtn);
-    const body = document.createElement('div');
-    body.className = 'modal-body ai-activity-modal-body';
+    const body = mk('div', 'modal-body ai-activity-modal-body');
     if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') window.A11y.makeScrollableRegion(body, t('aiHistoryLogRegionLabel', 'AI activity log entries'));
     const renderList = (items) => {
       body.innerHTML = '';
       if (!items.length) {
-        const empty = document.createElement('div');
-        empty.style.opacity = '0.75';
-        empty.style.fontSize = '12px';
-        empty.style.padding = '16px 4px';
+        const empty = mk('div');
+        Object.assign(empty.style, { opacity: '0.75', fontSize: '12px', padding: '16px 4px' });
         empty.textContent = t('aiHistoryEmpty') || 'No AI activity recorded yet.';
         body.appendChild(empty);
         return;
       }
       items.forEach((item) => {
-        const row = document.createElement('div');
-        row.style.border = '1px solid var(--border-color)';
-        row.style.borderRadius = '6px';
-        row.style.padding = '8px 10px';
-        row.style.fontSize = '12px';
-        const top = document.createElement('div');
-        top.style.display = 'flex';
-        top.style.justifyContent = 'space-between';
-        top.style.gap = '8px';
-        top.style.marginBottom = '4px';
-        top.style.fontWeight = '600';
+        const row = mk('div');
+        Object.assign(row.style, { border: '1px solid var(--border-color)', borderRadius: '6px', padding: '8px 10px', fontSize: '12px' });
+        const top = mk('div');
+        Object.assign(top.style, { display: 'flex', justifyContent: 'space-between', gap: '8px', marginBottom: '4px', fontWeight: '600' });
         const timeStr = new Date(item.ts || Date.now()).toLocaleTimeString();
         const statusStr = item.ok ? (t('aiHistoryStatusOk') || 'OK') : (t('aiHistoryStatusErr') || 'Error');
-        const left = document.createElement('span');
-        left.textContent = `${timeStr} · ${item.kind} · ${item.model} · ${item.security}`;
-        const right = document.createElement('span');
-        right.className = `ai-activity-status ${item.ok ? 'is-ok' : 'is-error'}`;
+        const left = mk('span');
+        left.textContent = `${timeStr} · ${resolveAiActivityKindLabel(item.kind)} · ${item.model} · ${resolveAiActivitySecurityLabel(item)}`;
+        const right = mk('span', `ai-activity-status ${item.ok ? 'is-ok' : 'is-error'}`);
         right.textContent = statusStr;
         top.appendChild(left);
         top.appendChild(right);
         row.appendChild(top);
         if (item.pii && typeof item.pii === 'object' && Number(item.pii.total) > 0) {
-          const piiLine = document.createElement('div');
-          piiLine.className = 'ai-activity-pii-summary';
-          piiLine.style.fontSize = '11px';
-          piiLine.style.opacity = '0.82';
-          piiLine.style.marginBottom = '4px';
+          const piiLine = mk('div', 'ai-activity-pii-summary');
+          Object.assign(piiLine.style, { fontSize: '11px', opacity: '0.82', marginBottom: '4px' });
           const modeLabel = item.pii.mode === 'auto' ? t('piiLogModeAuto') : t('piiLogModeAsk');
           const breakdown = formatPiiCategoryBreakdown(item.pii.categories);
-          piiLine.textContent = t('piiLogMaskedSummary', {
-            mode: modeLabel,
-            details: breakdown || String(item.pii.total)
-          });
+          piiLine.textContent = t('piiLogMaskedSummary', { mode: modeLabel, details: breakdown || String(item.pii.total) });
           row.appendChild(piiLine);
         }
-        const detail = document.createElement('div');
-        detail.style.opacity = '0.88';
-        detail.style.whiteSpace = 'pre-wrap';
-        detail.style.wordBreak = 'break-word';
+        const detail = mk('div');
+        Object.assign(detail.style, { opacity: '0.88', whiteSpace: 'pre-wrap', wordBreak: 'break-word' });
         detail.textContent = item.detail || '-';
         row.appendChild(detail);
         body.appendChild(row);
       });
     };
     renderList(logs);
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closeModal();
-      }
-    };
-    const closeModal = () => {
-      overlay.remove();
-      document.removeEventListener('keydown', onKey);
-    };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeModal(); } };
+    const closeModal = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
     overlay._closeModal = closeModal;
     clearBtn.addEventListener('click', () => {
       try { localStorage.removeItem(AI_ACTIVITY_LOG_KEY); } catch {}
@@ -1335,11 +1312,8 @@
     closeBtn.addEventListener('click', closeModal);
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
     document.addEventListener('keydown', onKey);
-    box.appendChild(header);
-    box.appendChild(body);
-    box.appendChild(footer);
-    overlay.appendChild(box);
-    document.body.appendChild(overlay);
+    box.appendChild(header); box.appendChild(body); box.appendChild(footer);
+    overlay.appendChild(box); document.body.appendChild(overlay);
   }
 
   function updateLLMIndicator() {

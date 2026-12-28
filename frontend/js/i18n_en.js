@@ -885,6 +885,8 @@
     terminalApprovePrompt: "Allow opening the built-in terminal?\nOnce approved, future terminal sessions will start without asking.",
     terminalApproveOk: "Allow",
     textProviderLabel: "AI Provider Preset:",
+    providerGroupLocal: "Local AI", providerGroupGlobalCloud: "Global Cloud AI", providerGroupJapanFrontier: "Japan / Frontier", providerGroupAsiaLlm: "China / Asia Top LLM",
+    providerOptSykiLite: "syki", providerOptOllama: "Ollama", providerOptLmStudio: "LM Studio", providerOptGemini: "Google", providerOptOpenAI: "OpenAI", providerOptClaude: "Anthropic", providerOptOpenRouter: "OpenRouter", providerOptGroq: "Groq", providerOptMistral: "Mistral AI", providerOptSakana: "Sakana AI", providerOptDeepSeek: "DeepSeek", providerOptQwen: "Alibaba Qwen", providerOptMoonshot: "Moonshot AI", providerOptCustom: "Custom",
     inheritToAllLabel: "Inherit text LLM connection (API Key) to Vision & Image settings if empty (Dedicated image models are kept)",
     aiCliThinking: "Thinking...",
     cliRunningShort: "Running...",
@@ -896,7 +898,9 @@
     sectionImageGen: "Image generation",
     imageModelLabel: "Image Generation Model:",
     aspectRatioLabel: "Aspect Ratio:",
+    imageAspect16x9: "16:9 (Landscape - Default)", imageAspect1x1: "1:1 (Square)", imageAspect4x3: "4:3 (Standard)", imageAspect3x4: "3:4 (Portrait)", imageAspect9x16: "9:16 (Vertical)",
     resolutionLabel: "Resolution:",
+    imageRes1k: "1K (1024px - Standard)", imageRes05k: "0.5K (512px - Fast / Draft)", imageRes2k: "2K (2048px - High Res)", imageRes4k: "4K (4096px - Ultra High Res)",
 
     // Text LLM Tab
     apiBaseUrlLabel: "API Base URL:",
@@ -1342,6 +1346,7 @@
     aiHistoryClose: "Close",
     aiHistoryStatusOk: "OK",
     aiHistoryStatusErr: "Error",
+    aiHistoryKindLlm: "Text generation", aiHistoryKindRewrite: "Rewrite", aiHistoryKindImgPrompt: "Image prompt", aiHistoryKindPty: "Terminal summary", aiHistoryKindAutocomplete: "Autocomplete", aiHistoryKindDecision: "Decision check", aiHistoryKindVision: "Image OCR", aiHistoryKindMermaid: "Diagram generation", aiHistoryKindImage: "Image generation", aiHistoryKindCorrect: "Correction", aiHistoryKindCli: "CLI command", aiHistoryKindAiCli: "AI CLI", aiHistoryKindAsk: "Ask AI", aiHistoryKindOther: "AI task",
     aiCorrectingAnchor: "AI Correcting...",
     generatingMermaidAnchor: "Generating Diagram (Degram Engine)...",
     summarizingTerminalAnchor: "Summarizing terminal output...",
