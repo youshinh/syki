@@ -1027,13 +1027,24 @@ fn resolve_cascade_strong_model(cascade: &CascadeLlmConfig) -> &str {
     }
 }
 
+fn is_cascade_eligible_request(cfg: &LlmConfig) -> bool {
+    matches!(
+        classify_managed_sidecar(&cfg.provider, &cfg.base_url, &cfg.model),
+        Some(ManagedSidecarTarget::Lite)
+    ) && !crate::lite_sidecar::is_small_model_id(&cfg.model)
+}
+
 fn query_llm_via_cascade(
     prompt: &str,
     cfg: &LlmConfig,
     cascade: &CascadeLlmConfig,
     timeout: Duration,
     data_dir: Option<&std::path::Path>,
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<String, String> {
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
     validate_cascade_endpoint_loopback("cascade.fastEndpoint", &cascade.fast_endpoint)?;
     validate_cascade_endpoint_loopback("cascade.strongEndpoint", &cascade.strong_endpoint)?;
 
@@ -1056,7 +1067,19 @@ fn query_llm_via_cascade(
             (Some(endpoints), fast, strong)
         };
 
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
+
     let constraints = build_cascade_constraints(cfg);
+    let system_prompt = {
+        let trimmed = cfg.system_prompt.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    };
     let backend = crate::cascade_router::HttpCascadeBackend::new(timeout)
         .with_strong_small(
             strong_endpoint.clone(),
@@ -1073,9 +1096,11 @@ fn query_llm_via_cascade(
     let res = crate::cascade_router::execute_cascade(
         &router_cfg,
         &backend,
+        system_prompt,
         prompt,
         &constraints,
         max_tokens,
+        cancel_flag,
         &mut sink,
     )?;
     Ok(res.text)
@@ -1095,12 +1120,9 @@ pub fn query_llm_sync_with_data_dir(
     }
 
     // Only allow managed 2B->strong cascade for managed syki-lite requests (not cloud,
-    // not textFast/textThinking overrides, not syki-diagram/syki-decision, and not explicit syki-small).
-    let is_cascade_eligible = matches!(
-        classify_managed_sidecar(&cfg.provider, &cfg.base_url, &cfg.model),
-        Some(ManagedSidecarTarget::Lite)
-    ) && !crate::lite_sidecar::is_small_model_id(&cfg.model);
-    if is_cascade_eligible {
+    // not Ollama/LM Studio, not textFast/textThinking overrides, not syki-diagram/syki-decision,
+    // and not explicit syki-small).
+    if is_cascade_eligible_request(cfg) {
         if let Some(cascade_cfg) = cfg.cascade.as_ref().filter(|c| c.enabled) {
             let local_ready = has_explicit_cascade_endpoints(cascade_cfg)
                 || crate::lite_sidecar::has_cascade_lite_models_for(
@@ -1108,7 +1130,14 @@ pub fn query_llm_sync_with_data_dir(
                     data_dir,
                 );
             if should_route_via_cascade(cascade_cfg, local_ready) {
-                return query_llm_via_cascade(prompt, cfg, cascade_cfg, timeout, data_dir);
+                return query_llm_via_cascade(
+                    prompt,
+                    cfg,
+                    cascade_cfg,
+                    timeout,
+                    data_dir,
+                    cancel_flag,
+                );
             }
             // Safe runtime fallback: when cascade is enabled without explicit endpoints and
             // either the 2B or 4B managed local model is not yet installed, fall through to
@@ -4867,6 +4896,115 @@ mod tests {
         assert!(
             err.contains("loopback"),
             "expected loopback rejection error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn cloud_and_ollama_requests_never_route_to_cascade_when_enabled() {
+        let enabled_cascade = Some(CascadeLlmConfig {
+            enabled: true,
+            fast_endpoint: "https://192.0.2.1/v1".to_string(),
+            strong_endpoint: "https://192.0.2.2/v1".to_string(),
+            strong_model: String::new(),
+        });
+
+        let cases = [
+            (
+                "openai",
+                LlmConfig {
+                    provider: "openai".to_string(),
+                    base_url: "https://api.openai.com/v1".to_string(),
+                    model: "gpt-4o-mini".to_string(),
+                    cascade: enabled_cascade.clone(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "gemini",
+                LlmConfig {
+                    provider: "gemini".to_string(),
+                    base_url: "https://generativelanguage.googleapis.com".to_string(),
+                    model: "gemini-2.5-flash".to_string(),
+                    cascade: enabled_cascade.clone(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "claude",
+                LlmConfig {
+                    provider: "anthropic".to_string(),
+                    base_url: "https://api.anthropic.com/v1".to_string(),
+                    model: "claude-sonnet-4".to_string(),
+                    cascade: enabled_cascade.clone(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "ollama",
+                LlmConfig {
+                    provider: "ollama".to_string(),
+                    base_url: "http://127.0.0.1:11434".to_string(),
+                    model: "qwen3:latest".to_string(),
+                    cascade: enabled_cascade.clone(),
+                    ..Default::default()
+                },
+            ),
+        ];
+
+        for (label, cfg) in cases {
+            assert!(
+                !is_cascade_eligible_request(&cfg),
+                "{label} request must not be cascade-eligible"
+            );
+        }
+
+        // End-to-end check: an Ollama request with cascade.enabled=true and explicit loopback
+        // cascade endpoints must hit the configured Ollama server directly, never cascade.
+        let ollama_listener = TcpListener::bind("127.0.0.1:0").expect("bind ollama mock");
+        let ollama_addr = ollama_listener.local_addr().unwrap();
+        let cascade_listener = TcpListener::bind("127.0.0.1:0").expect("bind cascade mock");
+        let cascade_addr = cascade_listener.local_addr().unwrap();
+        let cascade_hit = Arc::new(AtomicBool::new(false));
+        let cascade_hit_bg = Arc::clone(&cascade_hit);
+        let _ = cascade_listener.set_nonblocking(true);
+
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = ollama_listener.accept().unwrap();
+            let _req = read_http_request(&mut s).expect("read ollama req");
+            let body = r#"{"message":{"content":"from-ollama-direct"}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+            s.flush().unwrap();
+            if cascade_listener.accept().is_ok() {
+                cascade_hit_bg.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let ollama_cfg = LlmConfig {
+            provider: "ollama".to_string(),
+            base_url: format!("http://{ollama_addr}"),
+            model: "qwen3:latest".to_string(),
+            cascade: Some(CascadeLlmConfig {
+                enabled: true,
+                fast_endpoint: format!("http://{cascade_addr}/v1"),
+                strong_endpoint: format!("http://{cascade_addr}/v1"),
+                strong_model: String::new(),
+            }),
+            ..Default::default()
+        };
+        let out =
+            query_llm_sync_with_data_dir("hello", &ollama_cfg, Duration::from_secs(5), None, None)
+                .expect("ollama request should succeed directly");
+        srv.join().unwrap();
+
+        assert_eq!(out, "from-ollama-direct");
+        assert!(
+            !cascade_hit.load(Ordering::SeqCst),
+            "cascade endpoint must never be called for Ollama"
         );
     }
 }

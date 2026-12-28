@@ -1000,9 +1000,9 @@
     }
 
     function getModelDisplayName(modelId) {
-      if (modelId === CASCADE_FAST_MODEL_ID) return '2B (v8-mini)';
-      if (modelId === CASCADE_SMALL_MODEL_ID) return '8B (syki-small v5)';
-      return '4B (v8.2)';
+      if (modelId === CASCADE_FAST_MODEL_ID) return tr('cascadeFastModelLabel');
+      if (modelId === CASCADE_SMALL_MODEL_ID) return tr('cascadeStrongSmallLabel');
+      return tr('cascadeStrongModelLabel');
     }
 
     function syncStrongLabel(els, strongModelId) {
