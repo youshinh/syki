@@ -18,6 +18,93 @@
     return p && typeof p.defaultTranslate === 'function' ? p.defaultTranslate(key, params) : String(key || '');
   }
 
+  let cachedNodeA11y = null;
+
+  function resolveA11y(method) {
+    if (global && global.A11y && (!method || typeof global.A11y[method] === 'function')) return global.A11y;
+    if (!cachedNodeA11y && typeof require === 'function') {
+      const prevA11y = global ? global.A11y : undefined;
+      try {
+        cachedNodeA11y = require('./a11y.js');
+      } catch (_) { /* ignore */ } finally {
+        if (global && prevA11y !== undefined) global.A11y = prevA11y;
+      }
+    }
+    return cachedNodeA11y;
+  }
+
+  function collectFocusList(input, out) {
+    if (!input) return;
+    if (typeof input === 'function') { collectFocusList(input(), out); return; }
+    if (Array.isArray(input)) {
+      for (let i = 0; i < input.length; i++) collectFocusList(input[i], out);
+      return;
+    }
+    out.push(input);
+  }
+
+  function isNodeInSources(active, sources) {
+    if (!active) return false;
+    const list = [];
+    collectFocusList(sources, list);
+    const a11y = resolveA11y('containsNode');
+    return list.some((n) => n && (n === active || (a11y && a11y.containsNode && a11y.containsNode(n, active)) || (n.contains && n.contains(active))));
+  }
+
+  function canFocusTarget(node, doc) {
+    const a11y = resolveA11y('canFocusNode');
+    if (a11y && typeof a11y.canFocusNode === 'function') return a11y.canFocusNode(node, doc);
+    return Boolean(node && (!doc || node !== doc.body) && !node.disabled && !node.hidden && node.isConnected !== false && typeof node.focus === 'function');
+  }
+
+  // Shared focus handoff helper for both local model controllers:
+  // Transfers focus only when `prevActive` was inside `sources` and focus is now lost
+  // (null, document.body, unfocusable, or still on a temporary `allowFrom` target).
+  function handoffModelFocus(doc, prevActive, sources, candidates, opts) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    if (!d || !isNodeInSources(prevActive, sources)) return null;
+    const cur = d.activeElement || null;
+    const o = opts || {};
+    if (cur && cur !== d.body && canFocusTarget(cur, d) && !(o.allowFrom && isNodeInSources(cur, o.allowFrom))) {
+      return null;
+    }
+    const list = [];
+    collectFocusList(candidates, list);
+    for (let i = 0; i < list.length; i++) {
+      if (canFocusTarget(list[i], d)) {
+        list[i].focus();
+        return list[i];
+      }
+    }
+    if (o.findNearby && o.nearbyContainer) {
+      const a11y = resolveA11y('restoreFocus');
+      if (a11y && typeof a11y.restoreFocus === 'function') {
+        return a11y.restoreFocus(d, [], o.nearbyContainer, { findNearby: true });
+      }
+    }
+    return null;
+  }
+
+  function createSectionFocusHandoff(getDoc, getTracked, getCandidates, getNearby) {
+    return {
+      capture(els, opts) {
+        const doc = getDoc();
+        const active = opts && opts.trackedFocus !== undefined
+          ? opts.trackedFocus
+          : (doc && doc.activeElement ? doc.activeElement : null);
+        return isNodeInSources(active, getTracked(els)) ? active : null;
+      },
+      handoff(intent, prev, els, allowFrom) {
+        if (!prev) return null;
+        const nearby = getNearby ? getNearby(els) : null;
+        const o = {};
+        if (nearby) { o.findNearby = true; o.nearbyContainer = nearby; }
+        if (allowFrom) o.allowFrom = allowFrom;
+        return handoffModelFocus(getDoc(), prev, getTracked(els), getCandidates(intent, els), o);
+      },
+    };
+  }
+
   function createLocalModelController(spec, deps) {
     const cfg = spec || {};
     const d = deps || {};
@@ -174,6 +261,24 @@
       return [els.cancelBtn, els.installBtn, els.useBtn, els.removeBtn].filter(Boolean);
     }
 
+    const focusHandoff = createSectionFocusHandoff(
+      getDoc,
+      (els) => [els.installBtn, els.useBtn, els.cancelBtn, els.removeBtn, els.feedbackEl].filter(Boolean),
+      (intent, els) => {
+        const fb = typeof cfg.getSectionFallbackFocus === 'function'
+          ? cfg.getSectionFallbackFocus(els)
+          : (typeof cfg.getFallbackFocus === 'function' ? cfg.getFallbackFocus(els) : []);
+        if (intent === 'start') return [els.cancelBtn, els.installBtn, fb];
+        if (intent === 'cancel' || intent === 'error') return [els.installBtn, els.removeBtn, els.useBtn, fb];
+        if (intent === 'complete') return [els.useBtn, els.removeBtn, els.installBtn, fb];
+        if (intent === 'switch') return [els.removeBtn, els.installBtn, fb];
+        return [els.cancelBtn, els.useBtn, els.removeBtn, els.installBtn, fb];
+      },
+      (els) => els.box || els.feedbackEl || els.statusEl || null
+    );
+    const captureTrackedFocus = focusHandoff.capture;
+    const handoffFocusFor = focusHandoff.handoff;
+
     function renderFeedbackError(err, onRetry, retryLabel) {
       if (typeof d.renderFeedbackError === 'function') {
         return d.renderFeedbackError(ids.feedback, err, onRetry, retryLabel);
@@ -242,6 +347,7 @@
     }
 
     function applyDefaultStatus(st, els, ctx) {
+      const prevFocus = captureTrackedFocus(els, ctx);
       const installed = Boolean(st && st.installed);
       const installing = ctx.downloading || Boolean(st && st.installing);
       const isActivePreset = typeof cfg.isActivePreset === 'function' ? Boolean(cfg.isActivePreset(st, els)) : false;
@@ -274,13 +380,20 @@
           els.statusEl.textContent = tr('localNotInstalled', { size: formatBytes(totalSize) });
         }
       }
+      if (!(ctx && ctx.skipHandoff)) {
+        handoffFocusFor((ctx && ctx.focusIntent) || 'sync', prevFocus, els);
+      }
     }
 
     async function refresh(opts) {
       const preserveStatus = Boolean(opts && opts.preserveStatus);
+      const focusIntent = (opts && opts.focusIntent) || 'sync';
       const els = getElements();
+      const trackedFocus = captureTrackedFocus(els, opts);
+      let tempFocusTarget = null;
       if (typeof cfg.beforeRefresh === 'function') {
         const proceed = cfg.beforeRefresh(els, { preserveStatus, downloading: getDownloading(), setVisible });
+        tempFocusTarget = handoffFocusFor(focusIntent, trackedFocus, els);
         if (proceed === false) return;
       } else if (!els.statusEl) {
         return;
@@ -291,6 +404,7 @@
       if (typeof getStatusFn !== 'function') {
         if (typeof cfg.onNoBackend === 'function') {
           cfg.onNoBackend(els, { preserveStatus, downloading: getDownloading(), setVisible, tr });
+          handoffFocusFor(focusIntent, trackedFocus, els, tempFocusTarget);
         }
         return;
       }
@@ -298,6 +412,7 @@
       try {
         const st = await getStatusFn.call(backend);
         internalState.lastStatus = st || null;
+        const applyPrev = trackedFocus || captureTrackedFocus(els);
         if (typeof cfg.applyStatus === 'function') {
           cfg.applyStatus(st, els, {
             preserveStatus,
@@ -308,9 +423,11 @@
             formatBytes,
           });
         } else {
-          applyDefaultStatus(st, els, { preserveStatus, downloading: getDownloading() });
+          applyDefaultStatus(st, els, { preserveStatus, downloading: getDownloading(), skipHandoff: true });
         }
+        handoffFocusFor(focusIntent, applyPrev, els, tempFocusTarget);
       } catch (err) {
+        const errPrev = trackedFocus || captureTrackedFocus(els);
         setDownloading(false);
         setDownloadPct(0);
         if (typeof cfg.onRefreshError === 'function') {
@@ -326,6 +443,7 @@
             els.progEl.value = 0;
           }
         }
+        handoffFocusFor('error', errPrev, els, tempFocusTarget);
         const formatted = renderFeedbackError(err, () => refresh());
         if (els.statusEl) {
           els.statusEl.textContent = formatted.rendered ? '' : formatFallbackStatusError('status', formatted);
@@ -347,6 +465,7 @@
         ? (cfg.prepareInstall(els, startOpts) || {})
         : {};
 
+      const prevFocus = captureTrackedFocus(els);
       clearFeedback();
       const nowFn = typeof d.now === 'function' ? d.now : () => Date.now();
       const reqId = reqIdPrefix + nowFn();
@@ -379,6 +498,7 @@
       if (typeof cfg.onInstallStarted === 'function') {
         cfg.onInstallStarted(els, installCtx, startOpts, { setVisible });
       }
+      handoffFocusFor('start', prevFocus, els);
 
       try {
         const args = typeof cfg.getInstallArgs === 'function'
@@ -386,6 +506,7 @@
           : [reqId];
         await installFn.apply(backend, args);
       } catch (err) {
+        const errPrev = captureTrackedFocus(els);
         setDownloading(false);
         setDownloadPct(0);
         setInstallReqId('');
@@ -406,6 +527,7 @@
             tr,
           }) === true;
         }
+        handoffFocusFor('error', errPrev, els);
         if (customHandled) return;
         await handleOperationError('install', err, els, backend, () => startInstall(startOpts), getRetryInstallLabel());
       }
@@ -526,6 +648,7 @@
         return;
       }
 
+      const prevFocus = captureTrackedFocus(els);
       setDownloading(false);
       setDownloadPct(0);
       setInstallReqId('');
@@ -550,7 +673,11 @@
             showToast(tr(cfg.doneToastKey), cfg.doneToastDuration || 3500);
           }
         }
-        if (shouldRefresh) await refresh();
+        if (shouldRefresh) {
+          await refresh({ focusIntent: 'complete', trackedFocus: prevFocus });
+        } else {
+          handoffFocusFor('complete', prevFocus, els);
+        }
         if (typeof cfg.afterTerminal === 'function') cfg.afterTerminal(els, { state, terminalCtx });
         return;
       }
@@ -565,7 +692,11 @@
           const res = await cfg.onCanceled(els, { terminalCtx, setVisible, tr });
           if (res && res.skipRefresh) shouldRefresh = false;
         }
-        if (shouldRefresh) await refresh({ preserveStatus: true });
+        if (shouldRefresh) {
+          await refresh({ preserveStatus: true, focusIntent: 'cancel', trackedFocus: prevFocus });
+        } else {
+          handoffFocusFor('cancel', prevFocus, els);
+        }
         if (typeof cfg.afterTerminal === 'function') cfg.afterTerminal(els, { state, terminalCtx });
         return;
       }
@@ -589,7 +720,12 @@
         if (res && res.skipRefresh) shouldRefresh = false;
       }
       if (shouldRefresh) {
-        await refresh(preserveStatus ? { preserveStatus: true } : undefined);
+        await refresh(Object.assign(preserveStatus ? { preserveStatus: true } : {}, {
+          focusIntent: 'error',
+          trackedFocus: prevFocus,
+        }));
+      } else {
+        handoffFocusFor('error', prevFocus, els);
       }
       if (typeof cfg.afterTerminal === 'function') cfg.afterTerminal(els, { state, terminalCtx });
     }
@@ -601,7 +737,14 @@
       }
       if (els.useBtn && typeof cfg.onUse === 'function') {
         els.useBtn.onclick = async () => {
-          await cfg.onUse(els, { tr, showToast, refresh });
+          const currentEls = getElements();
+          const prevFocus = captureTrackedFocus(currentEls);
+          await cfg.onUse(currentEls, {
+            tr,
+            showToast,
+            refresh: (refreshOpts) => refresh(Object.assign({ focusIntent: 'switch', trackedFocus: prevFocus }, refreshOpts)),
+          });
+          handoffFocusFor('switch', prevFocus, getElements());
         };
       }
       if (els.cancelBtn) {
@@ -746,6 +889,16 @@
       return !el.hidden;
     }
 
+    const focusHandoff = createSectionFocusHandoff(
+      getDoc,
+      (els) => [els.installBtn, els.cancelBtn, els.actions, els.feedbackEl].filter(Boolean),
+      (intent, els) => (intent === 'start' || state.downloading
+        ? [els.cancelBtn, els.installBtn, els.toggleEl]
+        : [els.installBtn, els.toggleEl])
+    );
+    const captureTrackedFocus = focusHandoff.capture;
+    const handoffFocusFor = focusHandoff.handoff;
+
     function syncBoxVisibility(elsArg) {
       const els = elsArg || getElements();
       if (!els.box) return;
@@ -753,11 +906,15 @@
       setVisible(els.box, showBox);
     }
 
-    function syncActionsVisibility(elsArg) {
+    function syncActionsVisibility(elsArg, opts) {
       const els = elsArg || getElements();
       if (!els.actions) return;
+      const prevFocus = captureTrackedFocus(els, opts);
       const showActions = Boolean(isVisible(els.installBtn) || isVisible(els.cancelBtn));
       setVisible(els.actions, showActions);
+      if (!(opts && opts.skipHandoff)) {
+        handoffFocusFor((opts && opts.focusIntent) || 'sync', prevFocus, els);
+      }
     }
 
     function formatError(err) {
@@ -855,10 +1012,10 @@
         : tr('cascadeStrongModelLabel');
     }
 
-    function updateGuide(elsArg) {
+    function updateGuide(elsArg, opts) {
       const els = elsArg || getElements();
       syncBoxVisibility(els);
-      syncActionsVisibility(els);
+      syncActionsVisibility(els, opts);
       if (!els.missingGuideEl) return;
       const strongModelId = getSelectedStrongModelId(els);
       const readiness = state.lastStatus ? getCascadeModelReadiness(state.lastStatus, strongModelId) : null;
@@ -874,8 +1031,10 @@
 
     function syncStatus(st, opts) {
       const preserveDlStatus = Boolean(opts && opts.preserveDlStatus);
+      const focusIntent = (opts && opts.focusIntent) || (state.downloading ? 'start' : 'sync');
       state.lastStatus = st || null;
       const els = getElements();
+      const prevFocus = captureTrackedFocus(els, opts);
       const strongModelId = getSelectedStrongModelId(els);
       const readiness = getCascadeModelReadiness(st, strongModelId);
 
@@ -919,19 +1078,23 @@
       }
 
       syncBoxVisibility(els);
-      syncActionsVisibility(els);
-      updateGuide(els);
+      syncActionsVisibility(els, { skipHandoff: true });
+      updateGuide(els, { skipHandoff: true });
+      handoffFocusFor(focusIntent, prevFocus, els);
       return readiness;
     }
 
     async function refresh(opts) {
       const preserveDlStatus = Boolean(opts && opts.preserveDlStatus);
+      const focusIntent = (opts && opts.focusIntent) || 'sync';
+      const trackedFocus = captureTrackedFocus(getElements(), opts);
       if (opts && opts.status) {
-        return syncStatus(opts.status, { preserveDlStatus });
+        return syncStatus(opts.status, { preserveDlStatus, focusIntent, trackedFocus });
       }
       const backend = getBackend();
       if (!backend || typeof backend.getLiteStatus !== 'function') {
         const els = getElements();
+        const prevFocus = trackedFocus || captureTrackedFocus(els);
         setBadgeState(els.fastStatusEl, false);
         setBadgeState(els.strongStatusEl, false);
         setVisible(els.missingGuideEl, false);
@@ -939,16 +1102,20 @@
         setVisible(els.cancelBtn, false);
         setVisible(els.progEl, false);
         syncBoxVisibility(els);
-        syncActionsVisibility(els);
+        syncActionsVisibility(els, { skipHandoff: true });
+        handoffFocusFor(focusIntent, prevFocus, els);
         return null;
       }
       try {
         const st = await backend.getLiteStatus();
-        return syncStatus(st, { preserveDlStatus });
+        const applyPrev = trackedFocus || captureTrackedFocus(getElements());
+        return syncStatus(st, { preserveDlStatus, focusIntent, trackedFocus: applyPrev });
       } catch (err) {
         const els = getElements();
+        const errPrev = trackedFocus || captureTrackedFocus(els);
         syncBoxVisibility(els);
-        syncActionsVisibility(els);
+        syncActionsVisibility(els, { skipHandoff: true });
+        handoffFocusFor('error', errPrev, els);
         const formatted = renderFeedbackError(err, () => refresh());
         if (!formatted.rendered && els.dlStatusEl) {
           els.dlStatusEl.textContent = tr('modelStatusFailed', { err: formatted.message });
@@ -965,7 +1132,9 @@
       }
     }
 
-    function finishDownloadState() {
+    function finishDownloadState(opts) {
+      const els = getElements();
+      const prevFocus = captureTrackedFocus(els, opts);
       clearNextTimer();
       state.downloading = false;
       state.activeReqId = '';
@@ -976,20 +1145,23 @@
       if (typeof cfg.onDownloadingChanged === 'function') {
         cfg.onDownloadingChanged(false);
       }
-      const els = getElements();
       syncBoxVisibility(els);
-      syncActionsVisibility(els);
+      syncActionsVisibility(els, { skipHandoff: true });
+      if (!(opts && opts.skipHandoff)) {
+        handoffFocusFor((opts && opts.focusIntent) || 'sync', prevFocus, els);
+      }
     }
 
-    async function startStep(index) {
+    async function startStep(index, opts) {
       const backend = getBackend();
+      const prevFocus = captureTrackedFocus(getElements(), opts);
       if (!backend || typeof backend.installLiteAsync !== 'function') {
-        finishDownloadState();
+        finishDownloadState({ trackedFocus: prevFocus, focusIntent: 'error' });
         return;
       }
       const modelId = state.queue[index];
       if (!modelId) {
-        finishDownloadState();
+        finishDownloadState({ trackedFocus: prevFocus, focusIntent: 'complete' });
         return;
       }
 
@@ -1021,13 +1193,15 @@
         setVisible(els.dlStatusEl, true);
       }
       syncBoxVisibility(els);
-      syncActionsVisibility(els);
-      updateGuide(els);
+      syncActionsVisibility(els, { skipHandoff: true });
+      updateGuide(els, { skipHandoff: true });
+      handoffFocusFor('start', prevFocus, els);
 
       try {
         await backend.installLiteAsync(reqId, modelId, state.hfToken);
       } catch (err) {
-        finishDownloadState();
+        const errPrev = captureTrackedFocus(getElements());
+        finishDownloadState({ trackedFocus: errPrev, focusIntent: 'error', skipHandoff: true });
         const formatted = renderFeedbackError(
           err,
           () => startInstallMissing(),
@@ -1037,7 +1211,7 @@
           els.dlStatusEl.textContent = tr('modelInstallFailed', { err: formatted.message });
           setVisible(els.dlStatusEl, true);
         }
-        await refresh({ preserveDlStatus: !formatted.rendered });
+        await refresh({ preserveDlStatus: !formatted.rendered, trackedFocus: errPrev, focusIntent: 'error' });
         if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
       }
     }
@@ -1047,6 +1221,7 @@
       if (!backend || typeof backend.installLiteAsync !== 'function' || state.downloading) return;
       if (isOtherDownloadActive(state.lastStatus)) return;
 
+      const prevFocus = captureTrackedFocus(getElements());
       clearFeedback();
       let st = state.lastStatus;
       if (!st && typeof backend.getLiteStatus === 'function') {
@@ -1060,7 +1235,7 @@
       }
       const readiness = getCascadeModelReadiness(st, getSelectedStrongModelId());
       if (readiness.ready || readiness.missingModels.length === 0) {
-        syncStatus(st);
+        syncStatus(st, { trackedFocus: prevFocus, focusIntent: 'complete' });
         return;
       }
 
@@ -1075,7 +1250,7 @@
       }
       if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
 
-      await startStep(0);
+      await startStep(0, { trackedFocus: prevFocus });
     }
 
     async function cancelInstall() {
@@ -1151,31 +1326,34 @@
           return;
         }
 
-        finishDownloadState();
+        const prevFocus = captureTrackedFocus(els);
+        finishDownloadState({ trackedFocus: prevFocus, focusIntent: 'complete' });
         clearFeedback();
         if (typeof d.invalidateCapabilities === 'function') d.invalidateCapabilities();
         if (typeof d.showMessage === 'function') {
           d.showMessage(tr('cascadeDownloadAllDone'), 3500);
         }
-        await refresh();
+        await refresh({ trackedFocus: prevFocus, focusIntent: 'complete' });
         if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
         return;
       }
 
       if (evState === 'canceled') {
-        finishDownloadState();
+        const prevFocus = captureTrackedFocus(els);
+        finishDownloadState({ trackedFocus: prevFocus, focusIntent: 'cancel' });
         clearFeedback();
         if (els.dlStatusEl) {
           els.dlStatusEl.textContent = tr('localDownloadCanceled');
           setVisible(els.dlStatusEl, true);
         }
-        await refresh({ preserveDlStatus: true });
+        await refresh({ preserveDlStatus: true, trackedFocus: prevFocus, focusIntent: 'cancel' });
         if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
         return;
       }
 
       // Error / unknown terminal state
-      finishDownloadState();
+      const prevFocus = captureTrackedFocus(els);
+      finishDownloadState({ trackedFocus: prevFocus, focusIntent: 'error' });
       const formatted = renderFeedbackError(
         message || 'unknown error',
         () => startInstallMissing(),
@@ -1185,7 +1363,7 @@
         els.dlStatusEl.textContent = tr('modelInstallFailed', { err: formatted.message });
         setVisible(els.dlStatusEl, true);
       }
-      await refresh({ preserveDlStatus: !formatted.rendered });
+      await refresh({ preserveDlStatus: !formatted.rendered, trackedFocus: prevFocus, focusIntent: 'error' });
       if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
     }
 

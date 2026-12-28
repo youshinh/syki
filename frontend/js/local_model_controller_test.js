@@ -767,6 +767,395 @@ function isHidden(el, mode) {
     console.log('PASS: cascade settings HTML wiring and JA/EN recommendation copy');
   }
 
+  // 8. createLocalModelController focus handoff (.hidden mode: Ghost / Decision) + non-stealing guard
+  {
+    const env = createTestEnv('hidden');
+    const unrelatedInput = createMockNode('input', env.doc, { id: 'cfg-unrelated' });
+    env.byId.set('cfg-unrelated', unrelatedInput);
+    let installed = false;
+    let activePreset = false;
+    const backend = {
+      getStatus: async () => ({ installed, installing: false, running: false, totalSize: 171840224 }),
+      installAsync: async () => {},
+      cancelInstall: async () => {},
+      removeModel: async () => { installed = false; },
+    };
+    const ctrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'hidden',
+      reqIdPrefix: 'ghost_',
+      doneState: 'done',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        useBtn: 'm-use',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        progress: 'm-progress',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+        remove: 'removeModel',
+      },
+      isActivePreset: () => activePreset,
+      onUse: async (_els, { refresh }) => {
+        activePreset = true;
+        await refresh();
+      },
+    }, env.makeDeps(backend));
+
+    ctrl.bindButtons();
+    await ctrl.refresh();
+
+    // Install start moves focus from hidden/disabled installBtn to cancelBtn
+    env.els.installBtn.focus();
+    env.setNow(1001);
+    await ctrl.startInstall();
+    assert.strictEqual(env.doc.activeElement, env.els.cancelBtn, 'install start focuses cancelBtn');
+
+    // Cancel moves focus from hidden cancelBtn back to installBtn
+    await ctrl.onInstallEvent('ghost_1001', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(env.doc.activeElement, env.els.installBtn, 'cancel restores focus to installBtn');
+
+    // Error moves focus from hidden cancelBtn back to installBtn
+    env.setNow(1002);
+    await ctrl.startInstall();
+    assert.strictEqual(env.doc.activeElement, env.els.cancelBtn);
+    await ctrl.onInstallEvent('ghost_1002', 'model', 'error', 0, 0, 'timeout');
+    assert.strictEqual(env.doc.activeElement, env.els.installBtn, 'error restores focus to installBtn');
+
+    // Completion with inactive preset prefers useBtn over removeBtn
+    env.setNow(1003);
+    await ctrl.startInstall();
+    assert.strictEqual(env.doc.activeElement, env.els.cancelBtn);
+    installed = true;
+    activePreset = false;
+    await ctrl.onInstallEvent('ghost_1003', 'model', 'done', 100, 100, '');
+    assert.strictEqual(env.doc.activeElement, env.els.useBtn, 'completion focuses useBtn when preset is inactive');
+
+    // Preset switch (useBtn) hides useBtn and moves focus to removeBtn
+    await env.els.useBtn.onclick();
+    assert.strictEqual(isHidden(env.els.useBtn, 'hidden'), true);
+    assert.strictEqual(env.doc.activeElement, env.els.removeBtn, 'preset switch moves focus from useBtn to removeBtn');
+
+    // Completion with active preset (useBtn hidden) moves focus to removeBtn
+    installed = false;
+    activePreset = true;
+    await ctrl.refresh();
+    env.els.installBtn.focus();
+    env.setNow(1004);
+    await ctrl.startInstall();
+    assert.strictEqual(env.doc.activeElement, env.els.cancelBtn);
+    installed = true;
+    await ctrl.onInstallEvent('ghost_1004', 'model', 'done', 100, 100, '');
+    assert.strictEqual(env.doc.activeElement, env.els.removeBtn, 'completion focuses removeBtn when useBtn is hidden');
+
+    // Background completion does NOT steal focus when activeElement is outside the model section
+    installed = false;
+    await ctrl.refresh();
+    env.els.installBtn.focus();
+    env.setNow(1005);
+    await ctrl.startInstall();
+    assert.strictEqual(env.doc.activeElement, env.els.cancelBtn);
+    unrelatedInput.focus();
+    installed = true;
+    await ctrl.onInstallEvent('ghost_1005', 'model', 'done', 100, 100, '');
+    assert.strictEqual(env.doc.activeElement, unrelatedInput, 'background completion must not steal focus from unrelated field');
+
+    console.log('PASS: createLocalModelController (.hidden) focus handoff and non-stealing guard');
+  }
+
+  // 9. createLocalModelController focus handoff (.classList mode: Lite disabled installBtn, Diagram async beforeRefresh/applyStatus, PII skipRefresh, Ask Bar guard, section fallback)
+  {
+    // 9a. Lite pattern: hideInstallWhileDownloading: false (installBtn disabled instead of hidden) + Ask Bar inlinePromptInput guard
+    const env = createTestEnv('classList');
+    const askInput = createMockNode('input', env.doc, { id: 'inline-prompt-input' });
+    env.byId.set('inline-prompt-input', askInput);
+    let installed = false;
+    let focusAskBarOnDone = false;
+    const backend = {
+      getStatus: async () => ({ installed, runtimeInstalled: installed }),
+      installAsync: async () => {},
+      cancelInstall: async () => {},
+    };
+    const ctrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'classList',
+      hideInstallWhileDownloading: false,
+      reqIdPrefix: 'lite_',
+      doneState: 'completed',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        progress: 'm-progress',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+      },
+      beforeRefresh(els, { downloading, setVisible }) {
+        if (els.installBtn) els.installBtn.disabled = downloading;
+        setVisible(els.cancelBtn, downloading);
+        if (downloading) setVisible(els.removeBtn, false);
+        return true;
+      },
+      applyStatus(st, els, { downloading, setVisible }) {
+        if (!downloading) {
+          setVisible(els.removeBtn, Boolean(st && st.installed));
+        }
+      },
+      onDone() {
+        if (focusAskBarOnDone) askInput.focus();
+      },
+    }, env.makeDeps(backend));
+
+    await ctrl.refresh();
+    env.els.installBtn.focus();
+    env.setNow(2001);
+    await ctrl.startInstall();
+    assert.strictEqual(isHidden(env.els.installBtn, 'classList'), false, 'Lite keeps installBtn visible while downloading');
+    assert.strictEqual(env.els.installBtn.disabled, true, 'Lite disables installBtn while downloading');
+    assert.strictEqual(env.doc.activeElement, env.els.cancelBtn, 'disabled installBtn hands off focus to cancelBtn');
+
+    // Completion in Settings promotes focus to removeBtn after async applyStatus
+    installed = true;
+    await ctrl.onInstallEvent('lite_2001', 'model', 'completed', 100, 100, '');
+    assert.strictEqual(env.doc.activeElement, env.els.removeBtn, 'Lite completion hands off focus to removeBtn');
+
+    // Ask Bar onDone explicitly focuses inlinePromptInput -> controller must not steal it
+    installed = false;
+    await ctrl.refresh();
+    env.els.installBtn.focus();
+    env.setNow(2002);
+    await ctrl.startInstall();
+    assert.strictEqual(env.doc.activeElement, env.els.cancelBtn);
+    focusAskBarOnDone = true;
+    installed = true;
+    await ctrl.onInstallEvent('lite_2002', 'model', 'completed', 100, 100, '');
+    assert.strictEqual(env.doc.activeElement, askInput, 'Ask Bar onDone focus on inlinePromptInput must be preserved');
+
+    // 9b. Diagram pattern: beforeRefresh hides cancelBtn while installBtn/removeBtn are still hidden, then applyStatus reveals installBtn/removeBtn
+    const dEnv = createTestEnv('classList');
+    let dInstalled = false;
+    const dBackend = {
+      getStatus: async () => ({ installed: dInstalled }),
+      installAsync: async () => {},
+      cancelInstall: async () => {},
+    };
+    const dCtrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'classList',
+      reqIdPrefix: 'diagram_',
+      doneState: 'completed',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        progress: 'm-progress',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+      },
+      beforeRefresh(els, { downloading, setVisible }) {
+        if (downloading) return false;
+        setVisible(els.cancelBtn, false);
+        return true;
+      },
+      applyStatus(st, els, { downloading, setVisible }) {
+        if (!downloading) {
+          setVisible(els.installBtn, !st.installed);
+          els.installBtn.disabled = false;
+          setVisible(els.removeBtn, Boolean(st.installed));
+        }
+      },
+    }, dEnv.makeDeps(dBackend));
+
+    await dCtrl.refresh();
+    dEnv.els.installBtn.focus();
+    dEnv.setNow(3001);
+    await dCtrl.startInstall();
+    assert.strictEqual(dEnv.doc.activeElement, dEnv.els.cancelBtn, 'Diagram install start focuses cancelBtn');
+
+    await dCtrl.onInstallEvent('diagram_3001', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(dEnv.doc.activeElement, dEnv.els.installBtn, 'Diagram cancel focuses installBtn after async applyStatus');
+
+    dEnv.setNow(3002);
+    await dCtrl.startInstall();
+    assert.strictEqual(dEnv.doc.activeElement, dEnv.els.cancelBtn);
+    dInstalled = true;
+    await dCtrl.onInstallEvent('diagram_3002', 'model', 'completed', 100, 100, '');
+    assert.strictEqual(dEnv.doc.activeElement, dEnv.els.removeBtn, 'Diagram completion focuses removeBtn after async applyStatus');
+
+    // 9c. PII Filter pattern: onCanceled / onError mutate buttons and return skipRefresh: true, plus section fallback when all buttons hide
+    const pEnv = createTestEnv('classList');
+    const pFallback = createMockNode('input', pEnv.doc, { id: 'cfg-pii-enabled' });
+    pEnv.byId.set('cfg-pii-enabled', pFallback);
+    const pBackend = {
+      getStatus: async () => ({ available: true, installed: false }),
+      installAsync: async () => {},
+      cancelInstall: async () => {},
+    };
+    const pCtrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'classList',
+      reqIdPrefix: 'pii_',
+      doneState: 'done',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+      },
+      getSectionFallbackFocus: () => [pFallback],
+      applyStatus(st, els, { setVisible }) {
+        setVisible(els.cancelBtn, false);
+        setVisible(els.installBtn, !st.available);
+        setVisible(els.removeBtn, Boolean(st.installed));
+      },
+      onCanceled(els, { setVisible }) {
+        setVisible(els.installBtn, true);
+        els.installBtn.disabled = false;
+        setVisible(els.cancelBtn, false);
+        setVisible(els.removeBtn, false);
+        return { skipRefresh: true };
+      },
+      onError(els, { setVisible }) {
+        setVisible(els.installBtn, true);
+        els.installBtn.disabled = false;
+        setVisible(els.cancelBtn, false);
+        setVisible(els.removeBtn, false);
+        return { skipRefresh: true };
+      },
+    }, pEnv.makeDeps(pBackend));
+
+    pEnv.els.installBtn.focus();
+    pEnv.setNow(4001);
+    await pCtrl.startInstall();
+    assert.strictEqual(pEnv.doc.activeElement, pEnv.els.cancelBtn, 'PII install start focuses cancelBtn');
+
+    await pCtrl.onInstallEvent('pii_4001', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(pEnv.doc.activeElement, pEnv.els.installBtn, 'PII onCanceled (skipRefresh) focuses installBtn');
+
+    pEnv.setNow(4002);
+    await pCtrl.startInstall();
+    await pCtrl.onInstallEvent('pii_4002', 'model', 'error', 0, 0, 'checksum');
+    assert.strictEqual(pEnv.doc.activeElement, pEnv.els.installBtn, 'PII onError (skipRefresh) focuses installBtn');
+
+    // When completion hides all action buttons (available: true, installed: false), focus falls back to section fallback
+    pEnv.setNow(4003);
+    await pCtrl.startInstall();
+    assert.strictEqual(pEnv.doc.activeElement, pEnv.els.cancelBtn);
+    await pCtrl.onInstallEvent('pii_4003', 'model', 'done', 100, 100, '');
+    assert.strictEqual(pEnv.doc.activeElement, pFallback, 'all-hidden completion falls back to section fallback control');
+
+    console.log('PASS: createLocalModelController (.classList) focus handoff for Lite, Diagram, PII Filter, Ask Bar guard, and fallback');
+  }
+
+  // 10. createCascadeModelController focus handoff (install -> cancel -> 2B+4B completion -> #cfg-cascade-enabled) + non-stealing guard
+  {
+    const env = createTestEnv('classList');
+    const addCascadeEl = (id, tag = 'div', classes = []) => {
+      const el = createMockNode(tag, env.doc, { id, classes });
+      env.byId.set(id, el);
+      return el;
+    };
+    const cEls = {
+      box: addCascadeEl('cascade-models-box', 'div', []),
+      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
+      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
+      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
+      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
+      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
+      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
+      actions: addCascadeEl('cascade-dl-actions', 'div', []),
+      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', []),
+      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
+      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
+      unrelated: addCascadeEl('cfg-api-key', 'input'),
+    };
+    cEls.actions.appendChild(cEls.installBtn);
+    cEls.actions.appendChild(cEls.cancelBtn);
+    cEls.box.appendChild(cEls.actions);
+    cEls.toggle.checked = true;
+
+    let status = { runtimeInstalled: false, v8MiniInstalled: false, v8_2Installed: false, installing: false };
+    const backend = {
+      getLiteStatus: async () => Object.assign({}, status),
+      installLiteAsync: async () => {},
+      cancelLiteInstall: async () => {},
+    };
+    const deps = Object.assign(env.makeDeps(backend, 'en'), {
+      scheduleNext: (fn) => fn(),
+    });
+    const ctrl = LocalModelController.createCascadeModelController({
+      elements: {
+        box: 'cascade-models-box',
+        toggle: 'cfg-cascade-enabled',
+        fastStatus: 'cascade-fast-status',
+        strongStatus: 'cascade-strong-status',
+        missingGuide: 'cascade-missing-guide',
+        dlStatus: 'cascade-dl-status',
+        progress: 'cascade-dl-progress',
+        actions: 'cascade-dl-actions',
+        installBtn: 'btn-cascade-install-missing',
+        cancelBtn: 'btn-cascade-cancel',
+        feedback: 'cascade-local-feedback',
+      },
+    }, deps);
+    ctrl.bindButtons();
+    await ctrl.refresh();
+
+    // Activate install -> focus moves to btn-cascade-cancel
+    cEls.installBtn.focus();
+    env.setNow(6001);
+    await ctrl.startInstallMissing();
+    assert.strictEqual(env.doc.activeElement, cEls.cancelBtn, 'Cascade install moves focus to btn-cascade-cancel');
+
+    // Cancel -> focus moves back to btn-cascade-install-missing
+    await ctrl.onInstallEvent('cascade_6001_0', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(env.doc.activeElement, cEls.installBtn, 'Cascade cancel moves focus to btn-cascade-install-missing');
+
+    // Complete both 2B and 4B -> #cascade-dl-actions hides and focus moves to #cfg-cascade-enabled
+    env.setNow(6002);
+    await ctrl.startInstallMissing();
+    assert.strictEqual(env.doc.activeElement, cEls.cancelBtn);
+    env.setNow(6003);
+    status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: false, installing: false };
+    await ctrl.onInstallEvent('cascade_6002_0', 'done', 'completed', 1, 1, '');
+    assert.strictEqual(env.doc.activeElement, cEls.cancelBtn, 'Cascade step 1 -> step 2 keeps focus on btn-cascade-cancel');
+    status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: true, installing: false };
+    await ctrl.onInstallEvent('cascade_6003_1', 'done', 'completed', 1, 1, '');
+    assert.strictEqual(cEls.actions.classList.contains('hidden'), true);
+    assert.strictEqual(env.doc.activeElement, cEls.toggle, 'Cascade completion moves focus to #cfg-cascade-enabled');
+
+    // Background completion does NOT steal focus when activeElement is on an unrelated Settings field
+    status = { runtimeInstalled: true, v8MiniInstalled: false, v8_2Installed: true, installing: false };
+    await ctrl.refresh();
+    cEls.installBtn.focus();
+    env.setNow(6004);
+    await ctrl.startInstallMissing();
+    assert.strictEqual(env.doc.activeElement, cEls.cancelBtn);
+    cEls.unrelated.focus();
+    status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: true, installing: false };
+    await ctrl.onInstallEvent('cascade_6004_0', 'done', 'completed', 1, 1, '');
+    assert.strictEqual(env.doc.activeElement, cEls.unrelated, 'Cascade background completion must not steal focus');
+
+    console.log('PASS: createCascadeModelController focus handoff and non-stealing guard');
+  }
+
   console.log('All local_model_controller tests passed.');
 })().catch((err) => {
   console.error(err);
