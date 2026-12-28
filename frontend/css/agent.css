@@ -72,9 +72,12 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
   inset: var(--agent-top-inset, 66px) 0 var(--ov-inset-bottom, 24px) 0;
   z-index: 6;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-padding-block: 12px;
   background: rgb(var(--page-rgb) / 0.94);
   backdrop-filter: blur(8px);
 }
@@ -82,6 +85,8 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
 .agent-launcher-card {
   width: 100%;
   max-width: 440px;
+  min-width: 0;
+  margin-block: auto;
   padding: 18px 20px;
   border-radius: 10px;
   background: var(--bg-main);
@@ -272,7 +277,7 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
 
 .agent-preset-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -282,6 +287,7 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
   align-items: flex-start;
   justify-content: center;
   gap: 2px;
+  min-width: 0;
   min-height: 36px;
   padding: 7px 9px;
   border-radius: 6px;
@@ -471,6 +477,7 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
 
 .agent-launcher-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 8px;
@@ -814,4 +821,66 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .agent-mermaid-bar {
   background: var(--accent-active-bg);
   color: var(--text-active);
   line-height: 1.2;
+}
+
+/* Responsive reflow for agent launcher (WCAG 2.2 SC 1.4.10 C31/C32 & SC 2.4.11 C43) */
+@media (min-width: 481px) {
+  .secondary-pane-container.pane-compact .agent-launcher {
+    padding: 12px;
+  }
+
+  .secondary-pane-container.pane-compact .agent-launcher-card {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .secondary-pane-container.pane-compact .agent-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .agent-launcher {
+    padding: 12px;
+  }
+
+  .agent-launcher-card {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .agent-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 360px) {
+  .agent-launcher {
+    padding: 8px;
+  }
+
+  .agent-launcher-card {
+    padding: 10px 12px;
+  }
+
+  .agent-preset-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-height: 420px) {
+  .agent-launcher {
+    padding: 8px 12px;
+    scroll-padding-block: 8px;
+  }
+
+  .agent-launcher-card {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .agent-launcher-actions {
+    margin-top: 4px;
+    padding-top: 8px;
+  }
 }
