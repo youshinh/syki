@@ -400,6 +400,32 @@ function assertParityEverywhere(guardian, text, label) {
   assert.strictEqual(normalizeZenkakuMarkdownPrefix('ーーー'), '---');
   assert.strictEqual(normalizeZenkakuMarkdownPrefix('- ［ ］'), '- [ ] ');
   assert.strictEqual(normalizeZenkakuMarkdownPrefix('- ［ｘ］todo'), '- [x] todo');
+
+  // Single-commit unordered lists, ordered lists, blockquotes, and full-width task lists with trailing text
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('・ 項目'), '- 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('－　項目'), '- 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  ＊　項目'), '  - 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('-　項目'), '- 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('*　項目'), '* 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('１．　項目'), '1. 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('１． 項目'), '1. 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('1.　項目'), '1. 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  １２．\t項目'), '  12. 項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('＞　引用'), '> 引用');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('＞ 引用'), '> 引用');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('>　引用'), '> 引用');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  ＞　引用'), '  > 引用');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('－　［ｘ］　タスク'), '- [x] タスク');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('－　［　］　タスク'), '- [ ] タスク');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('・　［Ｘ］タスク'), '- [x] タスク');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('-　［ｘ］　タスク'), '- [x] タスク');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  －　［ ］　タスク'), '  - [ ] タスク');
+
+  // Non-list / non-quote Japanese prose guards
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('・項目'), '・項目');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('１．５'), '１．５');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('＞5'), '＞5');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('＞引用'), '＞引用');
 })();
 
 (function imeKeyLogAndEnglishRetypeCases() {
@@ -729,6 +755,51 @@ function assertParityEverywhere(guardian, text, label) {
   assert.strictEqual(onEditorInputCalls, 1);
   assert.strictEqual(guardian.isInsideCodeBlock(editorEl.value, editorEl.selectionStart), false, 'inline foo｀ must not open a code block');
   assert.strictEqual(guardian.isInsideCode(editorEl.value, editorEl.selectionStart), true, 'inline foo｀ enters inline code');
+
+  // 2c. Combined prefix normalization + trailing full-width backtick in a single commit
+  tabUndoHistory.syncBaseline('tab-1', '');
+  ctx.pendingCompositionSnap.set(editorEl, { text: '', sel: { start: 0, end: 0 }, scrollTop: 0 });
+  editorEl.value = '＃　｀';
+  editorEl.setSelectionRange(3, 3);
+  onEditorInputCalls = 0;
+  editorEl.dispatch('compositionend', { data: '＃　｀' });
+  assert.strictEqual(editorEl.value, '# `', '＃　｀ must normalize heading prefix and trailing ｀ in one commit');
+  assert.strictEqual(editorEl.selectionStart, 3);
+  assert.strictEqual(editorEl.selectionEnd, 3);
+  assert.strictEqual(onEditorInputCalls, 1, 'combined ＃　｀ must call onEditorInput exactly once');
+  const hTickUndo1 = tabUndoHistory.undo('tab-1', editorEl.value);
+  assert.ok(hTickUndo1, 'first Ctrl+Z must exist for ＃　｀');
+  assert.strictEqual(hTickUndo1.text, '＃　｀', 'first Ctrl+Z restores committed ＃　｀');
+  const hTickUndo2 = tabUndoHistory.undo('tab-1', hTickUndo1.text);
+  assert.ok(hTickUndo2, 'second Ctrl+Z must exist for ＃　｀');
+  assert.strictEqual(hTickUndo2.text, '', 'second Ctrl+Z restores pre-composition text for ＃　｀');
+
+  tabUndoHistory.syncBaseline('tab-1', '');
+  ctx.pendingCompositionSnap.set(editorEl, { text: '', sel: { start: 0, end: 0 }, scrollTop: 0 });
+  editorEl.value = '｜列｜｀';
+  editorEl.setSelectionRange(4, 4);
+  onEditorInputCalls = 0;
+  editorEl.dispatch('compositionend', { data: '｜列｜｀' });
+  assert.strictEqual(editorEl.value, '|列|`', '｜列｜｀ must normalize table pipes and trailing ｀ in one commit');
+  assert.strictEqual(editorEl.selectionStart, 4);
+  assert.strictEqual(editorEl.selectionEnd, 4);
+  assert.strictEqual(onEditorInputCalls, 1, 'combined ｜列｜｀ must call onEditorInput exactly once');
+  const tTickUndo1 = tabUndoHistory.undo('tab-1', editorEl.value);
+  assert.ok(tTickUndo1, 'first Ctrl+Z must exist for ｜列｜｀');
+  assert.strictEqual(tTickUndo1.text, '｜列｜｀', 'first Ctrl+Z restores committed ｜列｜｀');
+  const tTickUndo2 = tabUndoHistory.undo('tab-1', tTickUndo1.text);
+  assert.ok(tTickUndo2, 'second Ctrl+Z must exist for ｜列｜｀');
+  assert.strictEqual(tTickUndo2.text, '', 'second Ctrl+Z restores pre-composition text for ｜列｜｀');
+
+  tabUndoHistory.syncBaseline('tab-1', '');
+  ctx.pendingCompositionSnap.set(editorEl, { text: '', sel: { start: 0, end: 0 }, scrollTop: 0 });
+  editorEl.value = '－　［ｘ］　タスク';
+  editorEl.setSelectionRange(editorEl.value.length, editorEl.value.length);
+  onEditorInputCalls = 0;
+  editorEl.dispatch('compositionend', { data: '－　［ｘ］　タスク' });
+  assert.strictEqual(editorEl.value, '- [x] タスク', 'single-commit full-width task list must normalize in one pass');
+  assert.strictEqual(editorEl.selectionStart, '- [x] タスク'.length);
+  assert.strictEqual(onEditorInputCalls, 1, 'single-commit task list must call onEditorInput exactly once');
 
   // 3. Closing-fence check inside code block does NOT rewrite … or ・・・
   editorEl.value = '```js\n……';
