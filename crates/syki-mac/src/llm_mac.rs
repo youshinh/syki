@@ -207,11 +207,17 @@ fn resolve_anthropic_url(base_url: &str) -> String {
     }
 }
 
+struct RequestSpec {
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Value,
+}
+
 fn build_request_spec(
     cfg: &LlmReqConfig,
     prompt: &str,
     data_dir: &Path,
-) -> Result<(String, Vec<(String, String)>, Value), String> {
+) -> Result<RequestSpec, String> {
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     match cfg.kind {
         LlmProviderKind::ManagedLocal => {
@@ -231,7 +237,7 @@ fn build_request_spec(
             let v1_base = lite_mac::ensure_lite_server(&model_id, data_dir)?;
             let url = format!("{}/chat/completions", v1_base.trim_end_matches('/'));
             let body = build_openai_body(cfg, &model_id, prompt);
-            Ok((url, headers, body))
+            Ok(RequestSpec { url, headers, body })
         }
         LlmProviderKind::OpenAiCompat => {
             let url = resolve_openai_url(&cfg.base_url)?;
@@ -247,7 +253,7 @@ fn build_request_spec(
                 &cfg.model
             };
             let body = build_openai_body(cfg, model_id, prompt);
-            Ok((url, headers, body))
+            Ok(RequestSpec { url, headers, body })
         }
         LlmProviderKind::Gemini => {
             let url = resolve_gemini_url(&cfg.base_url, &cfg.model);
@@ -270,7 +276,7 @@ fn build_request_spec(
             if gen_cfg.as_object().is_some_and(|o| !o.is_empty()) {
                 body["generationConfig"] = gen_cfg;
             }
-            Ok((url, headers, body))
+            Ok(RequestSpec { url, headers, body })
         }
         LlmProviderKind::Anthropic => {
             let url = resolve_anthropic_url(&cfg.base_url);
@@ -294,7 +300,7 @@ fn build_request_spec(
             if let Some(t) = cfg.temperature {
                 body["temperature"] = json!(t);
             }
-            Ok((url, headers, body))
+            Ok(RequestSpec { url, headers, body })
         }
     }
 }
@@ -543,11 +549,12 @@ pub fn query_llm_async(
             if cancel.load(Ordering::Acquire) {
                 return Err("キャンセルしました".to_string());
             }
-            let (url, headers, body) = build_request_spec(&cfg, &prompt, &data_dir)?;
+            let spec = build_request_spec(&cfg, &prompt, &data_dir)?;
             if cancel.load(Ordering::Acquire) {
                 return Err("キャンセルしました".to_string());
             }
-            let raw_body = execute_curl_post(&url, &headers, &body, &cancel, &req_id)?;
+            let raw_body =
+                execute_curl_post(&spec.url, &spec.headers, &spec.body, &cancel, &req_id)?;
             extract_response_text(&cfg.kind, &raw_body)
         })();
 
