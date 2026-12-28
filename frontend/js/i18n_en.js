@@ -869,6 +869,8 @@
     agentSessionContinueFailed: "Session continue failed: {err}",
     agentNewSessionFailed: "New session failed: {err}",
     agentReviewSessionFailed: "Review session failed: {err}",
+    agentSessionRenameFailed: "Session rename failed: {err}",
+    agentRevealFolderFailed: "Failed to open folder: {err}",
     liteStatusChecking: "Checking syki-lite status...",
     liteStatusInstalled: "Installed · Ready offline",
     liteStatusMissing: "Not installed",
