@@ -8166,8 +8166,11 @@
 
     // 2. Outside Code:
     if (typeof normalizeZenkakuMarkdownPrefix === 'function') {
-      const normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
+      let normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
       if (normPrefix !== linePrefix) {
+        if (normPrefix.endsWith('｀')) {
+          normPrefix = normPrefix.slice(0, -1) + '`';
+        }
         replaceRangeWithUndo(ed, lineStart, pos, normPrefix);
         ed.setSelectionRange(lineStart + normPrefix.length, lineStart + normPrefix.length);
         onEditorInput(ed);

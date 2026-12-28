@@ -88,22 +88,26 @@
     if (/^[ \t]*｜/.test(prefix)) return prefix.replace(/｜/g, '|');
     m = prefix.match(/^([ \t]*)([ー－―*＊_＿]{3,})$/);
     if (m) return m[1] + '---';
-    m = prefix.match(/^([ \t]*[-*+][ \t]+)(［([xXｘＸ 　])］|\[[ 　]\])[ \t　]?(.*)$/);
+    let cur = prefix;
+    m = cur.match(/^([ \t]*)[・ー－―＊＋][ \t　](.*)$/);
+    if (m) cur = m[1] + '- ' + m[2];
+    else {
+      m = cur.match(/^([ \t]*)([-*+])　(.*)$/);
+      if (m) cur = m[1] + m[2] + ' ' + m[3];
+    }
+    m = cur.match(/^([ \t]*[-*+][ \t]+)(［([xXｘＸ 　])］|\[[ 　]\])[ \t　]?(.*)$/);
     if (m) return m[1] + (/[xXｘＸ]/.test(m[3] || '') ? '[x] ' : '[ ] ') + (m[4] || '');
+    if (cur !== prefix) return cur;
     m = prefix.match(/^([ \t]*)(＃+)[ \t　](.*)$/);
     if (m) return m[1] + '#'.repeat(m[2].length) + ' ' + m[3];
     m = prefix.match(/^([ \t]*)(#{1,6})　(.*)$/);
     if (m) return m[1] + m[2] + ' ' + m[3];
-    m = prefix.match(/^([ \t]*)[・ー－―＊＋][ \t　]$/);
-    if (m) return m[1] + '- ';
-    m = prefix.match(/^([ \t]*)([-*+])　$/);
-    if (m) return m[1] + m[2] + ' ';
-    m = prefix.match(/^([ \t]*)([0-9０-９]+)[\.．][ \t　]$/);
-    if (m) return m[1] + m[2].replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)) + '. ';
-    m = prefix.match(/^([ \t]*\d+\.)　$/);
-    if (m) return m[1] + ' ';
-    m = prefix.match(/^([ \t]*)(?:＞[ \t　]?|>　)$/);
-    if (m) return m[1] + '> ';
+    m = prefix.match(/^([ \t]*)([0-9０-９]+)[\.．][ \t　](.*)$/);
+    if (m) return m[1] + m[2].replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)) + '. ' + m[3];
+    m = prefix.match(/^([ \t]*\d+\.)　(.*)$/);
+    if (m) return m[1] + ' ' + m[2];
+    m = prefix.match(/^([ \t]*)(?:＞|(?:＞[ \t　]|>　)(.*))$/);
+    if (m) return m[1] + '> ' + (m[2] || '');
     return prefix;
   }
 
