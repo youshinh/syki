@@ -424,11 +424,11 @@ fn match_history_link(line: &str, start: usize) -> Option<usize> {
 /// Returns true if `target` ends with `_history_YYYYMMDD_HHMMSS.md`.
 fn is_history_md_target(target: &str) -> bool {
     const SUFFIX_LEN: usize = "_history_YYYYMMDD_HHMMSS.md".len();
-    if target.len() < SUFFIX_LEN || !target.ends_with(".md") {
+    let bytes = target.as_bytes();
+    if bytes.len() < SUFFIX_LEN || !bytes.ends_with(b".md") {
         return false;
     }
-    let tail = &target[target.len() - SUFFIX_LEN..];
-    let b = tail.as_bytes();
+    let b = &bytes[bytes.len() - SUFFIX_LEN..];
     &b[..9] == b"_history_"
         && b[9..17].iter().all(|c| c.is_ascii_digit())
         && b[17] == b'_'
@@ -1679,6 +1679,47 @@ mod tests {
         let md = "Updated summary [history](notes/demo_history_20260401_091530.md)\n[only history](<dir/my note_history_20260401_091530.md>)\nExample `[keep](demo_history_20260401_091530.md)` in code.";
         let expected = "Updated summary\nExample [keep](demo_history_20260401_091530.md) in code.";
         assert_eq!(strip_markdown(md), expected);
+    }
+
+    #[test]
+    fn handles_utf8_targets_in_history_link_detection_without_panicking() {
+        // CJK `.md` links whose multi-byte characters cross the 27-byte suffix offset must not panic
+        // and must be preserved as regular links rather than stripped as history links.
+        assert_eq!(
+            strip_markdown("[設計書](ドキュメント/仕様_history_最終版1.md)"),
+            "設計書"
+        );
+        assert_eq!(
+            strip_markdown("_history_ [履歴](あああああああああa.md)"),
+            "history 履歴"
+        );
+        assert_eq!(
+            strip_markdown("_history_ [メモ](📝📝📝📝📝📝📝a.md)"),
+            "history メモ"
+        );
+
+        // Valid CJK history links (plain and angle-bracketed) are still stripped cleanly.
+        assert_eq!(
+            strip_markdown("要約 [履歴](ドキュメント/仕様_history_20260401_091530.md)"),
+            "要約"
+        );
+        assert_eq!(
+            strip_markdown("要約 [履歴](<ドキュメント/仕様 メモ_history_20260401_091530.md>)"),
+            "要約"
+        );
+
+        // Short targets (< 27 bytes) and non-history UTF-8 targets return false safely.
+        assert!(!super::is_history_md_target(""));
+        assert!(!super::is_history_md_target("a.md"));
+        assert!(!super::is_history_md_target("仕様.md"));
+        assert!(!super::is_history_md_target("_history_20260401_09153.md"));
+        assert!(!super::is_history_md_target(
+            "ドキュメント/仕様_history_最終版1.md"
+        ));
+        assert!(!super::is_history_md_target("あああああああああa.md"));
+        assert!(super::is_history_md_target(
+            "ドキュメント/仕様_history_20260401_091530.md"
+        ));
     }
 
     #[test]
