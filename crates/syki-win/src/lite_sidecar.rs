@@ -828,7 +828,7 @@ pub fn install_lite_async(
     model_installer::spawn_install_with_guard(
         &INSTALL_STATE,
         "lite:install",
-        "既にダウンロードが進行中です",
+        model_installer::INSTALL_BUSY_CODE,
         req_id,
         sender,
         models_dir,

@@ -764,6 +764,7 @@
     errCodeSessionLoadFailed: "Could not load session state.",
     errCodeSessionSaveFailed: "Could not save session state.",
     errCodeModelRemoveFailed: "Could not remove the local model files.",
+    errCodeModelInstallBusy: "A local model download is already in progress.",
     errCodeInvalidParams: "Invalid request parameters.",
     errCodeRpcTimeout: "The backend request timed out.",
     errCodeUnknown: "An unexpected backend error occurred.",

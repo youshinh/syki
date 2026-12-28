@@ -669,6 +669,94 @@ function isHidden(el, mode) {
     console.log('PASS: createCascadeModelController sequential 2B->4B download, cancel, and error retry');
   }
 
+  // 6a. createCascadeModelController: canceling during the 80ms inter-step timer gap resets downloading state and aborts step 2
+  {
+    const env = createTestEnv('classList');
+    const addCascadeEl = (id, tag = 'div', classes = []) => {
+      const el = createMockNode(tag, env.doc, { id, classes });
+      env.byId.set(id, el);
+      return el;
+    };
+    const cEls = {
+      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
+      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
+      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
+      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
+      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
+      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
+      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
+      actions: addCascadeEl('cascade-dl-actions', 'div', ['hidden']),
+      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
+      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
+      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
+    };
+    cEls.toggle.checked = true;
+
+    let status = { runtimeInstalled: false, v8MiniInstalled: false, v8_2Installed: false, installing: false };
+    const installCalls = [];
+    let cancelBackendCalls = 0;
+    let afterChangeCalls = 0;
+    const downloadingEvents = [];
+    const backend = {
+      getLiteStatus: async () => Object.assign({}, status),
+      installLiteAsync: async (reqId, model, hfToken) => {
+        installCalls.push({ reqId, model, hfToken });
+      },
+      cancelLiteInstall: async () => { cancelBackendCalls++; },
+    };
+
+    // Real 80ms inter-step timer (no scheduleNext override)
+    const ctrl = LocalModelController.createCascadeModelController({
+      nextStepDelayMs: 80,
+      elements: {
+        box: 'cascade-models-box',
+        toggle: 'cfg-cascade-enabled',
+        fastStatus: 'cascade-fast-status',
+        strongStatus: 'cascade-strong-status',
+        missingGuide: 'cascade-missing-guide',
+        dlStatus: 'cascade-dl-status',
+        progress: 'cascade-dl-progress',
+        actions: 'cascade-dl-actions',
+        installBtn: 'btn-cascade-install-missing',
+        cancelBtn: 'btn-cascade-cancel',
+        feedback: 'cascade-local-feedback',
+      },
+      onDownloadingChanged: (active) => { downloadingEvents.push(Boolean(active)); },
+      onAfterChange: () => { afterChangeCalls++; },
+    }, env.makeDeps(backend, 'en'));
+
+    env.setNow(10000);
+    await ctrl.refresh();
+    await ctrl.startInstallMissing();
+    assert.strictEqual(installCalls.length, 1);
+    assert.strictEqual(ctrl.getState().downloading, true);
+    assert.strictEqual(downloadingEvents[downloadingEvents.length - 1], true);
+
+    // Complete step 1 -> schedules 80ms timer for step 2
+    status = { runtimeInstalled: true, v8MiniInstalled: true, v8_2Installed: false, installing: false };
+    const afterChangeBeforeCancel = afterChangeCalls;
+    await ctrl.onInstallEvent('cascade_10000_0', 'done', 'completed', 1, 1, '');
+    assert.strictEqual(ctrl.getState().downloading, true, 'still downloading during 80ms inter-step gap');
+    assert.strictEqual(installCalls.length, 1, 'step 2 has not started yet');
+
+    // Cancel during the 80ms gap
+    await ctrl.cancelInstall();
+    assert.strictEqual(ctrl.getState().downloading, false, 'downloading resets immediately on inter-step cancel');
+    assert.strictEqual(downloadingEvents[downloadingEvents.length - 1], false, 'onDownloadingChanged(false) fired immediately');
+    assert.strictEqual(cEls.dlStatus.textContent, I18N.en.localDownloadCanceled, 'localized canceled status rendered');
+    assert.strictEqual(cEls.cancelBtn.classList.contains('hidden'), true, 'cancel button hides after inter-step cancel');
+    assert.strictEqual(cEls.installBtn.classList.contains('hidden'), false, 'install button reappears for remaining model');
+    assert.strictEqual(cEls.installBtn.disabled, false, 'install button re-enables immediately');
+    assert.ok(afterChangeCalls > afterChangeBeforeCancel, 'onAfterChange invoked on inter-step cancel');
+    assert.strictEqual(cancelBackendCalls, 0, 'no redundant backend cancelLiteInstall needed during inter-step gap');
+
+    // Wait past 80ms to verify step 2 never starts
+    await new Promise((r) => setTimeout(r, 120));
+    assert.strictEqual(installCalls.length, 1, 'step 2 must not start after inter-step cancel');
+    assert.strictEqual(ctrl.getState().downloading, false);
+    console.log('PASS: createCascadeModelController inter-step cancel resets downloading state and aborts step 2');
+  }
+
   // 6b. createCascadeModelController: missing-backend fallback clears Checking... badges and hides guide/actions
   {
     const env = createTestEnv('classList');

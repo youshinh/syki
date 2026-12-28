@@ -129,7 +129,9 @@ check('inferCodeFromMessage maps Japanese-prefixed Gemini speech errors and empt
     ['voice cache file not found', 'SPEECH_CACHE_NOT_FOUND', 'errCodeSpeechCacheNotFound'],
     ['Gemini connection error: connection reset', 'SPEECH_CLOUD_CONNECT_FAILED', 'errCodeSpeechCloudConnectFailed'],
     ['Gemini API error (500): internal', 'SPEECH_CLOUD_API_FAILED', 'errCodeSpeechCloudApiFailed'],
-    ['Gemini response parse error: invalid json', 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED', 'errCodeSpeechCloudResponseParseFailed']
+    ['Gemini response parse error: invalid json', 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED', 'errCodeSpeechCloudResponseParseFailed'],
+    ['MODEL_INSTALL_BUSY', 'MODEL_INSTALL_BUSY', 'errCodeModelInstallBusy'],
+    ['既にダウンロードが進行中です', 'MODEL_INSTALL_BUSY', 'errCodeModelInstallBusy']
   ];
   for (const [raw, expectedCode, expectedKey] of cases) {
     const enRes = GoText.formatError(raw, 'en', en);
@@ -139,6 +141,13 @@ check('inferCodeFromMessage maps Japanese-prefixed Gemini speech errors and empt
     assert.ok(!CJK.test(enRes.message), 'English message must not contain Japanese: ' + enRes.message);
     assert.strictEqual(jaRes.message, I18N.ja[expectedKey], raw + ' should localize in Japanese');
   }
+
+  const structuredBusyEn = GoText.formatError({ code: 'MODEL_INSTALL_BUSY', message: '既にダウンロードが進行中です' }, 'en', en);
+  assert.strictEqual(structuredBusyEn.code, 'MODEL_INSTALL_BUSY');
+  assert.strictEqual(structuredBusyEn.message, I18N.en.errCodeModelInstallBusy);
+  assert.ok(!CJK.test(structuredBusyEn.message), 'structured busy error in English must have no Japanese');
+  const structuredBusyJa = GoText.formatError({ code: 'MODEL_INSTALL_BUSY', message: 'MODEL_INSTALL_BUSY' }, 'ja', ja);
+  assert.strictEqual(structuredBusyJa.message, I18N.ja.errCodeModelInstallBusy);
 });
 
 if (failed) {

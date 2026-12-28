@@ -54,6 +54,7 @@
     SESSION_LOAD_FAILED: 'errCodeSessionLoadFailed',
     SESSION_SAVE_FAILED: 'errCodeSessionSaveFailed',
     MODEL_REMOVE_FAILED: 'errCodeModelRemoveFailed',
+    MODEL_INSTALL_BUSY: 'errCodeModelInstallBusy',
     INVALID_PARAMS: 'errCodeInvalidParams',
     RPC_TIMEOUT: 'errCodeRpcTimeout'
   };
@@ -88,6 +89,7 @@
     if (s.includes('Gemini応答読込エラー') || lower.includes('gemini response read error')) return 'SPEECH_CLOUD_RESPONSE_READ_FAILED';
     if (s.includes('Gemini応答解析エラー') || lower.includes('gemini response parse error')) return 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED';
     if (lower.includes('speech component is not supported')) return 'SPEECH_PART_UNSUPPORTED';
+    if (s === 'MODEL_INSTALL_BUSY' || s.includes('既にダウンロードが進行中です')) return 'MODEL_INSTALL_BUSY';
     return '';
   }
 
