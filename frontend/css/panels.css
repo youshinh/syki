@@ -757,6 +757,11 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace
     right: calc(var(--ov-inset-right, 0px) + 8px);
     max-width: calc(100% - var(--ov-inset-left, 0px) - var(--ov-inset-right, 0px) - 16px);
   }
+  body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .find-replace-bar {
+    left: 8px;
+    right: 8px;
+    max-width: calc(100% - 16px);
+  }
   .find-row,
   .replace-row {
     flex-wrap: wrap;
@@ -1081,6 +1086,25 @@ button.inline-prompt-badge:disabled {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
   box-shadow: none;
+}
+
+@media (max-width: 520px) {
+  body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .inline-prompt-bar {
+    left: 0;
+    right: 0;
+    width: min(var(--panel-width, 560px), calc(100% - 16px));
+  }
+  .inline-prompt-row {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 44px;
+    padding: 6px 10px 6px 12px;
+  }
+  #inline-prompt-input {
+    flex: 1 1 120px;
+    min-width: 0;
+    min-height: var(--target-min);
+  }
 }
 
 /* The generated command / long command: the body row, edge to edge; it grows in height, never in width. */
@@ -2255,6 +2279,16 @@ body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .voice-recove
 
   .voice-recovery-body {
     flex: 1 1 100%;
+  }
+
+  body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .voice-inline-banner {
+    left: 0;
+  }
+
+  body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .voice-recovery-bar {
+    left: 0;
+    right: 0;
+    width: min(720px, calc(100% - 16px));
   }
 }
 

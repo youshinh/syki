@@ -512,7 +512,7 @@ body.dark-theme {
 /* Pinned Index Tabs: keep open as a persistent sidebar. Its width is --tab-pinned-w (dragged by the handle at its edge, app.js
    initTabResizer; the least that holds the foot's buttons is TabStrip.PINNED_MIN), the same 200px as before until it is dragged. */
 body.tabs-pinned:not(.tabs-top) {
-  --tab-open-w: var(--tab-pinned-w, 200px);
+  --tab-open-w: max(96px, min(var(--tab-pinned-w, 200px), calc(100vw - 320px)));
 }
 body.tabs-pinned:not(.tabs-top):not([data-view="preview"]) {
   --ov-inset-left: var(--tab-open-w);
@@ -600,6 +600,67 @@ body.tabs-pinned:not(.tabs-top) #workspace #editor-pane {
 }
 body.tabs-pinned:not(.tabs-top) #header #header-title {
   margin-left: calc(var(--tab-open-w) + var(--linenum-w) + var(--pad-x)) !important;
+}
+
+@media (max-width: 520px) {
+  body.tabs-pinned:not(.tabs-top) {
+    --tab-open-w: min(var(--tab-pinned-w, 200px), calc(100vw - 16px));
+  }
+  body.tabs-pinned:not(.tabs-top):not([data-view="preview"]) {
+    --ov-inset-left: 0px;
+  }
+  body.tabs-pinned:not(.tabs-top)[data-view="pair"],
+  body.tabs-pinned:not(.tabs-top)[data-view="agent"] {
+    --ov-inset-right: 0px;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index {
+    width: var(--tab-hit-w) !important;
+    transition: width var(--tab-dur) ease var(--tab-delay), opacity 0.2s ease !important;
+    pointer-events: none !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:hover {
+    --tab-delay: var(--tab-open-delay);
+    --tab-dur: var(--tab-open-ms);
+    width: var(--tab-open-w) !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:focus-within {
+    --tab-delay: 0s;
+    --tab-dur: var(--tab-open-ms);
+    width: var(--tab-open-w) !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:not(:hover):not(:focus-within) .tab-item {
+    background-color: transparent !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:not(:hover):not(:focus-within) .tab-item::before {
+    width: var(--tab-fill-w) !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:not(:hover):not(:focus-within) .tab-title {
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:not(:hover):not(:focus-within) .tab-item .tab-close {
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:not(:hover):not(:focus-within) .tab-index-btn {
+    width: 100%;
+    background-color: transparent !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:not(:hover):not(:focus-within) .tab-index-btn::before {
+    opacity: 0 !important;
+  }
+  body.tabs-pinned:not(.tabs-top) .tab-index:not(:hover):not(:focus-within) .tab-index-btn svg {
+    opacity: 0 !important;
+  }
+  body.tabs-pinned:not(.tabs-top) #tab-index-left .tab-index-resizer {
+    display: none;
+  }
+  body.tabs-pinned:not(.tabs-top) #workspace #editor-pane {
+    padding-left: calc(var(--tab-strip-w) - 2px) !important;
+  }
+  body.tabs-pinned:not(.tabs-top) #header #header-title {
+    margin-left: calc(var(--tab-strip-w) + 8px) !important;
+  }
 }
 
 /* A view with no strip (the preview alone: app.js puts data-tabs="none" on #workspace): the strips are away and out of the Tab order.

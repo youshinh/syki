@@ -168,11 +168,13 @@
   const PINNED_MAX = 480;
   const PINNED_UNPIN = 72;
 
-  // raw: the width the pointer asks for, in px. -> { width, unpin }: width is the clamped one, unpin is true past PINNED_UNPIN.
-  function pinnedWidth(raw) {
+  // raw: the width the pointer asks for, in px; viewportWidth (optional): clamps max above 520px to leave 320px for workspace.
+  function pinnedWidth(raw, viewportWidth) {
+    const vp = Number(viewportWidth);
+    const max = isFinite(vp) && vp > 520 ? Math.max(PINNED_MIN, Math.min(PINNED_MAX, Math.floor(vp - 320))) : PINNED_MAX;
     const n = Number(raw);
-    if (!isFinite(n)) return { width: PINNED_DEFAULT, unpin: false };
-    return { width: Math.round(Math.min(PINNED_MAX, Math.max(PINNED_MIN, n))), unpin: n < PINNED_UNPIN };
+    if (!isFinite(n)) return { width: Math.min(PINNED_DEFAULT, max), unpin: false, max };
+    return { width: Math.round(Math.min(max, Math.max(PINNED_MIN, n))), unpin: n < PINNED_UNPIN, max };
   }
 
   // ---- closed-tab reopen stack & recent files -----------------------------------------------------------------------------------

@@ -11499,12 +11499,16 @@
   // The width of the pinned strip, dragged at its edge: --tab-pinned-w on the page (css/style.css), kept in the browser's storage as a
   // per-person convenience. The least width and the "let go" point are TabStrip's (pinnedWidth).
   const TAB_WIDTH_KEY = 'syki-tabs-pinned-w';
+  function tabViewportW() {
+    return typeof window.innerWidth === 'number' ? window.innerWidth : undefined;
+  }
   function syncTabResizerAria(px) {
     const handle = document.getElementById('tab-index-resizer');
     if (handle && window.TabStrip) {
-      handle.setAttribute('aria-valuenow', String(px));
+      const eff = window.TabStrip.pinnedWidth(px, tabViewportW());
+      handle.setAttribute('aria-valuenow', String(eff.width));
       handle.setAttribute('aria-valuemin', String(window.TabStrip.PINNED_MIN));
-      handle.setAttribute('aria-valuemax', String(window.TabStrip.PINNED_MAX));
+      handle.setAttribute('aria-valuemax', String(eff.max));
     }
   }
   function setPinnedWidth(px) {
@@ -11525,6 +11529,7 @@
     if (saved !== TS.PINNED_DEFAULT) setPinnedWidth(saved); // the default is the CSS's own 200px: nothing to write at start-up
     else syncTabResizerAria(saved);
     const remember = (px) => { try { localStorage.setItem(TAB_WIDTH_KEY, String(px)); } catch (_) {} };
+    if (typeof window.addEventListener === 'function') window.addEventListener('resize', () => syncTabResizerAria(saved));
 
     let dragging = false;
     let last = { width: saved, unpin: false };
@@ -11539,7 +11544,7 @@
     });
     handle.addEventListener('pointermove', (e) => {
       if (!dragging) return;
-      last = TS.pinnedWidth(e.clientX - strip.getBoundingClientRect().left);
+      last = TS.pinnedWidth(e.clientX - strip.getBoundingClientRect().left, tabViewportW());
       handle.classList.toggle('will-unpin', last.unpin);
       if (!last.unpin) setPinnedWidth(last.width);
     });
@@ -11566,7 +11571,9 @@
     handle.addEventListener('keydown', (e) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
-      const next = TS.pinnedWidth(saved + (e.key === 'ArrowRight' ? 16 : -16) * (e.shiftKey ? 3 : 1));
+      const vp = tabViewportW();
+      const cur = TS.pinnedWidth(saved, vp).width;
+      const next = TS.pinnedWidth(cur + (e.key === 'ArrowRight' ? 16 : -16) * (e.shiftKey ? 3 : 1), vp);
       saved = next.width;
       setPinnedWidth(saved);
       remember(saved);
