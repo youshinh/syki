@@ -176,7 +176,26 @@
     });
   }
 
-  function isOverrideCustomized(box) {
+  const TIER_OVERRIDE_BOX_PROVIDER_SELECT = {
+    'cfg-fast-override-box': 'cfg-fast-provider',
+    'cfg-thinking-override-box': 'cfg-thinking-provider'
+  };
+
+  function isOverrideCustomized(box, doc) {
+    if (!box) return false;
+    const providerSelectId = box.id && TIER_OVERRIDE_BOX_PROVIDER_SELECT[box.id];
+    if (providerSelectId) {
+      const lookupDoc = doc || box.ownerDocument || global.document;
+      const providerSel = (lookupDoc && typeof lookupDoc.getElementById === 'function' && lookupDoc.getElementById(providerSelectId))
+        || (box.parentElement && typeof box.parentElement.querySelector === 'function' && box.parentElement.querySelector('#' + providerSelectId));
+      const providerVal = providerSel ? String(providerSel.value || '').trim() : '';
+      if (providerVal && providerVal !== 'inherit') return true;
+      const tierInputs = box.querySelectorAll('input[type="text"], input[type="password"]');
+      for (let i = 0; i < tierInputs.length; i++) {
+        if (String(tierInputs[i].value || '').trim()) return true;
+      }
+      return false;
+    }
     const inputs = box.querySelectorAll('input[type="text"], input[type="password"]');
     for (let i = 0; i < inputs.length; i++) {
       const el = inputs[i];
@@ -190,7 +209,7 @@
 
   function refreshOverrideBoxes(root, doc, syncOpen) {
     root.querySelectorAll('details.ai-override-box').forEach(function (box) {
-      const customized = isOverrideCustomized(box);
+      const customized = isOverrideCustomized(box, doc);
       const badge = box.querySelector('.ai-override-badge');
       if (badge) {
         badge.textContent = customized ? tLabel(doc, 'badgeCustom', 'Custom') : tLabel(doc, 'badgeInherited', 'Inherited');

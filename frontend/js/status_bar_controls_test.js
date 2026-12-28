@@ -403,6 +403,143 @@ function makeFakeDom() {
     console.log('PASS: StatusAI popover delegates keyboard, Escape, and outside-click lifecycle to A11y.bindPopover');
   }
 
+  // 6. bindStatusBarPopover & computePopoverBaseBottom: shared lifecycle for encoding-popover and zoom-popover, including focusTrigger on closeZoomPopover
+  {
+    const vm = require('node:vm');
+    const appJs = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+    const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+    const helperSrc = [
+      'function computePopoverBaseBottom(',
+      'function bindStatusBarPopover(',
+      'function bindZoomPopover(',
+    ].map((sig) => extractFunctionSource(appJs, sig)).join('\n\n');
+
+    function makePopoverHarness({ withA11y }) {
+      const { doc, win } = makeFakeDom();
+      win.innerWidth = 1000;
+      win.innerHeight = 700;
+
+      const registered = new Map();
+      const events = [];
+      win.ChromeOverlay = {
+        bottomLayout: {
+          register(id, cfg) { registered.set(id, cfg); },
+          getBottomInset() { return 28; },
+          recalculate() { events.push('recalculate'); },
+          notifyOpen(id) {
+            events.push(`open:${id}`);
+            for (const [otherId, cfg] of registered.entries()) {
+              if (otherId !== id && cfg.group === 'right-popover' && cfg.isOpen()) cfg.close();
+            }
+          },
+          notifyClose(id) { events.push(`close:${id}`); },
+        },
+      };
+
+      const closeCalls = [];
+      if (withA11y) {
+        win.A11y = {
+          bindPopover(opts) {
+            let open = false;
+            return {
+              open() {
+                open = true;
+                opts.popover.classList.remove('hidden');
+                opts.trigger.setAttribute('aria-expanded', 'true');
+                if (opts.onOpen) opts.onOpen();
+                if (opts.position) opts.position();
+              },
+              close(closeOpts) {
+                closeCalls.push(closeOpts || {});
+                open = false;
+                opts.popover.classList.add('hidden');
+                opts.trigger.setAttribute('aria-expanded', 'false');
+                if (opts.onClose) opts.onClose();
+                if (closeOpts && closeOpts.focus && typeof opts.trigger.focus === 'function') opts.trigger.focus();
+              },
+              isOpen() { return open; },
+            };
+          },
+        };
+      }
+
+      const statZoom = doc.createElement('button');
+      statZoom.id = 'stat-zoom';
+      statZoom.setAttribute('aria-expanded', 'false');
+      statZoom.getBoundingClientRect = () => ({ top: 660, right: 940, bottom: 688, left: 890, width: 50, height: 28 });
+
+      const zoomPopover = doc.createElement('div');
+      zoomPopover.id = 'zoom-popover';
+      zoomPopover.classList.add('hidden');
+      const zoomPopOut = doc.createElement('button');
+      zoomPopOut.id = 'zoom-pop-out';
+      const zoomPopIn = doc.createElement('button');
+      zoomPopIn.id = 'zoom-pop-in';
+      const zoomPopReset = doc.createElement('button');
+      zoomPopReset.id = 'zoom-pop-reset';
+      doc.body.appendChild(statZoom);
+      doc.body.appendChild(zoomPopover);
+      zoomPopover.appendChild(zoomPopOut);
+      zoomPopover.appendChild(zoomPopIn);
+      zoomPopover.appendChild(zoomPopReset);
+
+      const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        statZoom,
+        deferredZoomBound: false,
+        zoomPopController: null,
+        closeZoomPopover: () => {},
+        syncFloatingToastOffset: () => events.push('syncToast'),
+        translateDomSubtree: () => events.push('translate'),
+        renderZoomStatus: () => events.push('renderZoom'),
+        zoomOut: () => {},
+        zoomIn: () => {},
+        zoomReset: () => {},
+      });
+      vm.runInContext(helperSrc, ctx);
+      ctx.bindZoomPopover();
+      return { ctx, doc, statZoom, zoomPopover, registered, events, closeCalls };
+    }
+
+    // 6a. With A11y.bindPopover: computePopoverBaseBottom + closeZoomPopover(true) restores focus to #stat-zoom
+    {
+      const h = makePopoverHarness({ withA11y: true });
+      assert.strictEqual(h.ctx.computePopoverBaseBottom(h.statZoom, 28), 46, 'computePopoverBaseBottom uses trigger top when height > 0');
+      assert.strictEqual(h.ctx.computePopoverBaseBottom({ getBoundingClientRect: () => ({ top: 0, height: 0 }) }, 28), 34, 'computePopoverBaseBottom falls back to liveBottom + 6 when height === 0');
+      assert.ok(h.registered.has('zoom-popover'), 'bindZoomPopover registers zoom-popover with bottomLayout');
+      assert.strictEqual(h.registered.get('zoom-popover').baseBottom(28), 46);
+
+      h.ctx.zoomPopController.open();
+      assert.strictEqual(h.zoomPopover.classList.contains('hidden'), false);
+      assert.strictEqual(h.statZoom.getAttribute('aria-expanded'), 'true');
+      assert.strictEqual(h.zoomPopover.style.right, '60px');
+      assert.strictEqual(h.zoomPopover.style.bottom, '46px');
+
+      h.ctx.closeZoomPopover(true);
+      assert.strictEqual(h.zoomPopover.classList.contains('hidden'), true);
+      assert.strictEqual(h.statZoom.getAttribute('aria-expanded'), 'false');
+      assert.strictEqual(h.doc.activeElement, h.statZoom, 'closeZoomPopover(true) must restore focus to #stat-zoom');
+      assert.deepStrictEqual({ ...h.closeCalls[h.closeCalls.length - 1] }, { focus: true });
+    }
+
+    // 6b. Fallback onclick path (without A11y.bindPopover): toggles popover and restores focus when focusTrigger is true
+    {
+      const h = makePopoverHarness({ withA11y: false });
+      assert.strictEqual(typeof h.statZoom.onclick, 'function', 'fallback onclick must be bound when A11y.bindPopover is absent');
+      h.statZoom.onclick({ stopPropagation() {} });
+      assert.strictEqual(h.zoomPopover.classList.contains('hidden'), false);
+      assert.strictEqual(h.statZoom.getAttribute('aria-expanded'), 'true');
+
+      h.ctx.closeZoomPopover(true);
+      assert.strictEqual(h.zoomPopover.classList.contains('hidden'), true);
+      assert.strictEqual(h.statZoom.getAttribute('aria-expanded'), 'false');
+      assert.strictEqual(h.doc.activeElement, h.statZoom, 'fallback closeZoomPopover(true) must restore focus to #stat-zoom');
+    }
+
+    console.log('PASS: bindStatusBarPopover and computePopoverBaseBottom unify zoom-popover lifecycle and focusTrigger restoration');
+  }
+
   console.log('\nAll status bar controls tests PASSED!');
 })().catch((err) => {
   console.error(err);

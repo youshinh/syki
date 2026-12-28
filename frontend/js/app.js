@@ -2023,15 +2023,19 @@
     svgClone.setAttribute('height', height);
 
     // Determine background color based on container's rendered style or CSS tokens
-    const bodyStyle = window.getComputedStyle ? window.getComputedStyle(document.body) : null;
-    const darkBg = (bodyStyle && (bodyStyle.getPropertyValue('--bg-mermaid-dark').trim() || bodyStyle.getPropertyValue('--bg-main').trim())) || '';
-    const lightBg = (bodyStyle && (bodyStyle.getPropertyValue('--bg-mermaid-light').trim() || bodyStyle.getPropertyValue('--bg-html-page').trim())) || '';
-    let bgColor = window.getComputedStyle(container).backgroundColor;
-    if (!bgColor || bgColor === 'transparent' || bgColor.includes('(0, 0, 0, 0)')) {
-      bgColor = container.classList.contains('tone-dark') ? darkBg : lightBg;
-    }
-    if (!bgColor || bgColor === 'transparent') {
-      bgColor = container.classList.contains('tone-dark') ? (bodyStyle && bodyStyle.getPropertyValue('--page').trim()) || '' : '';
+    const isTransparentBg = Boolean(container.classList && container.classList.contains('mermaid-bg-transparent'));
+    let bgColor = '';
+    if (!isTransparentBg) {
+      const bodyStyle = window.getComputedStyle ? window.getComputedStyle(document.body) : null;
+      const darkBg = (bodyStyle && (bodyStyle.getPropertyValue('--bg-mermaid-dark').trim() || bodyStyle.getPropertyValue('--bg-main').trim())) || '';
+      const lightBg = (bodyStyle && (bodyStyle.getPropertyValue('--bg-mermaid-light').trim() || bodyStyle.getPropertyValue('--bg-html-page').trim())) || '';
+      bgColor = window.getComputedStyle(container).backgroundColor;
+      if (!bgColor || bgColor === 'transparent' || bgColor.includes('(0, 0, 0, 0)')) {
+        bgColor = container.classList.contains('tone-dark') ? darkBg : lightBg;
+      }
+      if (!bgColor || bgColor === 'transparent') {
+        bgColor = container.classList.contains('tone-dark') ? (bodyStyle && bodyStyle.getPropertyValue('--page').trim()) || '' : '';
+      }
     }
 
     const svgXml = new XMLSerializer().serializeToString(svgClone);
@@ -2060,9 +2064,11 @@
             return;
           }
 
-          // Fill background
-          ctx.fillStyle = bgColor;
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          // Fill background unless transparent surface is active
+          if (!isTransparentBg) {
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
 
           // Draw high-resolution SVG
           ctx.imageSmoothingEnabled = true;
@@ -2122,6 +2128,7 @@
     try {
       const canvas = await rasterizeMermaidSvgToCanvas(container);
       downloadCanvasAsPng(canvas, `diagram_${Date.now()}.png`);
+      showMessage(t('mermaidImageDownloaded'), 3500);
     } catch (err) {
       console.warn('Save diagram error:', err);
       showMessage(t('mermaidExportError', { err: err.message || String(err) }), 4000, { important: true });
@@ -6946,7 +6953,7 @@
                   '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
                   '</div>';
               } else {
-                const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
+                const hint = t('mermaidSyntaxHint');
                 container.innerHTML =
                   '<div class="mermaid-error" style="color:var(--coral);">' +
                   escapeHtml(t('mermaidError')) + escapeHtml(err.message) +
@@ -7243,6 +7250,24 @@
   // Intercept all in-preview link clicks to prevent in-webview navigation
   const boundPreviewLinkPanes = new WeakSet();
   let previewLinkNavGen = 0;
+  function isPreviewAnchorNavValid(clickGen, targetTabId, isSecondaryTarget, checkPreviewMode) {
+    if (clickGen !== previewLinkNavGen) return false;
+    if (targetTabId) {
+      if (isSecondaryTarget) {
+        if (typeof secondaryTabId !== 'undefined' && secondaryTabId !== targetTabId) return false;
+      } else if (typeof activeTabId !== 'undefined' && activeTabId !== targetTabId) {
+        return false;
+      }
+    }
+    if (checkPreviewMode) {
+      if (isSecondaryTarget) {
+        if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode !== 'preview') return false;
+      } else if (typeof isPreviewMode !== 'undefined' && !isPreviewMode) {
+        return false;
+      }
+    }
+    return true;
+  }
   function bindPreviewLinkInterceptor(pane) {
     if (!pane || boundPreviewLinkPanes.has(pane)) return;
     boundPreviewLinkPanes.add(pane);
@@ -7371,19 +7396,7 @@
           /* ignore render errors before anchor lookup */
         }
 
-        if (clickGen !== previewLinkNavGen) return;
-        if (targetTabId) {
-          if (isSecondaryTarget) {
-            if (typeof secondaryTabId !== 'undefined' && secondaryTabId !== targetTabId) return;
-          } else if (typeof activeTabId !== 'undefined' && activeTabId !== targetTabId) {
-            return;
-          }
-        }
-        if (isSecondaryTarget) {
-          if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode !== 'preview') return;
-        } else if (typeof isPreviewMode !== 'undefined' && !isPreviewMode) {
-          return;
-        }
+        if (!isPreviewAnchorNavValid(clickGen, targetTabId, isSecondaryTarget, true)) return;
 
         const scrolled = typeof scrollPreviewToAnchor === 'function'
           ? scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: true })
@@ -7393,14 +7406,7 @@
         }
         if (scrolled && typeof requestAnimationFrame === 'function') {
           requestAnimationFrame(() => {
-            if (clickGen !== previewLinkNavGen) return;
-            if (targetTabId) {
-              if (isSecondaryTarget) {
-                if (typeof secondaryTabId !== 'undefined' && secondaryTabId !== targetTabId) return;
-              } else if (typeof activeTabId !== 'undefined' && activeTabId !== targetTabId) {
-                return;
-              }
-            }
+            if (!isPreviewAnchorNavValid(clickGen, targetTabId, isSecondaryTarget, false)) return;
             if (typeof scrollPreviewToAnchor === 'function') {
               scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: false });
             }
@@ -10666,16 +10672,20 @@
     hideCursorAura(true);
     triggerCursorAuraDebounced();
   }, { passive: true });
-  editorEl.addEventListener('focus', () => {
-    activePane = 'primary';
-    updatePaneFocusClasses();
-    if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && !isPreviewMode) {
-      searchMatches({ passive: true });
-    }
-    scheduleUpdateStatusBar();
-    triggerCursorAuraDebounced();
-    warmEditorToolsLazily();
-  });
+  function bindEditorFocusPane(editor, paneName) {
+    if (!editor) return;
+    editor.addEventListener('focus', () => {
+      activePane = paneName;
+      updatePaneFocusClasses();
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && !isPreviewMode) {
+        searchMatches({ passive: true });
+      }
+      scheduleUpdateStatusBar();
+      triggerCursorAuraDebounced();
+      warmEditorToolsLazily();
+    });
+  }
+  bindEditorFocusPane(editorEl, 'primary');
   editorEl.addEventListener('blur', () => {
     clearCompositionState(editorEl);
     flushDeferredAnchorReplacements(editorEl);
@@ -10739,16 +10749,7 @@
       triggerCursorAuraDebounced();
     }, { passive: true });
 
-    editorSecondary.addEventListener('focus', () => {
-      activePane = 'secondary';
-      updatePaneFocusClasses();
-      if (findReplaceBar && !findReplaceBar.classList.contains('hidden') && !isPreviewMode) {
-        searchMatches({ passive: true });
-      }
-      scheduleUpdateStatusBar();
-      triggerCursorAuraDebounced();
-      warmEditorToolsLazily();
-    });
+    bindEditorFocusPane(editorSecondary, 'secondary');
 
     editorSecondary.addEventListener('click', () => {
       activePane = 'secondary';
@@ -11331,6 +11332,12 @@
     return chromeOverlay;
   }
 
+  function computePopoverBaseBottom(trigger, liveBottom) {
+    const r = trigger && typeof trigger.getBoundingClientRect === 'function' ? trigger.getBoundingClientRect() : null;
+    const minBottom = (liveBottom || 0) + 6;
+    return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
+  }
+
   function initBottomLayout() {
     if (bottomLayoutReady) return getBottomLayout();
     const bl = getBottomLayout();
@@ -11366,11 +11373,7 @@
           getEl: () => statusOverflowMenu,
           isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
           close: closeStatusOverflow,
-          baseBottom: (liveBottom) => {
-            const r = statOverflowBtn.getBoundingClientRect();
-            const minBottom = (liveBottom || 0) + 6;
-            return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
-          }
+          baseBottom: (liveBottom) => computePopoverBaseBottom(statOverflowBtn, liveBottom)
         });
       }
     }
@@ -14138,11 +14141,12 @@
     stepFindMatch(-1);
   }
 
-  async function replaceOne() {
+  async function runReplaceOperation(config) {
+    const { retry, requireCurrentMatch, errorLabel, computeEdit, afterRefresh } = config;
     if (!window.FindReplaceEngine) {
       ensureFeature('search').then(() => {
         if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
-          replaceOne();
+          retry();
         }
       }).catch(() => {});
       return;
@@ -14153,7 +14157,7 @@
       await togglePreview();
     }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
-    if (findMatches.length === 0 || currentMatchIndex === -1) {
+    if (findMatches.length === 0 || (requireCurrentMatch && currentMatchIndex === -1)) {
       if (findCount && findCount.classList?.contains('is-error') && typeof showMessage === 'function') {
         const errMsg = findCount.getAttribute('title') || t('findInvalidRegex');
         if (errMsg) showMessage(errMsg);
@@ -14165,124 +14169,112 @@
     const editor = target.editor;
     if (!editor) return;
 
-    const m = findMatches[currentMatchIndex];
-    const rawRepVal = replaceInput.value || '';
-    let repVal = rawRepVal;
-    if (isRegex) {
-      const engine = window.FindReplaceEngine;
-      const query = findInput.value;
-      const text = editor.value;
-      try {
-        const regex = engine.buildFindRegex(query, true, isCaseSensitive);
-        regex.lastIndex = m.start;
-        const execMatch = regex.exec(text);
-        if (execMatch && execMatch.index === m.start && execMatch[0].length === m.end - m.start) {
-          repVal = engine.expandReplacement(rawRepVal, execMatch, text);
-        }
-      } catch (e) {
-        console.warn('Replace regex error:', e);
-        const errMsg = setFindCountRegexError(e);
-        if (errMsg && typeof showMessage === 'function') showMessage(errMsg);
-        return;
-      }
+    let edit;
+    try {
+      edit = computeEdit({ target, editor, engine: window.FindReplaceEngine });
+    } catch (e) {
+      console.warn(errorLabel, e);
+      const errMsg = setFindCountRegexError(e);
+      if (errMsg && typeof showMessage === 'function') showMessage(errMsg);
+      return;
     }
+    if (!edit) return;
 
-    const nextSearchPos = m.start + repVal.length + (m.end === m.start ? 1 : 0);
-    // One undo step (a `.value =` would empty the undo history). The edit needs the note focused for a moment; the focus goes
-    // back to where it was so that Enter in the replace box can go on to the next match.
-    const prevFocus = document.activeElement;
-    replaceRangeWithUndo(editor, m.start, m.end, repVal);
-    clearTimeout(autocompleteTimer); // the edit's input event asked for a ghost suggestion; a replacement is not typing
-    if (prevFocus && prevFocus !== editor && resolveEditorHost(prevFocus) !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
+    if (edit.apply !== false) {
+      // One undo step (a `.value =` would empty the undo history). The edit needs the note focused for a moment; the focus goes
+      // back to where it was so that Enter in the replace box can go on to the next match.
+      const prevFocus = document.activeElement;
+      replaceRangeWithUndo(editor, edit.start, edit.end, edit.replacement);
+      clearTimeout(autocompleteTimer); // the edit's input event asked for a ghost suggestion; a replacement is not typing
+      if (prevFocus && prevFocus !== editor && resolveEditorHost(prevFocus) !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
+    }
     if (target.tab) { target.tab.content = editor.value; target.tab.isDirty = true; renderTabs(); }
     if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
     scheduleUpdateStatusBar();
     saveSessionDebounced();
     if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) debouncedLivePreview();
     searchMatches();
-    if (findMatches.length > 0) {
-      let nextIdx = findMatches.findIndex(match => match.start >= nextSearchPos);
-      if (nextIdx === -1) nextIdx = 0;
-      goToMatch(nextIdx);
-    } else {
-      currentMatchIndex = -1;
-      findCount.textContent = '0/0';
-    }
+    if (typeof afterRefresh === 'function') afterRefresh(edit.meta);
+  }
+
+  async function replaceOne() {
+    await runReplaceOperation({
+      retry: replaceOne,
+      requireCurrentMatch: true,
+      errorLabel: 'Replace regex error:',
+      computeEdit({ editor, engine }) {
+        const m = findMatches[currentMatchIndex];
+        const rawRepVal = replaceInput.value || '';
+        let repVal = rawRepVal;
+        if (isRegex) {
+          const query = findInput.value;
+          const text = editor.value;
+          const regex = engine.buildFindRegex(query, true, isCaseSensitive);
+          regex.lastIndex = m.start;
+          const execMatch = regex.exec(text);
+          if (execMatch && execMatch.index === m.start && execMatch[0].length === m.end - m.start) {
+            repVal = engine.expandReplacement(rawRepVal, execMatch, text);
+          }
+        }
+        const nextSearchPos = m.start + repVal.length + (m.end === m.start ? 1 : 0);
+        return { start: m.start, end: m.end, replacement: repVal, meta: { nextSearchPos } };
+      },
+      afterRefresh({ nextSearchPos }) {
+        if (findMatches.length > 0) {
+          let nextIdx = findMatches.findIndex(match => match.start >= nextSearchPos);
+          if (nextIdx === -1) nextIdx = 0;
+          goToMatch(nextIdx);
+        } else {
+          currentMatchIndex = -1;
+          findCount.textContent = '0/0';
+        }
+      }
+    });
   }
 
   async function replaceAll() {
-    if (!window.FindReplaceEngine) {
-      ensureFeature('search').then(() => {
-        if (window.FindReplaceEngine && findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
-          replaceAll();
+    await runReplaceOperation({
+      retry: replaceAll,
+      requireCurrentMatch: false,
+      errorLabel: 'Replace all regex error:',
+      computeEdit({ editor, engine }) {
+        const query = findInput.value;
+        const repVal = replaceInput.value || '';
+        const text = editor.value;
+        const replacedCount = findMatches.length;
+        const regex = engine.buildFindRegex(query, isRegex, isCaseSensitive);
+        // Plain mode puts the replacement in as typed, like Replace (one) does; only regex mode expands "$1" / "$&".
+        let replaced;
+        if (!isWholeWord) {
+          replaced = text.replace(regex, isRegex ? repVal : () => repVal);
+        } else {
+          // Whole word keeps only some of the regex's matches (the same ones the search counted), so the text is put together by hand.
+          const parts = [];
+          let from = 0;
+          engine.scanFindMatches(text, regex, true, (m) => {
+            parts.push(text.substring(from, m.index), isRegex ? engine.expandReplacement(repVal, m, text) : repVal);
+            from = m.index + m[0].length;
+          });
+          replaced = parts.join('') + text.substring(from);
         }
-      }).catch(() => {});
-      return;
-    }
-    if (typeof exitPreviewFindForReplace === 'function') {
-      await exitPreviewFindForReplace();
-    } else if (isPreviewMode) {
-      await togglePreview();
-    }
-    ensureFreshMatches();
-    if (findMatches.length === 0) {
-      if (findCount && findCount.classList?.contains('is-error') && typeof showMessage === 'function') {
-        const errMsg = findCount.getAttribute('title') || t('findInvalidRegex');
-        if (errMsg) showMessage(errMsg);
-      }
-      return;
-    }
-
-    const target = getActivePaneTarget();
-    const editor = target.editor;
-    if (!editor) return;
-
-    const query = findInput.value;
-    const repVal = replaceInput.value || '';
-    const text = editor.value;
-    const engine = window.FindReplaceEngine;
-    const replacedCount = findMatches.length;
-
-    try {
-      const regex = engine.buildFindRegex(query, isRegex, isCaseSensitive);
-      // Plain mode puts the replacement in as typed, like Replace (one) does; only regex mode expands "$1" / "$&".
-      let replaced;
-      if (!isWholeWord) {
-        replaced = text.replace(regex, isRegex ? repVal : () => repVal);
-      } else {
-        // Whole word keeps only some of the regex's matches (the same ones the search counted), so the text is put together by hand.
-        const parts = [];
-        let from = 0;
-        engine.scanFindMatches(text, regex, true, (m) => {
-          parts.push(text.substring(from, m.index), isRegex ? engine.expandReplacement(repVal, m, text) : repVal);
-          from = m.index + m[0].length;
-        });
-        replaced = parts.join('') + text.substring(from);
-      }
-      const didReplace = replaced !== text;
-      if (didReplace) {
+        const didReplace = replaced !== text;
+        if (!didReplace) return { apply: false, meta: { didReplace: false, replacedCount } };
         // One undo step, and only the stretch from the first change to the last goes through the editor (a whole-note
         // replacement of a big note would be slow and would fill the undo history with a copy of the note).
         const span = changedSpan(text, replaced);
-        const prevFocus = document.activeElement;
-        replaceRangeWithUndo(editor, span.from, span.oldEnd, replaced.substring(span.from, span.newEnd));
-        clearTimeout(autocompleteTimer);
-        if (prevFocus && prevFocus !== editor && resolveEditorHost(prevFocus) !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
+        return {
+          start: span.from,
+          end: span.oldEnd,
+          replacement: replaced.substring(span.from, span.newEnd),
+          meta: { didReplace: true, replacedCount }
+        };
+      },
+      afterRefresh({ didReplace, replacedCount }) {
+        if (didReplace && replacedCount > 0 && typeof showMessage === 'function') {
+          showMessage(replacedCount === 1 ? t('replaceAllDoneOne') : t('replaceAllDone', { count: replacedCount }));
+        }
       }
-      if (target.tab) { target.tab.content = editor.value; target.tab.isDirty = true; renderTabs(); }
-      if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
-      scheduleUpdateStatusBar();
-      saveSessionDebounced();
-      if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) debouncedLivePreview();
-      searchMatches();
-      if (didReplace && replacedCount > 0 && typeof showMessage === 'function') {
-        showMessage(replacedCount === 1 ? t('replaceAllDoneOne') : t('replaceAllDone', { count: replacedCount }));
-      }
-    } catch (e) {
-      console.warn('Replace all regex error:', e);
-      const errMsg = setFindCountRegexError(e);
-      if (errMsg && typeof showMessage === 'function') showMessage(errMsg);
-    }
+    });
   }
 
   // Makes `dst` (one pane) show the text of `src` (the other pane of the same note). Assigning `.value` puts the caret at the end of
@@ -16654,6 +16646,81 @@
   }
   bindSecondaryHeaderListeners();
 
+  function bindStatusBarPopover(config) {
+    const { id, trigger, popover, initialFocus, onBeforeOpen } = config;
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    let controller = null;
+
+    const notifyClose = () => {
+      if (bl && typeof bl.notifyClose === 'function') bl.notifyClose(id);
+      else syncFloatingToastOffset();
+    };
+
+    const close = (focusTrigger) => {
+      if (controller) {
+        controller.close({ focus: !!focusTrigger });
+      } else if (popover && !popover.classList.contains('hidden')) {
+        popover.classList.add('hidden');
+        trigger.setAttribute('aria-expanded', 'false');
+        notifyClose();
+        if (focusTrigger && typeof trigger.focus === 'function') trigger.focus();
+      }
+    };
+
+    if (bl && typeof bl.register === 'function') {
+      bl.register(id, {
+        priority: 20,
+        group: 'right-popover',
+        getEl: () => popover,
+        isOpen: () => !popover.classList.contains('hidden'),
+        close: () => close(false),
+        baseBottom: (liveBottom) => computePopoverBaseBottom(trigger, liveBottom)
+      });
+    }
+
+    const position = () => {
+      if (!popover) return;
+      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
+      const r = trigger.getBoundingClientRect();
+      popover.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+      popover.style.bottom = `${computePopoverBaseBottom(trigger, liveBottom)}px`;
+      if (bl && typeof bl.recalculate === 'function') bl.recalculate();
+      else syncFloatingToastOffset();
+    };
+
+    if (popover && typeof window.A11y?.bindPopover === 'function') {
+      controller = window.A11y.bindPopover({
+        trigger,
+        popover,
+        initialFocus,
+        onOpen: () => {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen(id);
+          if (typeof onBeforeOpen === 'function') onBeforeOpen();
+        },
+        onClose: notifyClose,
+        position
+      });
+    } else if (popover) {
+      trigger.onclick = (e) => {
+        e.stopPropagation();
+        const willOpen = popover.classList.contains('hidden');
+        if (willOpen) {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen(id);
+          if (typeof onBeforeOpen === 'function') onBeforeOpen();
+          popover.classList.remove('hidden');
+          trigger.setAttribute('aria-expanded', 'true');
+          position();
+        } else {
+          popover.classList.add('hidden');
+          trigger.setAttribute('aria-expanded', 'false');
+          notifyClose();
+        }
+      };
+    }
+
+    return { controller, close, position };
+  }
+
   let deferredPopoversBound = false;
   let encodingPopController = null;
   function bindDeferredPopovers() {
@@ -16662,7 +16729,6 @@
     if (!statEncoding || !encodingPopover) return;
     deferredPopoversBound = true;
     statEncoding.onclick = null;
-    if (statEncoding && encodingPopover) {
     const encodingOpts = Array.from(encodingPopover.querySelectorAll('.encoding-popover-opt'));
 
     const renderEncodingPopover = () => {
@@ -16675,94 +16741,29 @@
       });
     };
 
-    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    const encodingPop = bindStatusBarPopover({
+      id: 'encoding-popover',
+      trigger: statEncoding,
+      popover: encodingPopover,
+      initialFocus: () => {
+        const tab = getActiveTab();
+        const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
+        return encodingOpts.find((btn) => btn.getAttribute('data-encoding') === cur) || encodingOpts[0] || null;
+      },
+      onBeforeOpen: renderEncodingPopover
+    });
+    encodingPopController = encodingPop.controller;
+    const closeEncodingPopover = encodingPop.close;
 
-    const closeEncodingPopover = (focusTrigger) => {
-      if (encodingPopController) {
-        encodingPopController.close({ focus: !!focusTrigger });
-      } else if (encodingPopover && !encodingPopover.classList.contains('hidden')) {
-        encodingPopover.classList.add('hidden');
-        statEncoding.setAttribute('aria-expanded', 'false');
-        if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('encoding-popover');
-        else syncFloatingToastOffset();
-        if (focusTrigger && statEncoding.focus) statEncoding.focus();
-      }
-    };
-
-    if (bl && typeof bl.register === 'function') {
-      bl.register('encoding-popover', {
-        priority: 20,
-        group: 'right-popover',
-        getEl: () => encodingPopover,
-        isOpen: () => !encodingPopover.classList.contains('hidden'),
-        close: () => closeEncodingPopover(false),
-        baseBottom: (liveBottom) => {
-          const r = statEncoding.getBoundingClientRect();
-          const minBottom = (liveBottom || 0) + 6;
-          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
-        }
-      });
-    }
-
-    const positionEncodingPopover = () => {
-      if (!encodingPopover) return;
-      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
-      const r = statEncoding.getBoundingClientRect();
-      encodingPopover.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
-      encodingPopover.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
-      if (bl && typeof bl.recalculate === 'function') bl.recalculate();
-      else syncFloatingToastOffset();
-    };
-
-    if (encodingPopover && typeof window.A11y?.bindPopover === 'function') {
-      encodingPopController = window.A11y.bindPopover({
-        trigger: statEncoding,
-        popover: encodingPopover,
-        initialFocus: () => {
-          const tab = getActiveTab();
-          const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
-          return encodingOpts.find((btn) => btn.getAttribute('data-encoding') === cur) || encodingOpts[0] || null;
-        },
-        onOpen: () => {
-          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('encoding-popover');
-          renderEncodingPopover();
-        },
-        onClose: () => {
-          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('encoding-popover');
-          else syncFloatingToastOffset();
-        },
-        position: positionEncodingPopover
-      });
-    } else if (encodingPopover) {
-      statEncoding.onclick = (e) => {
-        e.stopPropagation();
-        const willOpen = encodingPopover.classList.contains('hidden');
-        if (willOpen) {
-          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('encoding-popover');
-          renderEncodingPopover();
-          encodingPopover.classList.remove('hidden');
-          statEncoding.setAttribute('aria-expanded', 'true');
-          positionEncodingPopover();
-        } else {
-          encodingPopover.classList.add('hidden');
-          statEncoding.setAttribute('aria-expanded', 'false');
-          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('encoding-popover');
-          else syncFloatingToastOffset();
-        }
-      };
-    }
-
-    if (encodingPopover) {
-      encodingPopover.addEventListener('keydown', (e) => {
-        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-        if (!encodingOpts.length) return;
-        const idx = encodingOpts.indexOf(document.activeElement);
-        const delta = e.key === 'ArrowDown' ? 1 : -1;
-        const next = idx < 0 ? 0 : (idx + delta + encodingOpts.length) % encodingOpts.length;
-        e.preventDefault();
-        encodingOpts[next].focus();
-      });
-    }
+    encodingPopover.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (!encodingOpts.length) return;
+      const idx = encodingOpts.indexOf(document.activeElement);
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      const next = idx < 0 ? 0 : (idx + delta + encodingOpts.length) % encodingOpts.length;
+      e.preventDefault();
+      encodingOpts[next].focus();
+    });
 
     encodingOpts.forEach((btn) => {
       btn.onclick = (e) => {
@@ -16773,7 +16774,6 @@
         closeEncodingPopover(true);
       };
     });
-    }
   }
   if (statAutosave) statAutosave.onclick = () => handleAutosaveStatusClick();
   if (statHighContrast) statHighContrast.onclick = () => toggleHighContrast();
@@ -16791,6 +16791,7 @@
   }
   let deferredZoomBound = false;
   let zoomPopController = null;
+  let closeZoomPopover = () => {};
   function bindZoomPopover() {
     if (deferredZoomBound) return;
     const zoomPopover = document.getElementById('zoom-popover');
@@ -16801,80 +16802,18 @@
     const zoomPopIn = document.getElementById('zoom-pop-in');
     const zoomPopReset = document.getElementById('zoom-pop-reset');
 
-    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-
-    const closeZoomPopover = () => {
-      if (zoomPopController) {
-        zoomPopController.close({ focus: false });
-      } else if (zoomPopover && !zoomPopover.classList.contains('hidden')) {
-        zoomPopover.classList.add('hidden');
-        statZoom.setAttribute('aria-expanded', 'false');
-        if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('zoom-popover');
-        else syncFloatingToastOffset();
+    const zoomPop = bindStatusBarPopover({
+      id: 'zoom-popover',
+      trigger: statZoom,
+      popover: zoomPopover,
+      initialFocus: zoomPopOut,
+      onBeforeOpen: () => {
+        translateDomSubtree(zoomPopover, false);
+        renderZoomStatus();
       }
-    };
-
-    if (bl && typeof bl.register === 'function') {
-      bl.register('zoom-popover', {
-        priority: 20,
-        group: 'right-popover',
-        getEl: () => zoomPopover,
-        isOpen: () => !zoomPopover.classList.contains('hidden'),
-        close: closeZoomPopover,
-        baseBottom: (liveBottom) => {
-          const r = statZoom.getBoundingClientRect();
-          const minBottom = (liveBottom || 0) + 6;
-          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
-        }
-      });
-    }
-
-    const positionZoomPopover = () => {
-      if (!zoomPopover) return;
-      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
-      const r = statZoom.getBoundingClientRect();
-      zoomPopover.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
-      zoomPopover.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
-      if (bl && typeof bl.recalculate === 'function') bl.recalculate();
-      else syncFloatingToastOffset();
-    };
-
-    if (zoomPopover && typeof window.A11y?.bindPopover === 'function') {
-      zoomPopController = window.A11y.bindPopover({
-        trigger: statZoom,
-        popover: zoomPopover,
-        initialFocus: zoomPopOut,
-        onOpen: () => {
-          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('zoom-popover');
-          translateDomSubtree(zoomPopover, false);
-          renderZoomStatus();
-        },
-        onClose: () => {
-          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('zoom-popover');
-          else syncFloatingToastOffset();
-        },
-        position: positionZoomPopover
-      });
-    } else {
-      statZoom.onclick = (e) => {
-        e.stopPropagation();
-        if (!zoomPopover) return zoomReset();
-        const willOpen = zoomPopover.classList.contains('hidden');
-        if (willOpen) {
-          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('zoom-popover');
-          translateDomSubtree(zoomPopover, false);
-          renderZoomStatus();
-          zoomPopover.classList.remove('hidden');
-          statZoom.setAttribute('aria-expanded', 'true');
-          positionZoomPopover();
-        } else {
-          zoomPopover.classList.add('hidden');
-          statZoom.setAttribute('aria-expanded', 'false');
-          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('zoom-popover');
-          else syncFloatingToastOffset();
-        }
-      };
-    }
+    });
+    zoomPopController = zoomPop.controller;
+    closeZoomPopover = zoomPop.close;
     if (zoomPopOut) zoomPopOut.onclick = (e) => { e.stopPropagation(); zoomOut(); };
     if (zoomPopIn) zoomPopIn.onclick = (e) => { e.stopPropagation(); zoomIn(); };
     if (zoomPopReset) zoomPopReset.onclick = (e) => { e.stopPropagation(); zoomReset(); };
@@ -22489,6 +22428,38 @@
     };
     const sorted = statuses.slice().sort((a, b) => orderRank(a.status) - orderRank(b.status));
 
+    function appendPluginTechDetails(targetCard, rec, pluginDisplayName, includePolicyReason, rawDiagnostic) {
+      const diag = includePolicyReason
+        ? (typeof rec.policyReason === 'string' ? rec.policyReason : '')
+        : (typeof rawDiagnostic === 'string' ? rawDiagnostic.trim() : '');
+      if (!includePolicyReason && !rec.sha256 && !diag) return;
+      const details = document.createElement('details');
+      details.className = 'plugin-tech-details';
+      const summary = document.createElement('summary');
+      const techDetailsLabel = t('pluginTechDetails');
+      summary.textContent = techDetailsLabel;
+      summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
+      const techBody = document.createElement('div');
+      techBody.className = 'plugin-tech-body';
+      if (!includePolicyReason && rec.sha256 && !diag) {
+        techBody.textContent = 'sha256:' + rec.sha256;
+      } else {
+        if (rec.sha256) {
+          const hashLine = document.createElement('div');
+          hashLine.textContent = 'sha256:' + rec.sha256;
+          techBody.appendChild(hashLine);
+        }
+        if (diag) {
+          const diagLine = document.createElement('div');
+          diagLine.textContent = diag;
+          techBody.appendChild(diagLine);
+        }
+      }
+      details.appendChild(summary);
+      details.appendChild(techBody);
+      targetCard.appendChild(details);
+    }
+
     for (let i = 0; i < sorted.length; i += 1) {
       const rec = sorted[i];
       const badge = pluginStatusBadgeMeta(rec.status);
@@ -22521,36 +22492,6 @@
       titleRow.appendChild(badgeEl);
       header.appendChild(titleRow);
       card.appendChild(header);
-
-      const appendPluginTechDetails = (targetCard, rawDiagnostic) => {
-        const diag = typeof rawDiagnostic === 'string' ? rawDiagnostic.trim() : '';
-        if (!rec.sha256 && !diag) return;
-        const details = document.createElement('details');
-        details.className = 'plugin-tech-details';
-        const summary = document.createElement('summary');
-        const techDetailsLabel = t('pluginTechDetails');
-        summary.textContent = techDetailsLabel;
-        summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
-        const techBody = document.createElement('div');
-        techBody.className = 'plugin-tech-body';
-        if (rec.sha256 && !diag) {
-          techBody.textContent = 'sha256:' + rec.sha256;
-        } else {
-          if (rec.sha256) {
-            const hashLine = document.createElement('div');
-            hashLine.textContent = 'sha256:' + rec.sha256;
-            techBody.appendChild(hashLine);
-          }
-          if (diag) {
-            const diagLine = document.createElement('div');
-            diagLine.textContent = diag;
-            techBody.appendChild(diagLine);
-          }
-        }
-        details.appendChild(summary);
-        details.appendChild(techBody);
-        targetCard.appendChild(details);
-      };
 
       const createPluginRevokeButton = () => {
         const revokeBtn = document.createElement('button');
@@ -22606,27 +22547,7 @@
           card.appendChild(ul);
         }
 
-        const details = document.createElement('details');
-        details.className = 'plugin-tech-details';
-        const summary = document.createElement('summary');
-        const techDetailsLabel = t('pluginTechDetails');
-        summary.textContent = techDetailsLabel;
-        summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
-        const techBody = document.createElement('div');
-        techBody.className = 'plugin-tech-body';
-        if (rec.sha256) {
-          const hashLine = document.createElement('div');
-          hashLine.textContent = 'sha256:' + rec.sha256;
-          techBody.appendChild(hashLine);
-        }
-        if (rec.policyReason) {
-          const reasonLine = document.createElement('div');
-          reasonLine.textContent = rec.policyReason;
-          techBody.appendChild(reasonLine);
-        }
-        details.appendChild(summary);
-        details.appendChild(techBody);
-        card.appendChild(details);
+        appendPluginTechDetails(card, rec, pluginDisplayName, true);
 
         const actions = document.createElement('div');
         actions.className = 'plugin-card-actions';
@@ -22843,7 +22764,7 @@
         devHelpEl.textContent = t('pluginDevModeHelp');
         card.appendChild(devHelpEl);
 
-        appendPluginTechDetails(card);
+        appendPluginTechDetails(card, rec, pluginDisplayName, false);
       } else if (rec.status === 'isolated') {
         const row = document.createElement('div');
         row.className = 'plugin-card-row';
@@ -22895,14 +22816,14 @@
           card.appendChild(errDesc);
         }
 
-        appendPluginTechDetails(card);
+        appendPluginTechDetails(card, rec, pluginDisplayName, false);
       } else if (rec.status === 'blocked') {
         const desc = document.createElement('p');
         desc.className = 'plugin-card-desc';
         desc.textContent = formatPluginPolicyReason(rec);
         card.appendChild(desc);
 
-        appendPluginTechDetails(card, rec.policyReason || rec.lastError);
+        appendPluginTechDetails(card, rec, pluginDisplayName, false, rec.policyReason || rec.lastError);
 
         const ruleId = typeof rec.policyRuleId === 'string' ? rec.policyRuleId.trim() : '';
         const isFileBlock = PLUGIN_FILE_POLICY_RULES.has(ruleId);
@@ -22979,7 +22900,7 @@
             : formatPluginPolicyReason(rec);
           card.appendChild(desc);
         }
-        appendPluginTechDetails(card, rec.lastError || rec.policyReason);
+        appendPluginTechDetails(card, rec, pluginDisplayName, false, rec.lastError || rec.policyReason);
         if (rec.status === 'error' || rec.status === 'unloaded') {
           const actions = document.createElement('div');
           actions.className = 'plugin-card-actions';

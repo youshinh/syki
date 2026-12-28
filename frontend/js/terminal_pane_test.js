@@ -4774,6 +4774,169 @@ function makeMockEnv() {
     console.log('PASS: autonomous loop tooltips, announcements, TaskManager, and failure statuses are localized without Maker/Checker/VERDICT jargon in EN and JA');
   }
 
+  // Test: unified agent-ctx-loop-start error handling, ptyRename rejection rollback, and localized reveal-folder error
+  {
+    // 1. agent-ctx-loop-start handles phase: 'failed' and thrown errors via shared helper (showMessage + showToast fallback)
+    const makeTerminalCtxHarness = ({ lang = 'en', withShowMessage = true, withShowToast = true, revealErr = null } = {}) => {
+      const showMessageCalls = [];
+      const showToastCalls = [];
+      const btns = {};
+      const ids = ['agent-ctx-loop-start', 'agent-ctx-reveal-explorer', 'ctx-harness-start'];
+      for (const id of ids) {
+        btns[id] = { id, onclick: null, classList: createMockClassList() };
+      }
+      const fakeDoc = {
+        documentElement: { lang },
+        getElementById: (id) => btns[id] || null,
+        addEventListener() {}
+      };
+      const fakeEd = { value: '## [ ] Fix bug\n- Criteria:\n  - pass\n---', selectionStart: 0, selectionEnd: 14, scrollTop: 0 };
+      let loopMode = 'failed_status';
+      const targetSession = { id: 'cc-1', preset: 'cc', dir: '/missing/folder', running: true, label: 'Work' };
+      const ctrl = {
+        hasRunningSession: () => true,
+        getActiveSession: () => targetSession,
+        getSessionById: (id) => (id === targetSession.id ? targetSession : null),
+        getSessionsMeta: () => [targetSession],
+        startLoop: async () => {
+          if (loopMode === 'failed_status') {
+            return {
+              phase: 'failed',
+              statusText: lang === 'ja'
+                ? '利用可能な AI エージェント (agy / codex / claude) が見つかりません'
+                : 'No available AI agent (agy / codex / claude) found'
+            };
+          }
+          throw new Error('backend loop crash');
+        }
+      };
+      const cfg = {
+        doc: fakeDoc,
+        win: {
+          backend: {
+            showInFileExplorer: async () => {
+              if (revealErr) throw revealErr;
+            }
+          }
+        },
+        editorEl: fakeEd,
+        agentTabContextMenu: { classList: createMockClassList() },
+        getController: () => ctrl,
+        ensureController: () => ctrl,
+        getActiveTab: () => ({ id: 'tab-1', path: '', content: fakeEd.value }),
+        getLanguage: () => lang,
+        t: makeI18nT(lang),
+        hideAllContextMenus: () => {}
+      };
+      if (withShowMessage) cfg.showMessage = (msg, ms, opts) => showMessageCalls.push({ msg, ms, opts });
+      if (withShowToast) cfg.showToast = (msg, ms, opts) => showToastCalls.push({ msg, ms, opts });
+      TP.createWorkspaceBridge(cfg);
+      return { btns, showMessageCalls, showToastCalls, setLoopMode: (m) => { loopMode = m; } };
+    };
+
+    for (const lang of ['en', 'ja']) {
+      const h = makeTerminalCtxHarness({ lang, revealErr: new Error('ENOENT: path not found') });
+
+      // agent-ctx-loop-start: phase === 'failed'
+      h.setLoopMode('failed_status');
+      await h.btns['agent-ctx-loop-start'].onclick();
+      assert.strictEqual(h.showMessageCalls.length, 1, `${lang}: agent-ctx-loop-start phase:failed must notify user`);
+      assert.strictEqual(h.showMessageCalls[0].ms, 5000);
+      assert.deepStrictEqual(h.showMessageCalls[0].opts, { important: true });
+      assert.ok(
+        h.showMessageCalls[0].msg.includes(lang === 'ja' ? '利用可能な AI エージェント' : 'No available AI agent'),
+        `${lang}: agent-ctx-loop-start phase:failed must show localized statusText`
+      );
+
+      // agent-ctx-loop-start: thrown error
+      h.setLoopMode('throw');
+      await h.btns['agent-ctx-loop-start'].onclick();
+      assert.strictEqual(h.showMessageCalls.length, 2, `${lang}: agent-ctx-loop-start rejection must notify user`);
+      assert.strictEqual(h.showMessageCalls[1].ms, 5000);
+      assert.deepStrictEqual(h.showMessageCalls[1].opts, { important: true });
+      assert.ok(
+        h.showMessageCalls[1].msg.includes(lang === 'ja' ? 'ループの開始に失敗しました' : 'Loop start failed')
+          && h.showMessageCalls[1].msg.includes('backend loop crash'),
+        `${lang}: agent-ctx-loop-start rejection must use localized agentLoopStartFailed`
+      );
+
+      // agent-ctx-reveal-explorer: rejected showInFileExplorer shows localized wrapper, not raw error alone
+      await h.btns['agent-ctx-reveal-explorer'].onclick();
+      assert.strictEqual(h.showMessageCalls.length, 3, `${lang}: agent-ctx-reveal-explorer rejection must notify user`);
+      assert.deepStrictEqual(h.showMessageCalls[2].opts, { important: true });
+      assert.notStrictEqual(h.showMessageCalls[2].msg, 'ENOENT: path not found', `${lang}: reveal failure must not show raw error string directly`);
+      assert.ok(
+        h.showMessageCalls[2].msg.includes(lang === 'ja' ? 'フォルダを開けませんでした' : 'Failed to open folder')
+          && h.showMessageCalls[2].msg.includes('ENOENT: path not found'),
+        `${lang}: reveal failure must use localized agentRevealFolderFailed`
+      );
+    }
+
+    // showToast fallback when showMessage is absent (consolidated notifyMessage -> toast)
+    const fallbackH = makeTerminalCtxHarness({ lang: 'en', withShowMessage: false, withShowToast: true, revealErr: new Error('disk offline') });
+    await fallbackH.btns['agent-ctx-reveal-explorer'].onclick();
+    assert.strictEqual(fallbackH.showToastCalls.length, 1, 'reveal failure must fall back to showToast when showMessage is absent');
+    assert.deepStrictEqual(fallbackH.showToastCalls[0].opts, { important: true });
+    assert.ok(fallbackH.showToastCalls[0].msg.includes('Failed to open folder'), 'showToast fallback must use localized agentRevealFolderFailed');
+
+    // 2. renameSession / beginRenameSession rollback on ptyRename rejection (EN and JA)
+    for (const lang of ['en', 'ja']) {
+      const env = makeMockEnv();
+      const messages = [];
+      const changedSnapshots = [];
+      const backend = {
+        ptyStartWithOptions: async (explicitId, preset, dir, label) => JSON.stringify({
+          id: explicitId || 'cc-1',
+          preset,
+          dir,
+          label
+        }),
+        ptyRename: async () => { throw new Error('ipc write denied'); },
+        ptyWrite: async () => {},
+        ptyResize: async () => {}
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        getLanguage: () => lang,
+        t: makeI18nT(lang),
+        showMessage: (msg, ms, opts) => messages.push({ msg, ms, opts }),
+        onSessionsChanged: (meta) => changedSnapshots.push(meta)
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+      const s1 = await ctrl.startSession('cc', '/repo', { explicitId: 'cc-1', label: 'Original' });
+      const changesBefore = changedSnapshots.length;
+
+      // Direct renameSession returns false, preserves label, restores via notifyChange, notifies user
+      const ok = await ctrl.renameSession(s1.id, 'Renamed');
+      assert.strictEqual(ok, false, `${lang}: renameSession must return false on ptyRename rejection`);
+      assert.strictEqual(ctrl.getSessionById(s1.id).label, 'Original', `${lang}: s.label must remain unchanged on ptyRename rejection`);
+      assert.ok(changedSnapshots.length > changesBefore, `${lang}: notifyChange must fire on ptyRename rejection to restore tab UI`);
+      assert.strictEqual(changedSnapshots[changedSnapshots.length - 1][0].label, 'Original', `${lang}: restored tab metadata must keep persisted label`);
+      assert.strictEqual(messages.length, 1, `${lang}: rename failure must notify user`);
+      assert.deepStrictEqual(messages[0].opts, { important: true });
+      assert.ok(
+        messages[0].msg.includes(lang === 'ja' ? 'セッション名の変更に失敗しました' : 'Session rename failed')
+          && messages[0].msg.includes('ipc write denied'),
+        `${lang}: rename failure must use localized agentSessionRenameFailed`
+      );
+
+      // Inline beginRenameSession commit rolls back cleanly without mutating label
+      assert.strictEqual(ctrl.beginRenameSession(s1.id), true);
+      const floatWrap = env.root.children.find((c) => c.className === 'agent-rename-floating');
+      const renameInput = floatWrap.children[0];
+      renameInput.value = 'Draft Name';
+      renameInput.onkeydown({ key: 'Enter', stopPropagation() {}, preventDefault() {} });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.strictEqual(ctrl.getSessionById(s1.id).label, 'Original', `${lang}: inline rename commit must keep previous label on rejection`);
+      assert.strictEqual(messages.length, 2, `${lang}: inline rename failure must notify user`);
+    }
+
+    passed++;
+    console.log('PASS: agent-ctx-loop-start errors, ptyRename rejection rollback, and showInFileExplorer localized errors work in EN and JA');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);

@@ -1313,6 +1313,7 @@ function createSplitHarness(opts = {}) {
       'function getActiveEditor(',
       'function onEditorInput(',
       'function updateImeGuardianFenceCacheOnInput(',
+      'function bindEditorFocusPane(',
       'function bindSecondaryEditorListeners('
     ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
 
@@ -1546,12 +1547,13 @@ function createSplitHarness(opts = {}) {
       'function getLayoutScrollContainers(',
       'function bindLayoutContainerScrollGuards(',
       'function bindSecondaryPaneOnce(',
+      'function bindEditorFocusPane(',
       'function bindSecondaryEditorListeners('
     ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
 
     // Extract primary editor select & scroll listener registration block directly from app.js
     const primarySelectIdx = APP_SRC.indexOf("editorEl.addEventListener('select', () => {");
-    const primaryFocusIdx = APP_SRC.indexOf("editorEl.addEventListener('focus', () => {", primarySelectIdx);
+    const primaryFocusIdx = APP_SRC.indexOf("function bindEditorFocusPane(", primarySelectIdx);
     assert.ok(primarySelectIdx > 0 && primaryFocusIdx > primarySelectIdx, 'primary select/scroll listeners must exist in app.js');
     const primarySelectScrollSrc = APP_SRC.slice(primarySelectIdx, primaryFocusIdx);
 
