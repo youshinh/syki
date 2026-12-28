@@ -50,15 +50,20 @@ pub(crate) fn classify_managed_sidecar(
     }
     let p = provider.trim().to_ascii_lowercase();
     let b = base_url.trim().to_ascii_lowercase();
+    let m = model.trim().to_ascii_lowercase();
     if p == "syki-diagram"
         || b == crate::lite_sidecar::DIAGRAM_PRESET_BASE_URL
         || b.starts_with("syki-diagram://")
+        || m.starts_with("syki-diagram")
     {
         return Some(ManagedSidecarTarget::Diagram);
     }
     if p == "syki-lite"
+        || p == "syki-small"
         || b == crate::lite_sidecar::LITE_PRESET_BASE_URL
         || b.starts_with("syki-lite://")
+        || b.starts_with("syki-small://")
+        || crate::lite_sidecar::is_small_model_id(model)
     {
         return Some(ManagedSidecarTarget::Lite);
     }
@@ -910,8 +915,41 @@ fn extract_gemini_text(val: &Value) -> Option<String> {
     }
 }
 
-fn strip_think_tags(s: &str) -> String {
+pub(crate) fn strip_think_tags(s: &str) -> String {
     let mut out = s.to_string();
+    // Harmony channel tags: prefer final channel output if present.
+    if let Some(pos) = out.rfind("<|channel|>final") {
+        let after = &out[pos + "<|channel|>final".len()..];
+        let trimmed = after.strip_prefix("<|message|>").unwrap_or(after);
+        out = trimmed.to_string();
+    } else {
+        while let Some(start) = out.find("<|channel|>analysis") {
+            if let Some(rel_end) = out[start..].find("<|end|>") {
+                let end = start + rel_end + "<|end|>".len();
+                out.replace_range(start..end, "");
+            } else {
+                out.truncate(start);
+                break;
+            }
+        }
+    }
+    for tok in [
+        "<|start|>assistant",
+        "<|channel|>final",
+        "<|channel|>commentary",
+        "<|channel|>analysis",
+        "<|start|>",
+        "<|end|>",
+        "<|message|>",
+        "<|return|>",
+        "<|call|>",
+        "<|channel|>",
+        "<|constrain|>",
+    ] {
+        if out.contains(tok) {
+            out = out.replace(tok, "");
+        }
+    }
     while let Some(start) = out.find("<think>") {
         if let Some(rel_end) = out[start..].find("</think>") {
             let end = start + rel_end + "</think>".len();
@@ -1018,10 +1056,12 @@ fn query_llm_via_cascade(
         };
 
     let constraints = build_cascade_constraints(cfg);
-    let backend = crate::cascade_router::HttpCascadeBackend::new(timeout).with_strong_small(
-        strong_endpoint.clone(),
-        crate::lite_sidecar::is_small_model_id(strong_model),
-    );
+    let backend = crate::cascade_router::HttpCascadeBackend::new(timeout)
+        .with_strong_small(
+            strong_endpoint.clone(),
+            crate::lite_sidecar::is_small_model_id(strong_model),
+        )
+        .with_system_prompt(cfg.system_prompt.clone());
     let router_cfg = crate::cascade_router::CascadeConfig {
         fast_endpoint,
         strong_endpoint,
@@ -1053,18 +1093,26 @@ pub fn query_llm_sync_with_data_dir(
         return Err("cancelled".to_string());
     }
 
-    if let Some(cascade_cfg) = cfg.cascade.as_ref().filter(|c| c.enabled) {
-        let local_ready = has_explicit_cascade_endpoints(cascade_cfg)
-            || crate::lite_sidecar::has_cascade_lite_models_for(
-                resolve_cascade_strong_model(cascade_cfg),
-                data_dir,
-            );
-        if should_route_via_cascade(cascade_cfg, local_ready) {
-            return query_llm_via_cascade(prompt, cfg, cascade_cfg, timeout, data_dir);
+    // Only allow managed 2B->strong cascade for managed syki-lite requests (not cloud,
+    // not textFast/textThinking overrides, not syki-diagram/syki-decision, and not explicit syki-small).
+    let is_cascade_eligible = matches!(
+        classify_managed_sidecar(&cfg.provider, &cfg.base_url, &cfg.model),
+        Some(ManagedSidecarTarget::Lite)
+    ) && !crate::lite_sidecar::is_small_model_id(&cfg.model);
+    if is_cascade_eligible {
+        if let Some(cascade_cfg) = cfg.cascade.as_ref().filter(|c| c.enabled) {
+            let local_ready = has_explicit_cascade_endpoints(cascade_cfg)
+                || crate::lite_sidecar::has_cascade_lite_models_for(
+                    resolve_cascade_strong_model(cascade_cfg),
+                    data_dir,
+                );
+            if should_route_via_cascade(cascade_cfg, local_ready) {
+                return query_llm_via_cascade(prompt, cfg, cascade_cfg, timeout, data_dir);
+            }
+            // Safe runtime fallback: when cascade is enabled without explicit endpoints and
+            // either the 2B or 4B managed local model is not yet installed, fall through to
+            // the configured single-model path instead of failing silently or hard-erroring.
         }
-        // Safe runtime fallback: when cascade is enabled without explicit endpoints and
-        // either the 2B or 4B managed local model is not yet installed, fall through to
-        // the configured single-model path instead of failing silently or hard-erroring.
     }
 
     let endpoint = resolve_llm_endpoint(cfg, data_dir)?;
@@ -1191,6 +1239,9 @@ pub fn query_llm_sync_with_data_dir(
         let hint = if local_compat {
             body_a["chat_template_kwargs"] =
                 crate::lite_sidecar::local_chat_template_kwargs(&model);
+            if crate::lite_sidecar::is_small_model_id(&model) {
+                body_a["repeat_penalty"] = json!(1.0);
+            }
             body_a["stream"] = json!(true);
             send_local_openai_streaming_post(&url, &api_key, &body_a, timeout, cancel_flag, true)?
         } else {
@@ -1240,6 +1291,9 @@ pub fn query_llm_sync_with_data_dir(
         if local_compat {
             body_b["chat_template_kwargs"] =
                 crate::lite_sidecar::local_chat_template_kwargs(&model);
+            if crate::lite_sidecar::is_small_model_id(&model) {
+                body_b["repeat_penalty"] = json!(1.0);
+            }
             body_b["stream"] = json!(true);
             return send_local_openai_streaming_post(
                 &url,
@@ -1277,6 +1331,9 @@ pub fn query_llm_sync_with_data_dir(
     });
     if local_compat {
         body["chat_template_kwargs"] = crate::lite_sidecar::local_chat_template_kwargs(&model);
+        if crate::lite_sidecar::is_small_model_id(&model) {
+            body["repeat_penalty"] = json!(1.0);
+        }
     }
     if let Some(t) = cfg.temperature {
         body["temperature"] = json!(t);
@@ -3994,6 +4051,14 @@ mod tests {
             "最終回答"
         );
         assert_eq!(strip_think_tags("</think>こんにちは"), "こんにちは");
+        assert_eq!(
+            strip_think_tags("<|channel|>analysis<|message|>plan<|end|><|start|>assistant<|channel|>final<|message|>最終回答<|return|>"),
+            "最終回答"
+        );
+        assert_eq!(
+            strip_think_tags("<|channel|>analysis<|message|>cut off reasoning"),
+            ""
+        );
     }
 
     #[test]

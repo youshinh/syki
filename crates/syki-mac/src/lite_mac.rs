@@ -400,12 +400,16 @@ pub fn build_llama_server_args(model_path: &Path, port: u16) -> Vec<String> {
         "1".to_string(),
         "-c".to_string(),
         ctx_size.to_string(),
-        "--skip-chat-parsing".to_string(),
     ];
     if is_small {
+        args.push("--reasoning".to_string());
+        args.push("auto".to_string());
+        args.push("--reasoning-format".to_string());
+        args.push("deepseek".to_string());
         args.push("--chat-template-kwargs".to_string());
         args.push(r#"{"reasoning_effort":"low"}"#.to_string());
     } else {
+        args.push("--skip-chat-parsing".to_string());
         args.push("--reasoning".to_string());
         args.push("off".to_string());
         args.push("--chat-template-kwargs".to_string());
@@ -1330,7 +1334,12 @@ mod tests {
         assert!(small_args
             .windows(2)
             .any(|w| w == ["--alias", "syki-small"]));
+        assert!(!small_args.contains(&"--skip-chat-parsing".to_string()));
         assert!(!small_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(small_args.windows(2).any(|w| w == ["--reasoning", "auto"]));
+        assert!(small_args
+            .windows(2)
+            .any(|w| w == ["--reasoning-format", "deepseek"]));
         assert!(small_args
             .windows(2)
             .any(|w| w == ["--chat-template-kwargs", r#"{"reasoning_effort":"low"}"#]));

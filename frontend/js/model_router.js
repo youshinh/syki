@@ -111,22 +111,42 @@
     return {
       decisionInstalled: Boolean(c.decisionInstalled),
       liteInstalled: Boolean(c.liteInstalled),
+      smallInstalled: Boolean(c.smallInstalled),
       filterInstalled: Boolean(c.filterInstalled)
     };
+  }
+
+  function isSmallModelId(model) {
+    const lower = String(model || '').trim().toLowerCase();
+    return lower.includes('syki-small') || lower.includes('v5_grpo2c') || lower === 'small';
   }
 
   function resolveLocalLiteConfig(config) {
     const baseCfg = (config && config.text) || {};
     const isAlreadyLite = String(baseCfg.provider || '').toLowerCase() === 'syki-lite'
       || String(baseCfg.baseUrl || '').toLowerCase().startsWith('syki-lite://');
-    const model = isAlreadyLite && String(baseCfg.model || '').trim()
-      ? String(baseCfg.model).trim()
+    const rawModel = String(baseCfg.model || '').trim();
+    const model = isAlreadyLite && rawModel && !isSmallModelId(rawModel)
+      ? rawModel
       : 'syki-lite-v8.2';
     return {
       tier: 'local_lite',
       provider: 'syki-lite',
       baseUrl: 'syki-lite://local',
       model,
+      apiKey: '',
+      systemPrompt: String(baseCfg.systemPrompt || ''),
+      maxOutputChars: 0
+    };
+  }
+
+  function resolveLocalSmallConfig(config) {
+    const baseCfg = (config && config.text) || {};
+    return {
+      tier: 'local_small',
+      provider: 'syki-lite',
+      baseUrl: 'syki-lite://local',
+      model: 'syki-small',
       apiKey: '',
       systemPrompt: String(baseCfg.systemPrompt || ''),
       maxOutputChars: 0
@@ -144,6 +164,13 @@
       choices.push({
         id: 'local_lite',
         label: 'local_lite (local private edit, simple rewrite, RAG, no cloud transmission)'
+      });
+    }
+
+    if (caps.smallInstalled) {
+      choices.push({
+        id: 'local_small',
+        label: 'local_small (local high-accuracy 8B thinking, complex reasoning/writing, no cloud transmission)'
       });
     }
 
@@ -177,9 +204,19 @@
 
     if (id === 'local_lite') {
       if (caps.liteInstalled) {
-        return { target: 'local_lite', tier: 'local_lite', useLocalLite: true, piiMode: 'skip_local' };
+        return { target: 'local_lite', tier: 'local_lite', useLocalLite: true, useLocalSmall: false, piiMode: 'skip_local' };
       }
-      return { target: 'standard', tier: 'standard', useLocalLite: false, piiMode: defaultPiiMode(isCloud) };
+      return { target: 'standard', tier: 'standard', useLocalLite: false, useLocalSmall: false, piiMode: defaultPiiMode(isCloud) };
+    }
+
+    if (id === 'local_small') {
+      if (caps.smallInstalled) {
+        return { target: 'local_small', tier: 'local_small', useLocalLite: false, useLocalSmall: true, piiMode: 'skip_local' };
+      }
+      if (caps.liteInstalled) {
+        return { target: 'local_lite', tier: 'local_lite', useLocalLite: true, useLocalSmall: false, piiMode: 'skip_local' };
+      }
+      return { target: 'standard', tier: 'standard', useLocalLite: false, useLocalSmall: false, piiMode: defaultPiiMode(isCloud) };
     }
 
     const piiMatch = /^(fast|standard|thinking)_pii$/.exec(id);
@@ -354,6 +391,7 @@
     resolveThresholds,
     resolveTextModelConfig,
     resolveLocalLiteConfig,
+    resolveLocalSmallConfig,
     hasAnyTierOverride,
     normalizeCapabilities,
     buildDecisionChoices,

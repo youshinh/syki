@@ -322,7 +322,64 @@ fn build_openai_body(cfg: &LlmReqConfig, model_id: &str, prompt: &str) -> Value 
     if let Some(m) = cfg.max_tokens {
         body["max_tokens"] = json!(m);
     }
+    if cfg.kind == LlmProviderKind::ManagedLocal {
+        if lite_mac::is_small_model_id(model_id) {
+            body["chat_template_kwargs"] = json!({ "reasoning_effort": "low" });
+            body["repeat_penalty"] = json!(1.0);
+        } else {
+            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        }
+    }
     body
+}
+
+fn strip_reasoning_and_harmony(raw: &str) -> String {
+    let mut out = raw.to_string();
+    if let Some(pos) = out.rfind("<|channel|>final") {
+        let after = &out[pos + "<|channel|>final".len()..];
+        let trimmed = after.strip_prefix("<|message|>").unwrap_or(after);
+        out = trimmed.to_string();
+    } else {
+        while let Some(start) = out.find("<|channel|>analysis") {
+            if let Some(rel_end) = out[start..].find("<|end|>") {
+                let end = start + rel_end + "<|end|>".len();
+                out.replace_range(start..end, "");
+            } else {
+                out.truncate(start);
+                break;
+            }
+        }
+    }
+    for tok in [
+        "<|start|>assistant",
+        "<|channel|>final",
+        "<|channel|>commentary",
+        "<|channel|>analysis",
+        "<|start|>",
+        "<|end|>",
+        "<|message|>",
+        "<|return|>",
+        "<|call|>",
+        "<|channel|>",
+        "<|constrain|>",
+    ] {
+        if out.contains(tok) {
+            out = out.replace(tok, "");
+        }
+    }
+    while let Some(start) = out.find("<think>") {
+        if let Some(rel_end) = out[start..].find("</think>") {
+            let end = start + rel_end + "</think>".len();
+            out.replace_range(start..end, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    while let Some(end_tag) = out.find("</think>") {
+        out.drain(..end_tag + "</think>".len());
+    }
+    out.trim().to_string()
 }
 
 fn escape_curl_config_value(raw: &str) -> String {
@@ -391,7 +448,7 @@ fn extract_response_text(kind: &LlmProviderKind, raw_body: &str) -> Result<Strin
             .and_then(|c| c.get("message").or_else(|| c.get("delta")))
             .and_then(|m| m.get("content"))
             .and_then(|t| t.as_str())
-            .map(str::to_string),
+            .map(strip_reasoning_and_harmony),
     };
 
     match text {

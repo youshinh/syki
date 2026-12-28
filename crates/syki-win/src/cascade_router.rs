@@ -88,6 +88,7 @@ pub struct HttpCascadeBackend {
     client: HttpClient,
     strong_endpoint: Option<String>,
     strong_is_small: bool,
+    system_prompt: Option<String>,
 }
 
 impl HttpCascadeBackend {
@@ -101,6 +102,7 @@ impl HttpCascadeBackend {
             client,
             strong_endpoint: None,
             strong_is_small: false,
+            system_prompt: None,
         }
     }
 
@@ -109,13 +111,15 @@ impl HttpCascadeBackend {
         self.strong_is_small = is_small;
         self
     }
-}
 
-fn strip_think_block(text: &str) -> &str {
-    if let Some((_, rest)) = text.split_once("</think>") {
-        rest.trim()
-    } else {
-        text.trim()
+    pub fn with_system_prompt(mut self, system_prompt: String) -> Self {
+        let trimmed = system_prompt.trim();
+        self.system_prompt = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self
     }
 }
 
@@ -127,20 +131,29 @@ impl CascadeBackend for HttpCascadeBackend {
         max_tokens: usize,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
-        let chat_template_kwargs =
-            if self.strong_is_small && self.strong_endpoint.as_deref() == Some(endpoint) {
-                serde_json::json!({"reasoning_effort": "low"})
-            } else {
-                serde_json::json!({"enable_thinking": false})
-            };
-        let body = serde_json::json!({
+        let is_small_call =
+            self.strong_is_small && self.strong_endpoint.as_deref() == Some(endpoint);
+        let chat_template_kwargs = if is_small_call {
+            serde_json::json!({"reasoning_effort": "low"})
+        } else {
+            serde_json::json!({"enable_thinking": false})
+        };
+        let mut messages = Vec::with_capacity(2);
+        if let Some(sys) = self.system_prompt.as_deref() {
+            messages.push(serde_json::json!({"role": "system", "content": sys}));
+        }
+        messages.push(serde_json::json!({"role": "user", "content": prompt}));
+        let mut body = serde_json::json!({
             "model": "eval",
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "temperature": 0.0,
             "max_tokens": max_tokens,
             "stream": true,
             "chat_template_kwargs": chat_template_kwargs,
         });
+        if is_small_call {
+            body["repeat_penalty"] = serde_json::json!(1.0);
+        }
         let resp = self
             .client
             .post(endpoint)
@@ -178,7 +191,7 @@ impl CascadeBackend for HttpCascadeBackend {
                 }
             }
         }
-        Ok(strip_think_block(&full).to_string())
+        Ok(crate::llm::strip_think_tags(&full))
     }
 }
 

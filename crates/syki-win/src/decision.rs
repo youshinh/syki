@@ -1034,7 +1034,10 @@ pub fn ensure_running_completion_url(
                         skip_chat_parsing: false,
                         alias: None,
                         reasoning_off: false,
+                        reasoning_auto: false,
+                        reasoning_format: None,
                         chat_template_kwargs: None,
+                        gpu_layers: 0,
                     },
                 ))
             })

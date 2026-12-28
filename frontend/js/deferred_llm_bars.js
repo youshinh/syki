@@ -547,12 +547,36 @@
       } catch (_) { return false; }
     };
     const b = window.backend || {};
-    const [decisionInstalled, liteInstalled, filterInstalled] = await Promise.all([
+    const probeLite = async () => {
+      if (typeof b.getLiteStatus !== 'function') return { liteInstalled: false, smallInstalled: false };
+      try {
+        const st = await b.getLiteStatus();
+        if (!st) return { liteInstalled: false, smallInstalled: false };
+        const runtimeOk = Boolean(st.runtimeInstalled);
+        const smallInstalled = Boolean(st.smallInstalled && (runtimeOk || st.installed || st.ready || st.available));
+        const hasLiteModel = Boolean(
+          st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
+          || st.v7Installed || st.v7MiniInstalled || st.v6Installed
+          || st.v5Installed || st.v4Installed || st.v3Installed
+        );
+        const liteInstalled = Boolean(
+          (runtimeOk && hasLiteModel)
+          || ((st.installed || st.ready || st.available) && (hasLiteModel || !smallInstalled))
+        );
+        return { liteInstalled, smallInstalled };
+      } catch (_) { return { liteInstalled: false, smallInstalled: false }; }
+    };
+    const [decisionInstalled, liteStatus, filterInstalled] = await Promise.all([
       probe(b.getDecisionStatus, (st) => st.installed || st.ready || st.available),
-      probe(b.getLiteStatus, (st) => st.installed || st.ready || st.available || (st.runtimeInstalled && (st.v7Installed || st.v7MiniInstalled || st.v6Installed || st.v5Installed || st.v4Installed || st.v3Installed))),
+      probeLite(),
       probe(b.getPiiModelStatus, (st) => st.installed || st.ready || st.available)
     ]);
-    localAiCapsCache = { decisionInstalled, liteInstalled, filterInstalled };
+    localAiCapsCache = {
+      decisionInstalled,
+      liteInstalled: liteStatus.liteInstalled,
+      smallInstalled: liteStatus.smallInstalled,
+      filterInstalled
+    };
     localAiCapsFetchedAt = now;
     return localAiCapsCache;
   }
@@ -610,10 +634,12 @@
             opKind: String(opKind || 'ask'),
             config: S.config
           }));
-    let resolvedCfg = plan.useLocalLite && typeof window.ModelRouter.resolveLocalLiteConfig === 'function'
-      ? window.ModelRouter.resolveLocalLiteConfig(S.config)
-      : window.ModelRouter.resolveTextModelConfig(S.config, plan.tier);
-    if (baseCfgOverride && typeof baseCfgOverride === 'object' && !plan.useLocalLite) {
+    let resolvedCfg = plan.useLocalSmall && typeof window.ModelRouter.resolveLocalSmallConfig === 'function'
+      ? window.ModelRouter.resolveLocalSmallConfig(S.config)
+      : plan.useLocalLite && typeof window.ModelRouter.resolveLocalLiteConfig === 'function'
+        ? window.ModelRouter.resolveLocalLiteConfig(S.config)
+        : window.ModelRouter.resolveTextModelConfig(S.config, plan.tier);
+    if (baseCfgOverride && typeof baseCfgOverride === 'object' && !plan.useLocalLite && !plan.useLocalSmall) {
       resolvedCfg = Object.assign({}, resolvedCfg, baseCfgOverride);
     }
     const isJa = /[一-龠ぁ-んァ-ヶ]/.test(rawPrompt) || (S.config && S.config.general && S.config.general.language === 'ja');
@@ -1378,7 +1404,18 @@
 
   function cleanAICorrectionResult(rawText) {
     if (!rawText) return '';
-    let s = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '');
+    let s = String(rawText);
+    const finalIdx = s.lastIndexOf('<|channel|>final');
+    if (finalIdx !== -1) {
+      s = s.slice(finalIdx + '<|channel|>final'.length);
+      if (s.startsWith('<|message|>')) s = s.slice('<|message|>'.length);
+    } else {
+      s = s.replace(/<\|channel\|>analysis[\s\S]*?<\|end\|>/gi, '');
+      const openAnalysis = s.indexOf('<|channel|>analysis');
+      if (openAnalysis !== -1) s = s.slice(0, openAnalysis);
+    }
+    s = s.replace(/<\|(?:start\|>assistant|channel\|>final|channel\|>commentary|channel\|>analysis|start\|>|end\|>|message\|>|return\|>|call\|>|channel\|>|constrain\|>)/gi, '');
+    s = s.replace(/<think>[\s\S]*?<\/think>/gi, '');
     if (s.includes('<think>')) s = s.substring(0, s.indexOf('<think>'));
     s = s.trim();
     const introPatterns = [
@@ -1452,6 +1489,16 @@
       return;
     }
     let cleanedResult = resultText || '';
+    const finalIdx = cleanedResult.lastIndexOf('<|channel|>final');
+    if (finalIdx !== -1) {
+      cleanedResult = cleanedResult.slice(finalIdx + '<|channel|>final'.length);
+      if (cleanedResult.startsWith('<|message|>')) cleanedResult = cleanedResult.slice('<|message|>'.length);
+    } else {
+      cleanedResult = cleanedResult.replace(/<\|channel\|>analysis[\s\S]*?<\|end\|>/gi, '');
+      const openAnalysis = cleanedResult.indexOf('<|channel|>analysis');
+      if (openAnalysis !== -1) cleanedResult = cleanedResult.slice(0, openAnalysis);
+    }
+    cleanedResult = cleanedResult.replace(/<\|(?:start\|>assistant|channel\|>final|channel\|>commentary|channel\|>analysis|start\|>|end\|>|message\|>|return\|>|call\|>|channel\|>|constrain\|>)/gi, '');
     cleanedResult = cleanedResult.replace(/<think>[\s\S]*?<\/think>/gi, '');
     if (cleanedResult.includes('<think>')) cleanedResult = cleanedResult.substring(0, cleanedResult.indexOf('<think>'));
     cleanedResult = cleanedResult.trim();

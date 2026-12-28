@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 pub use crate::llama_sidecar::SidecarLease;
 use crate::llama_sidecar::{
-    build_llama_server_command, LlamaServerCommandOptions, LlamaSidecar, SidecarConfig,
-    CREATE_NO_WINDOW,
+    build_llama_server_command, has_vulkan_backend, LlamaServerCommandOptions, LlamaSidecar,
+    SidecarConfig, CREATE_NO_WINDOW,
 };
 use crate::model_installer::{self, InstallState, LlamaRuntimeStep, LLAMA_RUNTIME_SIZE};
 use crate::rpc_dispatch::EventSender;
@@ -352,12 +352,20 @@ fn is_small_model_file(model_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'static> {
+fn lite_server_command_options(
+    model_path: &Path,
+    runtime_path: &Path,
+) -> LlamaServerCommandOptions<'static> {
     let is_diagram = match model_path.file_name().and_then(|n| n.to_str()) {
         Some(name) => name.to_ascii_lowercase().contains("syki-diagram"),
         None => false,
     };
     let is_small = is_small_model_file(model_path);
+    let gpu_layers = if has_vulkan_backend(runtime_path) {
+        99
+    } else {
+        0
+    };
     LlamaServerCommandOptions {
         threads: LITE_DEFAULT_THREADS,
         ctx_size: if is_diagram {
@@ -368,7 +376,7 @@ fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'
             LITE_DEFAULT_CTX
         },
         parallel: Some(LITE_DEFAULT_PARALLEL),
-        skip_chat_parsing: true,
+        skip_chat_parsing: !is_small,
         alias: Some(if is_diagram {
             "syki-diagram"
         } else if is_small {
@@ -377,11 +385,14 @@ fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'
             "syki-lite"
         }),
         reasoning_off: !is_small,
+        reasoning_auto: is_small,
+        reasoning_format: if is_small { Some("deepseek") } else { None },
         chat_template_kwargs: Some(if is_small {
             r#"{"reasoning_effort":"low"}"#
         } else {
             r#"{"enable_thinking":false}"#
         }),
+        gpu_layers,
     }
 }
 
@@ -400,7 +411,7 @@ pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<Sideca
 
     let sidecar = sidecar_for_model(model, &model_path);
     sidecar.ensure_running(model_path, |model_path, port| {
-        let opts = lite_server_command_options(model_path);
+        let opts = lite_server_command_options(model_path, &runtime_path);
         Ok(build_llama_server_command(
             &runtime_path,
             model_path,
@@ -471,7 +482,7 @@ pub fn ensure_cascade_lite_servers(
     })?;
 
     let fast_lease = CASCADE_FAST_SIDECAR.ensure_running(fast_path, |model_path, port| {
-        let opts = lite_server_command_options(model_path);
+        let opts = lite_server_command_options(model_path, &runtime_path);
         Ok(build_llama_server_command(
             &runtime_path,
             model_path,
@@ -480,7 +491,7 @@ pub fn ensure_cascade_lite_servers(
         ))
     })?;
     let strong_lease = LITE_SIDECAR.ensure_running(strong_path, |model_path, port| {
-        let opts = lite_server_command_options(model_path);
+        let opts = lite_server_command_options(model_path, &runtime_path);
         Ok(build_llama_server_command(
             &runtime_path,
             model_path,
@@ -901,7 +912,7 @@ mod tests {
     fn server_args_enforce_low_ram_and_skip_chat_parsing() {
         let runtime = Path::new("C:/runtime/llama-server.exe");
         let lite_model = Path::new("C:/models/syki-lite-v7-qwen35-4b-Q4_K_M.gguf");
-        let lite_opts = lite_server_command_options(lite_model);
+        let lite_opts = lite_server_command_options(lite_model, runtime);
         let lite_cmd = build_llama_server_command(runtime, lite_model, 19999, &lite_opts);
         let args: Vec<String> = lite_cmd
             .get_args()
@@ -917,7 +928,7 @@ mod tests {
             .any(|w| w == ["--chat-template-kwargs", r#"{"enable_thinking":false}"#]));
 
         let diag_model = Path::new("C:/models/syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf");
-        let diag_opts = lite_server_command_options(diag_model);
+        let diag_opts = lite_server_command_options(diag_model, runtime);
         let diag_cmd = build_llama_server_command(runtime, diag_model, 19999, &diag_opts);
         let diag_args: Vec<String> = diag_cmd
             .get_args()
@@ -933,14 +944,20 @@ mod tests {
             .any(|w| w == ["--alias", "syki-diagram"]));
 
         let small_model = Path::new("C:/models/syki-v5-v5_grpo2c_a075-Q4_K_M.gguf");
-        let small_opts = lite_server_command_options(small_model);
+        let small_opts = lite_server_command_options(small_model, runtime);
         let small_cmd = build_llama_server_command(runtime, small_model, 19999, &small_opts);
         let small_args: Vec<String> = small_cmd
             .get_args()
             .map(|a| a.to_string_lossy().to_string())
             .collect();
         assert!(small_args.windows(2).any(|w| w == ["-c", "4096"]));
+        assert!(small_args.windows(2).any(|w| w == ["-ngl", "0"]));
+        assert!(!small_args.contains(&"--skip-chat-parsing".to_string()));
         assert!(!small_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(small_args.windows(2).any(|w| w == ["--reasoning", "auto"]));
+        assert!(small_args
+            .windows(2)
+            .any(|w| w == ["--reasoning-format", "deepseek"]));
         assert!(small_args
             .windows(2)
             .any(|w| w == ["--chat-template-kwargs", r#"{"reasoning_effort":"low"}"#]));

@@ -8620,8 +8620,8 @@
     const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
     const model = String(cfg.model || '').trim();
     const isBuiltInLocal =
-      provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision' ||
-      baseUrl.startsWith('syki-lite://') || baseUrl.startsWith('syki-diagram://') || baseUrl.startsWith('syki-ghost://') || baseUrl.startsWith('syki-decision://');
+      provider === 'syki-lite' || provider === 'syki-small' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision' ||
+      baseUrl.startsWith('syki-lite://') || baseUrl.startsWith('syki-small://') || baseUrl.startsWith('syki-diagram://') || baseUrl.startsWith('syki-ghost://') || baseUrl.startsWith('syki-decision://');
     let ok = isBuiltInLocal ? (!!baseUrl || !!model) : (!!baseUrl && !!model);
     if (ok && !isBuiltInLocal && !String(cfg.apiKey || '').trim()) {
       ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
@@ -8653,14 +8653,14 @@
       }
     }
     const provider = String(c.provider || '').trim().toLowerCase();
-    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
+    if (provider === 'syki-lite' || provider === 'syki-small' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
       return false;
     }
     const base = String(c.baseUrl || '').trim().toLowerCase();
     if (!base) {
       return provider !== 'ollama';
     }
-    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
+    if (base.startsWith('syki-lite://') || base.startsWith('syki-small://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
       return false;
     }
     try {

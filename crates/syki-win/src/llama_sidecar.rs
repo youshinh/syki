@@ -25,6 +25,20 @@ pub use crate::win_job::CREATE_NO_WINDOW;
 /// Win32 process creation flag: run sidecar at below-normal CPU priority.
 pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
+/// Returns `true` when a Vulkan GGML backend library sits beside `runtime_path`.
+pub fn has_vulkan_backend(runtime_path: &Path) -> bool {
+    let Some(dir) = runtime_path.parent() else {
+        return false;
+    };
+    [
+        "ggml-vulkan.dll",
+        "libggml-vulkan.so",
+        "libggml-vulkan.dylib",
+    ]
+    .iter()
+    .any(|name| dir.join(name).is_file())
+}
+
 /// Feature-specific options for assembling a `llama-server.exe` command.
 #[derive(Debug, Clone, Copy)]
 pub struct LlamaServerCommandOptions<'a> {
@@ -34,7 +48,10 @@ pub struct LlamaServerCommandOptions<'a> {
     pub skip_chat_parsing: bool,
     pub alias: Option<&'a str>,
     pub reasoning_off: bool,
+    pub reasoning_auto: bool,
+    pub reasoning_format: Option<&'a str>,
     pub chat_template_kwargs: Option<&'a str>,
+    pub gpu_layers: u32,
 }
 
 fn append_llama_server_flags(
@@ -47,7 +64,7 @@ fn append_llama_server_flags(
     args.push("--port".to_string());
     args.push(port.to_string());
     args.push("-ngl".to_string());
-    args.push("0".to_string());
+    args.push(opts.gpu_layers.to_string());
     args.push("-t".to_string());
     args.push(opts.threads.to_string());
     if let Some(np) = opts.parallel {
@@ -62,6 +79,13 @@ fn append_llama_server_flags(
     if opts.reasoning_off {
         args.push("--reasoning".to_string());
         args.push("off".to_string());
+    } else if opts.reasoning_auto {
+        args.push("--reasoning".to_string());
+        args.push("auto".to_string());
+    }
+    if let Some(fmt) = opts.reasoning_format {
+        args.push("--reasoning-format".to_string());
+        args.push(fmt.to_string());
     }
     if let Some(kwargs) = opts.chat_template_kwargs {
         args.push("--chat-template-kwargs".to_string());
@@ -1386,7 +1410,10 @@ mod tests {
                 skip_chat_parsing: false,
                 alias: None,
                 reasoning_off: false,
+                reasoning_auto: false,
+                reasoning_format: None,
                 chat_template_kwargs: None,
+                gpu_layers: 0,
             },
         );
         assert_eq!(minimal_cmd.get_program(), runtime);
@@ -1420,7 +1447,10 @@ mod tests {
             skip_chat_parsing: true,
             alias: Some("syki-diagram"),
             reasoning_off: true,
+            reasoning_auto: false,
+            reasoning_format: None,
             chat_template_kwargs: Some(r#"{"enable_thinking":false}"#),
+            gpu_layers: 0,
         };
         let cmd = build_llama_server_command(runtime, model, 19999, &full_opts);
         assert_eq!(cmd.get_program(), runtime);
