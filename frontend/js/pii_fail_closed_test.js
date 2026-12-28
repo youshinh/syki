@@ -172,8 +172,8 @@ async function runRoutedScenario(opts) {
     PiiMasker,
     localStorage: mockLocalStorage,
     backend: {
-      getDecisionStatus: async () => ({ installed: false, available: false }),
-      getLiteStatus: async () => ({ installed: false, available: false }),
+      getDecisionStatus: async () => ({ installed: false, runtimeInstalled: false, modelInstalled: false }),
+      getLiteStatus: async () => ({ installed: false, anyModelInstalled: false, runtimeInstalled: false }),
       getPiiModelStatus: (opts && opts.getPiiModelStatus) || (async () => ({ installed: false, available: false })),
       extractPiiSpans: () => {
         extractPiiSpansCalls += 1;
@@ -888,8 +888,16 @@ async function runRoutedScenario(opts) {
       PiiMasker: o.piiMaskerUnloaded ? undefined : wrappedPiiMasker,
       localStorage,
       backend: {
-        getDecisionStatus: async () => ({ installed: Boolean(o.decisionInstalled), available: Boolean(o.decisionInstalled) }),
-        getLiteStatus: async () => ({ installed: Boolean(o.liteInstalled), available: Boolean(o.liteInstalled) }),
+        getDecisionStatus: async () => (
+          o.decisionStatusPayload
+            ? Object.assign({}, o.decisionStatusPayload)
+            : { installed: Boolean(o.decisionInstalled), runtimeInstalled: Boolean(o.decisionInstalled), modelInstalled: Boolean(o.decisionInstalled) }
+        ),
+        getLiteStatus: async () => (
+          o.liteStatusPayload
+            ? Object.assign({}, o.liteStatusPayload)
+            : { installed: Boolean(o.liteInstalled), anyModelInstalled: Boolean(o.liteInstalled), runtimeInstalled: Boolean(o.liteInstalled) }
+        ),
         getPiiModelStatus: async () => ({ installed: Boolean(o.filterInstalled), available: Boolean(o.filterInstalled) }),
         extractPiiSpans: (raw) => {
           extractCalls.push(raw);
@@ -937,6 +945,7 @@ async function runRoutedScenario(opts) {
       '\nthis.preparePromptWithPiiMaskAsync = preparePromptWithPiiMaskAsync;' +
       '\nthis.resolveEffectiveDecisionConfig = resolveEffectiveDecisionConfig;' +
       '\nthis.queryDecisionModel = queryDecisionModel;' +
+      '\nthis.getLocalAiCapabilitiesAsync = getLocalAiCapabilitiesAsync;' +
       '\nthis.resolveRoutedTextModelAsync = resolveRoutedTextModelAsync;',
       sandbox
     );
@@ -2292,6 +2301,115 @@ async function runRoutedScenario(opts) {
     assert.strictEqual(localPrep.prompt, sensitivePrompt, 'local loopback/disabled cascade must not alter local prompt');
 
     console.log('PASS: cascade-aware isCloudEndpoint fails closed for non-loopback endpoints and preserves local loopback endpoints');
+  }
+
+  // 16. Canonical installed status contract across clean Windows v8.2, clean Windows syki-small, partial install, and uninstalled macOS payloads
+  {
+    const baseLiteFlags = {
+      v3Installed: false,
+      v4Installed: false,
+      v5Installed: false,
+      v6Installed: false,
+      v7MiniInstalled: false,
+      v7Installed: false,
+      v8MiniInstalled: false,
+      v8Installed: false,
+      v8_2Installed: false,
+      smallInstalled: false,
+      diagramInstalled: false,
+    };
+
+    // 16a. Clean Windows syki-lite-v8.2 install enables local_lite routing
+    const v8_2Harness = createDecisionSandbox({
+      decisionStatusPayload: { installed: true, runtimeInstalled: true, modelInstalled: true },
+      liteStatusPayload: {
+        ...baseLiteFlags,
+        installed: true,
+        anyModelInstalled: true,
+        runtimeInstalled: true,
+        v8_2Installed: true,
+      },
+      filterInstalled: true,
+      mockChoiceId: 'local_lite',
+    });
+    const v8_2Caps = await v8_2Harness.sandbox.getLocalAiCapabilitiesAsync(true);
+    assert.strictEqual(v8_2Caps.liteInstalled, true, 'clean v8.2 install must resolve liteInstalled=true');
+    assert.strictEqual(v8_2Caps.smallInstalled, false, 'clean v8.2 install must resolve smallInstalled=false');
+    assert.strictEqual(v8_2Caps.decisionInstalled, true);
+    const v8_2Route = await v8_2Harness.sandbox.resolveRoutedTextModelAsync({
+      inputText: 'Please polish this private note.',
+      instruction: '',
+      opKind: 'ask',
+      promptPayload: 'Please polish this private note.',
+    });
+    assert.strictEqual(v8_2Route.tier, 'local_lite', 'clean v8.2 install must route to local_lite');
+    assert.strictEqual(v8_2Harness.decisionCalls.length, 1);
+    assert.ok(v8_2Harness.decisionCalls[0].choices.some((c) => c.id === 'local_lite'), 'local_lite choice must be offered for clean v8.2 install');
+
+    // 16b. Clean Windows syki-small install enables local_lite (and local_small) routing
+    const smallHarness = createDecisionSandbox({
+      decisionStatusPayload: { installed: true, runtimeInstalled: true, modelInstalled: true },
+      liteStatusPayload: {
+        ...baseLiteFlags,
+        installed: true,
+        anyModelInstalled: true,
+        runtimeInstalled: true,
+        smallInstalled: true,
+      },
+      filterInstalled: true,
+      mockChoiceId: 'local_lite',
+    });
+    const smallCaps = await smallHarness.sandbox.getLocalAiCapabilitiesAsync(true);
+    assert.strictEqual(smallCaps.liteInstalled, true, 'clean syki-small install must resolve liteInstalled=true');
+    assert.strictEqual(smallCaps.smallInstalled, true, 'clean syki-small install must resolve smallInstalled=true');
+    const smallRoute = await smallHarness.sandbox.resolveRoutedTextModelAsync({
+      inputText: 'Please polish this private note.',
+      instruction: '',
+      opKind: 'ask',
+      promptPayload: 'Please polish this private note.',
+    });
+    assert.strictEqual(smallRoute.tier, 'local_lite', 'clean syki-small install must allow local_lite routing');
+    assert.ok(smallHarness.decisionCalls[0].choices.some((c) => c.id === 'local_lite'), 'local_lite choice must be offered for clean syki-small install');
+    assert.ok(smallHarness.decisionCalls[0].choices.some((c) => c.id === 'local_small'), 'local_small choice must be offered for clean syki-small install');
+
+    // 16c. Clean uninstalled macOS payload (and defensive legacy available:true) must resolve false and skip decision queries
+    for (const payload of [
+      {
+        label: 'clean macOS payload',
+        decisionStatusPayload: { installed: false, runtimeInstalled: false, modelInstalled: false },
+        liteStatusPayload: { ...baseLiteFlags, installed: false, anyModelInstalled: false, runtimeInstalled: false },
+      },
+      {
+        label: 'defensive available:true without installed',
+        decisionStatusPayload: { available: true, installed: false, runtimeInstalled: false, modelInstalled: false },
+        liteStatusPayload: { ...baseLiteFlags, available: true, installed: false, anyModelInstalled: false, runtimeInstalled: false },
+      },
+      {
+        label: 'partial install without runtime',
+        decisionStatusPayload: { installed: false, runtimeInstalled: false, modelInstalled: true },
+        liteStatusPayload: { ...baseLiteFlags, installed: false, anyModelInstalled: true, runtimeInstalled: false, v8_2Installed: true, smallInstalled: true },
+      },
+    ]) {
+      const h = createDecisionSandbox({
+        decisionStatusPayload: payload.decisionStatusPayload,
+        liteStatusPayload: payload.liteStatusPayload,
+        filterInstalled: false,
+      });
+      const caps = await h.sandbox.getLocalAiCapabilitiesAsync(true);
+      assert.strictEqual(caps.liteInstalled, false, `${payload.label}: liteInstalled must be false`);
+      assert.strictEqual(caps.smallInstalled, false, `${payload.label}: smallInstalled must be false`);
+      assert.strictEqual(caps.decisionInstalled, false, `${payload.label}: decisionInstalled must be false`);
+      const route = await h.sandbox.resolveRoutedTextModelAsync({
+        inputText: 'Short note',
+        instruction: '',
+        opKind: 'ask',
+        promptPayload: 'Short note',
+      });
+      assert.notStrictEqual(route.tier, 'local_lite', `${payload.label}: must not route to local_lite`);
+      assert.strictEqual(h.decisionCalls.length, 0, `${payload.label}: must skip queryDecisionAsync when decisionInstalled is false`);
+    }
+
+    console.log('PASS: canonical installed status contract for clean v8.2, clean syki-small, partial install, and uninstalled macOS payloads');
   }
 
   console.log('All pii_fail_closed tests passed.');

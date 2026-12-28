@@ -552,22 +552,13 @@
       try {
         const st = await b.getLiteStatus();
         if (!st) return { liteInstalled: false, smallInstalled: false };
-        const runtimeOk = Boolean(st.runtimeInstalled);
-        const smallInstalled = Boolean(st.smallInstalled && (runtimeOk || st.installed || st.ready || st.available));
-        const hasLiteModel = Boolean(
-          st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
-          || st.v7Installed || st.v7MiniInstalled || st.v6Installed
-          || st.v5Installed || st.v4Installed || st.v3Installed
-        );
-        const liteInstalled = Boolean(
-          (runtimeOk && hasLiteModel)
-          || ((st.installed || st.ready || st.available) && (hasLiteModel || !smallInstalled))
-        );
+        const liteInstalled = Boolean(st.installed);
+        const smallInstalled = Boolean(st.installed && st.smallInstalled);
         return { liteInstalled, smallInstalled };
       } catch (_) { return { liteInstalled: false, smallInstalled: false }; }
     };
     const [decisionInstalled, liteStatus, filterInstalled] = await Promise.all([
-      probe(b.getDecisionStatus, (st) => st.installed || st.ready || st.available),
+      probe(b.getDecisionStatus, (st) => st.installed),
       probeLite(),
       probe(b.getPiiModelStatus, (st) => st.installed || st.ready || st.available)
     ]);

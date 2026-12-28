@@ -1132,9 +1132,12 @@
           const patched = Object.assign({}, state.lastStatus || {}, { runtimeInstalled: true });
           if (currentModelId === CASCADE_FAST_MODEL_ID) patched.v8MiniInstalled = true;
           if (currentModelId === CASCADE_STRONG_MODEL_ID) patched.v8_2Installed = true;
+          if (currentModelId === CASCADE_SMALL_MODEL_ID) patched.smallInstalled = true;
           state.lastStatus = patched;
-          setBadgeState(els.fastStatusEl, Boolean(patched.v8MiniInstalled));
-          setBadgeState(els.strongStatusEl, Boolean(patched.v8_2Installed));
+          const strongModelId = getSelectedStrongModelId(els);
+          const readiness = getCascadeModelReadiness(patched, strongModelId);
+          setBadgeState(els.fastStatusEl, readiness.fastInstalled);
+          setBadgeState(els.strongStatusEl, readiness.strongInstalled);
 
           const runNext = () => {
             state.nextTimer = null;

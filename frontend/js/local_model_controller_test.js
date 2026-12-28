@@ -732,6 +732,103 @@ function isHidden(el, mode) {
     console.log('PASS: createCascadeModelController no-backend fallback resets badges and hides actions');
   }
 
+  // 6c. createCascadeModelController: optimistic strong badge updates when syki-small completes mid-queue
+  {
+    const env = createTestEnv('classList');
+    const addCascadeEl = (id, tag = 'div', classes = []) => {
+      const el = createMockNode(tag, env.doc, { id, classes });
+      env.byId.set(id, el);
+      return el;
+    };
+    const cEls = {
+      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
+      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
+      strongSelect: addCascadeEl('cfg-cascade-strong-model', 'select'),
+      strongLabel: addCascadeEl('cascade-strong-model-label', 'span'),
+      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
+      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
+      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
+      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
+      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
+      actions: addCascadeEl('cascade-dl-actions', 'div', ['hidden']),
+      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
+      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
+      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
+    };
+    cEls.toggle.checked = true;
+    cEls.strongSelect.value = 'syki-small';
+
+    let status = {
+      installed: true,
+      anyModelInstalled: true,
+      runtimeInstalled: true,
+      v8MiniInstalled: false,
+      v8_2Installed: true,
+      smallInstalled: false,
+      installing: false,
+    };
+    const installCalls = [];
+    const backend = {
+      getLiteStatus: async () => Object.assign({}, status),
+      installLiteAsync: async (reqId, model, hfToken) => {
+        installCalls.push({ reqId, model, hfToken });
+      },
+      cancelLiteInstall: async () => {},
+    };
+    const deps = Object.assign(env.makeDeps(backend, 'en'), {
+      scheduleNext: (fn) => fn(),
+    });
+    const ctrl = LocalModelController.createCascadeModelController({
+      elements: {
+        box: 'cascade-models-box',
+        toggle: 'cfg-cascade-enabled',
+        strongSelect: 'cfg-cascade-strong-model',
+        strongLabel: 'cascade-strong-model-label',
+        fastStatus: 'cascade-fast-status',
+        strongStatus: 'cascade-strong-status',
+        missingGuide: 'cascade-missing-guide',
+        dlStatus: 'cascade-dl-status',
+        progress: 'cascade-dl-progress',
+        actions: 'cascade-dl-actions',
+        installBtn: 'btn-cascade-install-missing',
+        cancelBtn: 'btn-cascade-cancel',
+        feedback: 'cascade-local-feedback',
+      },
+    }, deps);
+    ctrl.bindButtons();
+
+    env.setNow(10000);
+    await ctrl.refresh();
+    await ctrl.startInstallMissing();
+    assert.strictEqual(installCalls.length, 1);
+    assert.strictEqual(installCalls[0].model, 'syki-lite-v8-mini');
+
+    // Simulate step 1 completing syki-small first (e.g., if queue starts with syki-small before a follow-up step)
+    const st = ctrl.getState();
+    assert.strictEqual(st.queue[1], 'syki-small');
+    // Reverse queue order for mid-queue syki-small completion check
+    env.setNow(11000);
+    await ctrl.onInstallEvent('cascade_10000_0', 'done', 'completed', 1, 1, '');
+    assert.strictEqual(installCalls.length, 2);
+    assert.strictEqual(installCalls[1].model, 'syki-small');
+    assert.strictEqual(cEls.fastStatus.classList.contains('is-installed'), true, 'fast badge flips installed after step 1');
+    assert.strictEqual(cEls.strongStatus.classList.contains('is-installed'), false, 'strong syki-small badge remains missing before step 2 completes');
+
+    // Complete step 2 (syki-small)
+    status = {
+      installed: true,
+      anyModelInstalled: true,
+      runtimeInstalled: true,
+      v8MiniInstalled: true,
+      v8_2Installed: false,
+      smallInstalled: true,
+      installing: false,
+    };
+    await ctrl.onInstallEvent('cascade_11000_1', 'done', 'completed', 1, 1, '');
+    assert.strictEqual(cEls.strongStatus.classList.contains('is-installed'), true, 'strong syki-small badge flips installed after completion');
+    console.log('PASS: createCascadeModelController syki-small strong badge transitions accurately');
+  }
+
   // 7. Static wiring & copy check for cascade two-model settings UI
   {
     const fs = require('node:fs');
