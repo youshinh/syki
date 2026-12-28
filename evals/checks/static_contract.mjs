@@ -96,7 +96,11 @@ export {
 } from './rules/04_syntax_and_tests.mjs';
 export { checkI18nContract } from './rules/05_i18n.mjs';
 export { checkBackendProxyRpcParity } from './rules/06_seam_and_fixtures.mjs';
-export { checkNextestFilterContract } from './rules/07_rust_workspace.mjs';
+export {
+  RUST_DEAD_PUB_ALLOWLIST,
+  checkNextestFilterContract,
+  checkRustDeadPubFunctions,
+} from './rules/07_rust_workspace.mjs';
 export {
   DEFERRED_HOST_META_KEYS,
   checkDeferredBridgeContract,

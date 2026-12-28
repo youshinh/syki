@@ -106,7 +106,8 @@ pub fn is_close_ack_value(val: &Value) -> bool {
 
 /// Returns `true` when a raw JSON IPC message string is a valid
 /// `{"__host_close_ack": true}` acknowledgment.
-pub fn is_close_ack_message(raw_json: &str) -> bool {
+#[cfg(test)]
+fn is_close_ack_message(raw_json: &str) -> bool {
     if !raw_json.contains("__host_close_ack") {
         return false;
     }

@@ -248,38 +248,6 @@ impl SessionStore {
     }
 
     /// Loads and validates `session.json` with a single JSON parse, reassembling
-    /// any `hasBuffer: true` tabs from `<data_dir>/session-buffers/`.
-    ///
-    /// Returns `Ok(None)` when `session.json` is missing, empty/whitespace-only,
-    /// or contains malformed JSON. Valid legacy v1 and reassembled v2 payloads
-    /// are returned as a JSON string identical to [`Self::load_raw`].
-    pub fn load_valid_raw(&self) -> Result<Option<String>, StorageError> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(StorageError::Io(err)),
-        };
-
-        if text.trim().is_empty() {
-            return Ok(None);
-        }
-
-        let mut parsed: Value = match serde_json::from_str(&text) {
-            Ok(v) => v,
-            Err(_) => return Ok(None),
-        };
-
-        if !Self::needs_buffer_reassembly(&parsed) {
-            return Ok(Some(text));
-        }
-
-        self.reassemble_buffers(&mut parsed);
-
-        Ok(Some(serde_json::to_string(&parsed)?))
-    }
-
-    /// Loads and validates `session.json` with a single JSON parse, reassembling
     /// any `hasBuffer: true` tabs from `<data_dir>/session-buffers/`, and returns
     /// the parsed [`serde_json::Value`] directly without re-serializing.
     ///
@@ -307,25 +275,6 @@ impl SessionStore {
         }
 
         Ok(Some(parsed))
-    }
-
-    /// Finalizes a previously read and validated `session.json` payload for preload injection,
-    /// reassembling any `hasBuffer: true` tabs from `<data_dir>/session-buffers/` without
-    /// re-reading `session.json` from disk.
-    pub fn reassemble_valid_raw(&self, raw_json: String) -> Result<String, StorageError> {
-        if !raw_json.contains("\"hasBuffer\"") {
-            return Ok(raw_json);
-        }
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut parsed: Value = match serde_json::from_str(&raw_json) {
-            Ok(v) => v,
-            Err(_) => return Ok(raw_json),
-        };
-        if !Self::needs_buffer_reassembly(&parsed) {
-            return Ok(raw_json);
-        }
-        self.reassemble_buffers(&mut parsed);
-        Ok(serde_json::to_string(&parsed)?)
     }
 
     /// Finalizes a previously read and validated `session.json` payload into a
@@ -539,17 +488,6 @@ impl SessionStore {
         durability: SessionSaveDurability,
     ) -> Result<(), StorageError> {
         self.save_delta_raw_with_durability_and_preview(delta_json, durability, None)
-            .map(|_| ())
-    }
-
-    /// Same as [`Self::save_delta_raw_with_durability`], accepting an already-parsed
-    /// JSON [`Value`] directly without re-stringifying or re-parsing.
-    pub fn save_delta_value_with_durability(
-        &self,
-        root: &Value,
-        durability: SessionSaveDurability,
-    ) -> Result<(), StorageError> {
-        self.save_delta_value_with_durability_and_preview(root, durability, None)
             .map(|_| ())
     }
 
@@ -1205,59 +1143,6 @@ mod tests {
     }
 
     #[test]
-    fn load_valid_raw_handles_missing_empty_corrupt_and_matches_load_raw() {
-        let dir = tempdir().expect("tempdir");
-        let store = SessionStore::new(dir.path().join("session.json"));
-
-        // Missing session.json -> Ok(None).
-        assert_eq!(store.load_valid_raw().expect("missing"), None);
-
-        // Empty / whitespace-only session.json -> Ok(None).
-        std::fs::write(store.path(), "   \n\t ").expect("write whitespace");
-        assert_eq!(store.load_valid_raw().expect("empty"), None);
-
-        // Corrupt session.json -> Ok(None), while load_raw preserves verbatim content.
-        std::fs::write(store.path(), "{corrupt").expect("write corrupt");
-        assert_eq!(store.load_valid_raw().expect("corrupt"), None);
-        assert_eq!(store.load_raw().expect("corrupt raw"), "{corrupt");
-
-        // Legacy v1 monolithic session -> identical to load_raw.
-        let legacy = json!({
-            "activeTabId": "legacy-1",
-            "tabs": [
-                { "id": "legacy-1", "title": "old.md", "content": "inline v1", "isDirty": true }
-            ]
-        })
-        .to_string();
-        std::fs::write(store.path(), &legacy).expect("write legacy");
-        assert_eq!(
-            store.load_valid_raw().expect("legacy valid"),
-            Some(store.load_raw().expect("legacy raw"))
-        );
-
-        // Reassembled v2 session -> identical to load_raw.
-        let delta = json!({
-            "manifest": {
-                "version": 2,
-                "activeTabId": "tab-1",
-                "tabs": [
-                    { "id": "tab-1", "title": "draft.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
-                ]
-            },
-            "buffers": { "tab-1": "v2 buffer body" },
-            "removeBuffers": []
-        });
-        store
-            .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::FullSync)
-            .expect("save sync");
-        let valid_v2 = store.load_valid_raw().expect("v2 valid");
-        let raw_v2 = store.load_raw().expect("v2 raw");
-        assert_eq!(valid_v2, Some(raw_v2));
-        let parsed: Value = serde_json::from_str(&valid_v2.unwrap()).expect("parse v2");
-        assert_eq!(parsed["tabs"][0]["content"], "v2 buffer body");
-    }
-
-    #[test]
     fn load_valid_value_handles_missing_empty_corrupt_legacy_and_v2_buffers() {
         let dir = tempdir().expect("tempdir");
         let store = SessionStore::new(dir.path().join("session.json"));
@@ -1426,8 +1311,7 @@ mod tests {
                     store
                         .save_delta_raw_with_durability(&delta.to_string(), durability)
                         .expect("concurrent save");
-                    if let Some(raw) = store.load_valid_raw().expect("concurrent load") {
-                        let parsed: Value = serde_json::from_str(&raw).expect("valid json");
+                    if let Some(parsed) = store.load_valid_value().expect("concurrent load") {
                         assert_eq!(parsed["tabs"][0]["id"], "tab-race");
                         assert!(parsed["tabs"][0]["content"].is_string());
                     }
@@ -2161,9 +2045,10 @@ mod tests {
 
         // Non-object JSON values fail validation.
         assert!(store
-            .save_delta_value_with_durability(
+            .save_delta_value_with_durability_and_preview(
                 &json!(["not-an-object"]),
-                SessionSaveDurability::Autosave
+                SessionSaveDurability::Autosave,
+                None,
             )
             .is_err());
     }
@@ -2205,47 +2090,6 @@ mod tests {
             Some(legacy.len() as u64)
         );
         assert_eq!(loaded_v1.raw_json.as_deref(), Some(legacy));
-        // Deleting session.json proves reassemble_valid_raw does not re-read session.json.
-        std::fs::remove_file(store.path()).unwrap();
-        assert_eq!(
-            store
-                .reassemble_valid_raw(loaded_v1.raw_json.unwrap())
-                .unwrap(),
-            legacy
-        );
-
-        // v2 delta session with hasBuffer: true
-        let delta = json!({
-            "saveSeq": 1,
-            "manifest": {
-                "version": 2,
-                "activeTabId": "t2",
-                "tabs": [
-                    { "id": "t1", "title": "one.md", "path": "", "hasBuffer": true, "contentRev": 1 },
-                    { "id": "t2", "title": "two.md", "path": "", "hasBuffer": true, "contentRev": 1 }
-                ]
-            },
-            "buffers": {
-                "t1": "first buffer",
-                "t2": "second active buffer"
-            }
-        });
-        store
-            .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::Autosave)
-            .unwrap();
-        let loaded_v2 = store.load_active_tab_preview_with_metadata_and_raw(1024);
-        assert_eq!(
-            loaded_v2.preview,
-            Some(("two.md".to_string(), "second active buffer".to_string()))
-        );
-        let raw_v2 = loaded_v2.raw_json.expect("validated v2 manifest");
-        // Delete session.json while leaving session-buffers/ intact to prove reassemble_valid_raw
-        // never re-opens session.json.
-        std::fs::remove_file(store.path()).unwrap();
-        let reassembled = store.reassemble_valid_raw(raw_v2).unwrap();
-        let parsed: Value = serde_json::from_str(&reassembled).unwrap();
-        assert_eq!(parsed["tabs"][0]["content"], "first buffer");
-        assert_eq!(parsed["tabs"][1]["content"], "second active buffer");
     }
 
     #[test]
@@ -2278,10 +2122,12 @@ mod tests {
         store
             .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::Autosave)
             .unwrap();
-        let raw_v2 = store
-            .load_active_tab_preview_with_metadata_and_raw(1024)
-            .raw_json
-            .expect("validated v2 manifest");
+        let loaded_v2 = store.load_active_tab_preview_with_metadata_and_raw(1024);
+        assert_eq!(
+            loaded_v2.preview,
+            Some(("two.md".to_string(), "second active buffer".to_string()))
+        );
+        let raw_v2 = loaded_v2.raw_json.expect("validated v2 manifest");
         // Delete session.json while leaving session-buffers/ intact to prove reassemble_valid_value
         // never re-opens session.json.
         std::fs::remove_file(store.path()).unwrap();

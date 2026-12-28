@@ -966,7 +966,8 @@ pub(crate) fn strip_think_tags(s: &str) -> String {
 }
 
 /// Sends a text prompt to the configured LLM endpoint with a custom timeout.
-pub fn query_llm_sync_with_timeout(
+#[cfg(test)]
+fn query_llm_sync_with_timeout(
     prompt: &str,
     cfg: &LlmConfig,
     timeout: Duration,
@@ -1375,7 +1376,7 @@ pub fn query_llm_sync_with_data_dir(
 
 /// Sends a text prompt to the configured LLM endpoint and returns assistant text.
 #[cfg(test)]
-pub fn query_llm_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, String> {
+fn query_llm_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, String> {
     query_llm_sync_with_timeout(prompt, cfg, Duration::from_secs(60))
 }
 
