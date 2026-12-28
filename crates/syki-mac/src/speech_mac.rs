@@ -6,14 +6,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const AFCONVERT_BIN: &str = "/usr/bin/afconvert";
-const MAX_AFCONVERT_DIR_ATTEMPTS: usize = 32;
-static AFCONVERT_WORK_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde_json::{json, Value};
 use syki_core::api_host::{is_loopback_api_host, normalize_api_host};
@@ -33,8 +30,9 @@ use syki_core::speech::gemini::{
 };
 use syki_core::speech::runner::{
     build_speech_cpp_args, ensure_wav_input_if_needed as shared_ensure_wav_input_if_needed,
-    parse_speech_json_output, prefetch_largest_model_file, SpeechRuntimeLocks,
-    DEFAULT_FFMPEG_TIMEOUT_SECS, DEFAULT_LOCAL_STT_TIMEOUT_SECS,
+    is_riff_wav_file, parse_speech_json_output, prefetch_largest_model_file,
+    run_command_with_timeout, run_command_with_timeout_and_stdin, transcode_to_isolated_wav,
+    SpeechRuntimeLocks, DEFAULT_FFMPEG_TIMEOUT_SECS, DEFAULT_LOCAL_STT_TIMEOUT_SECS,
 };
 use syki_core::speech::temp_file::TempFileGuard;
 use syki_core::speech::validation::{
@@ -45,11 +43,12 @@ pub use syki_core::speech::voice_cache::{
     discard_all_voice_caches, speech_dir, KeepVoiceCacheResult, VoiceCacheEntry,
 };
 use syki_core::speech::voice_cache::{
-    discard_voice_cache as shared_discard_voice_cache, keep_voice_cache as shared_keep_voice_cache,
+    discard_voice_cache as shared_discard_voice_cache, ensure_private_speech_tmp_dir,
+    keep_voice_cache as shared_keep_voice_cache,
     keep_voice_cache_to_note_dir as shared_keep_voice_cache_to_note_dir,
     list_voice_caches as shared_list_voice_caches,
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
-    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
+    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime, write_private_temp_file,
 };
 use syki_core::voice_error::{
     redact_url_secrets, SPEECH_BUSY, SPEECH_DOWNLOAD_FAILED, SPEECH_IO_FAILED,
@@ -616,104 +615,6 @@ pub fn discard_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), Str
     shared_discard_voice_cache(data_dir, cache_path, None)
 }
 
-fn run_command_with_timeout_and_stdin(
-    cmd: &mut Command,
-    stdin_bytes: Option<&[u8]>,
-    timeout: Duration,
-    label: &str,
-) -> Result<std::process::Output, String> {
-    use std::io::{Read, Write};
-    if stdin_bytes.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("{label} spawn failed: {e}"))?;
-
-    let stdin_h = if let Some(bytes) = stdin_bytes {
-        let payload = bytes.to_vec();
-        let stdin_pipe = child.stdin.take();
-        Some(std::thread::spawn(move || {
-            if let Some(mut w) = stdin_pipe {
-                let _ = w.write_all(&payload);
-            }
-        }))
-    } else {
-        None
-    };
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stdout_h = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stdout_pipe {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_h = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stderr_pipe {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Ok(st),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(format!("{label} timed out after {}s", timeout.as_secs()));
-                }
-                std::thread::sleep(SUBPROCESS_POLL_INTERVAL);
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(format!("{label} wait failed: {e}"));
-            }
-        }
-    }?;
-    if let Some(h) = stdin_h {
-        let _ = h.join();
-    }
-    let stdout = stdout_h.join().unwrap_or_default();
-    let stderr = stderr_h.join().unwrap_or_default();
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-fn run_command_with_timeout(
-    cmd: &mut Command,
-    timeout: Duration,
-    label: &str,
-) -> Result<std::process::Output, String> {
-    run_command_with_timeout_and_stdin(cmd, None, timeout, label)
-}
-
-fn is_riff_wav_file(path: &Path) -> bool {
-    std::fs::File::open(path)
-        .ok()
-        .and_then(|mut f| {
-            use std::io::Read;
-            let mut hdr = [0u8; 12];
-            f.read_exact(&mut hdr).ok()?;
-            Some(&hdr[0..4] == b"RIFF" && &hdr[8..12] == b"WAVE")
-        })
-        .unwrap_or(false)
-}
-
 fn is_apple_native_audio_container(path: &Path) -> bool {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         if matches!(
@@ -746,98 +647,18 @@ fn is_apple_native_audio_container(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn create_isolated_afconvert_work_dir() -> Result<PathBuf, String> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let base = std::env::temp_dir();
-    let pid = std::process::id();
-    for _ in 0..MAX_AFCONVERT_DIR_ATTEMPTS {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let seq = AFCONVERT_WORK_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("syki-afconvert-{pid}-{nanos}-{seq}"));
-
-        let create_res = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                std::fs::DirBuilder::new().mode(0o700).create(&dir)
-            }
-            #[cfg(not(unix))]
-            {
-                std::fs::create_dir(&dir)
-            }
-        };
-
-        match create_res {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Err(err) =
-                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                    {
-                        let _ = std::fs::remove_dir_all(&dir);
-                        return Err(err.to_string());
-                    }
-                    match std::fs::symlink_metadata(&dir) {
-                        Ok(meta)
-                            if !meta.file_type().is_symlink()
-                                && meta.is_dir()
-                                && (meta.permissions().mode() & 0o077) == 0 => {}
-                        _ => {
-                            let _ = std::fs::remove_dir_all(&dir);
-                            return Err(
-                                "failed to verify private afconvert temp directory".to_string()
-                            );
-                        }
-                    }
-                }
-                return Ok(dir);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err.to_string()),
-        }
-    }
-    Err("failed to create isolated afconvert temporary directory".to_string())
-}
-
 fn transcode_to_wav_via_afconvert(
     audio_path: &Path,
     afconvert_path: &Path,
     timeout: Duration,
 ) -> Option<(PathBuf, TempFileGuard)> {
-    let work_dir = create_isolated_afconvert_work_dir().ok()?;
-    let tmp_wav = work_dir.join("input16k.wav");
-    let tmp_guard = TempFileGuard::with_cleanup_dir(tmp_wav.clone(), work_dir);
-    let mut cmd = Command::new(afconvert_path);
-    cmd.args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
-        .arg(audio_path)
-        .arg(&tmp_wav);
-    let ok = run_command_with_timeout(&mut cmd, timeout, "afconvert")
-        .map(|out| out.status.success())
-        .unwrap_or(false);
-    let output_valid = ok
-        && std::fs::symlink_metadata(&tmp_wav)
-            .map(|m| !m.file_type().is_symlink() && m.is_file())
-            .unwrap_or(false)
-        && is_riff_wav_file(&tmp_wav);
-    if output_valid {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if std::fs::set_permissions(&tmp_wav, std::fs::Permissions::from_mode(0o600)).is_err() {
-                drop(tmp_guard);
-                return None;
-            }
-        }
-        Some((tmp_wav, tmp_guard))
-    } else {
-        drop(tmp_guard);
-        None
-    }
+    transcode_to_isolated_wav("syki-afconvert", "afconvert", timeout, |tmp_wav| {
+        let mut cmd = Command::new(afconvert_path);
+        cmd.args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
+            .arg(audio_path)
+            .arg(tmp_wav);
+        cmd
+    })
 }
 
 fn ensure_wav_input_if_needed_with_bins(
@@ -1157,54 +978,8 @@ fn build_cloud_curl_args(
 }
 
 fn write_private_cloud_request_body(data_dir: &Path, body: &[u8]) -> Result<TempFileGuard, String> {
-    use std::io::Write;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let tmp_dir = speech_dir(data_dir).join("tmp");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&tmp_dir)
-            .map_err(|e| e.to_string())?;
-        std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-    }
-
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = RUNTIME_LOCKS.next_temp_audio_seq();
-    let body_path = tmp_dir.join(format!(
-        "syki-gemini-req-{}-{nanos}-{seq}.json",
-        std::process::id()
-    ));
-
-    let mut open_opts = std::fs::OpenOptions::new();
-    open_opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open_opts.mode(0o600);
-    }
-
-    let mut file = open_opts.open(&body_path).map_err(|e| e.to_string())?;
-    let guard = TempFileGuard::new(body_path);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-    }
-    file.write_all(body).map_err(|e| e.to_string())?;
-    Ok(guard)
+    let tmp_dir = ensure_private_speech_tmp_dir(data_dir)?;
+    write_private_temp_file(&tmp_dir, "syki-gemini-req", "json", body)
 }
 
 fn redact_header_secret_lines(msg: &str) -> String {
@@ -1859,6 +1634,31 @@ mod tests {
         };
         assert!(!body_path.exists(), "TempFileGuard should delete file");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_cloud_request_body_rejects_symlinked_tmp_dir() {
+        let dir = tmp_dir("private-req-symlink");
+        let outside = tmp_dir("private-req-outside");
+        let speech_root = speech_dir(&dir);
+        std::fs::create_dir_all(&speech_root).unwrap();
+        let symlink_tmp = speech_root.join("tmp");
+        std::os::unix::fs::symlink(&outside, &symlink_tmp).unwrap();
+
+        let err = write_private_cloud_request_body(&dir, br#"{"contents":[]}"#)
+            .expect_err("symlinked speech/tmp directory must be rejected");
+        assert!(
+            err.contains("symlink"),
+            "error should mention symlink rejection, got: {err}"
+        );
+        assert!(
+            std::fs::read_dir(&outside).unwrap().next().is_none(),
+            "no request body file should be written through symlinked tmp dir"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(outside);
     }
 
     #[test]
