@@ -218,6 +218,7 @@
     rendererLoading: "Loading renderer...",
     mermaidError: "Mermaid syntax error: ",
     mermaidUnsupportedDiagram: "Unsupported Mermaid diagram type ({type}): not included in Syki's offline bundle.",
+    mermaidSyntaxHint: "Tip: Wrap labels in quotes, e.g. subgraph id[\"Name\"].",
     previewLargeNotice: "Showing the first {shown} of {total} characters to keep scrolling and typing responsive.",
     previewRenderFullBtn: "Render full preview",
     previewImageBlocked: "Image blocked for security",

@@ -2023,15 +2023,19 @@
     svgClone.setAttribute('height', height);
 
     // Determine background color based on container's rendered style or CSS tokens
-    const bodyStyle = window.getComputedStyle ? window.getComputedStyle(document.body) : null;
-    const darkBg = (bodyStyle && (bodyStyle.getPropertyValue('--bg-mermaid-dark').trim() || bodyStyle.getPropertyValue('--bg-main').trim())) || '';
-    const lightBg = (bodyStyle && (bodyStyle.getPropertyValue('--bg-mermaid-light').trim() || bodyStyle.getPropertyValue('--bg-html-page').trim())) || '';
-    let bgColor = window.getComputedStyle(container).backgroundColor;
-    if (!bgColor || bgColor === 'transparent' || bgColor.includes('(0, 0, 0, 0)')) {
-      bgColor = container.classList.contains('tone-dark') ? darkBg : lightBg;
-    }
-    if (!bgColor || bgColor === 'transparent') {
-      bgColor = container.classList.contains('tone-dark') ? (bodyStyle && bodyStyle.getPropertyValue('--page').trim()) || '' : '';
+    const isTransparentBg = Boolean(container.classList && container.classList.contains('mermaid-bg-transparent'));
+    let bgColor = '';
+    if (!isTransparentBg) {
+      const bodyStyle = window.getComputedStyle ? window.getComputedStyle(document.body) : null;
+      const darkBg = (bodyStyle && (bodyStyle.getPropertyValue('--bg-mermaid-dark').trim() || bodyStyle.getPropertyValue('--bg-main').trim())) || '';
+      const lightBg = (bodyStyle && (bodyStyle.getPropertyValue('--bg-mermaid-light').trim() || bodyStyle.getPropertyValue('--bg-html-page').trim())) || '';
+      bgColor = window.getComputedStyle(container).backgroundColor;
+      if (!bgColor || bgColor === 'transparent' || bgColor.includes('(0, 0, 0, 0)')) {
+        bgColor = container.classList.contains('tone-dark') ? darkBg : lightBg;
+      }
+      if (!bgColor || bgColor === 'transparent') {
+        bgColor = container.classList.contains('tone-dark') ? (bodyStyle && bodyStyle.getPropertyValue('--page').trim()) || '' : '';
+      }
     }
 
     const svgXml = new XMLSerializer().serializeToString(svgClone);
@@ -2060,9 +2064,11 @@
             return;
           }
 
-          // Fill background
-          ctx.fillStyle = bgColor;
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          // Fill background unless transparent surface is active
+          if (!isTransparentBg) {
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
 
           // Draw high-resolution SVG
           ctx.imageSmoothingEnabled = true;
@@ -2122,6 +2128,7 @@
     try {
       const canvas = await rasterizeMermaidSvgToCanvas(container);
       downloadCanvasAsPng(canvas, `diagram_${Date.now()}.png`);
+      showMessage(t('mermaidImageDownloaded'), 3500);
     } catch (err) {
       console.warn('Save diagram error:', err);
       showMessage(t('mermaidExportError', { err: err.message || String(err) }), 4000, { important: true });
@@ -6946,7 +6953,7 @@
                   '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
                   '</div>';
               } else {
-                const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
+                const hint = t('mermaidSyntaxHint');
                 container.innerHTML =
                   '<div class="mermaid-error" style="color:var(--coral);">' +
                   escapeHtml(t('mermaidError')) + escapeHtml(err.message) +
