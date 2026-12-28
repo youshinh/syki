@@ -52,7 +52,14 @@ gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
 <details>
 <summary>macOS (Apple Silicon)</summary>
 
-`syki-v<ver>-macos-arm64.zip` を解凍し、`syki.app` を起動（ソースビルド: `bash scripts/build_mac.sh`）。
+`syki-v<ver>-macos-arm64.zip` を解凍し、`syki.app` を `/Applications` に移動してから起動します（ソースビルド: `bash scripts/build_mac.sh`）。
+
+> **注意:** 配布中の macOS 版は ad-hoc 署名のみで Apple の公証（notarization）が未対応です。ブラウザ経由でダウンロードした際に「“syki.app”は壊れているため開けません。ゴミ箱に入れる必要があります。」と表示された場合は、ターミナルで以下のコマンドを初回のみ実行してから起動してください（別の場所に置いた場合はパスを読み替えてください）。
+>
+> ```bash
+> xattr -cr /Applications/syki.app
+> open /Applications/syki.app
+> ```
 
 - ローカル STT（**`Haas-ja`** / `speech.cpp` Metal）は `nyosegawa/speech.cpp` が必要（任意: `brew install ffmpeg`）。
 - Windows 固有機能（グローバルホットキーポップアップ、システムトレイ常駐、WASAPI 会議録音）は未対応。
