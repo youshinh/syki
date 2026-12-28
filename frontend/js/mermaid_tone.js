@@ -250,6 +250,9 @@
     if (!popover || !popover.style || typeof popover.getBoundingClientRect !== 'function') return;
     popover.style.right = '0px';
     popover.style.left = 'auto';
+    popover.style.top = 'calc(100% + 6px)';
+    popover.style.bottom = 'auto';
+    popover.style.maxHeight = '';
     const boundsEl = (container && typeof container.closest === 'function' &&
       container.closest('#preview-pane, #secondary-preview-pane, .agent-mermaid-body')) ||
       (doc && doc.documentElement);
@@ -264,6 +267,25 @@
     } else if (popRect.right > boundsRect.right - pad) {
       const shiftLeft = popRect.right - (boundsRect.right - pad);
       popover.style.right = shiftLeft + 'px';
+    }
+    const anchorEl = popover.parentElement || container;
+    if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+      const win = (doc && doc.defaultView) || global;
+      const vh = win && typeof win.innerHeight === 'number' && win.innerHeight > 0 ? win.innerHeight : boundsRect.bottom;
+      const topBound = Math.max(0, boundsRect.top || 0);
+      const bottomBound = Math.min(vh, boundsRect.bottom || vh);
+      const anchorRect = anchorEl.getBoundingClientRect();
+      const spaceBelow = bottomBound - anchorRect.bottom - pad - 6;
+      const spaceAbove = anchorRect.top - topBound - pad - 6;
+      if (popRect.height > spaceBelow && spaceAbove > spaceBelow) {
+        popover.style.top = 'auto';
+        popover.style.bottom = 'calc(100% + 6px)';
+        if (spaceAbove > 0 && popRect.height > spaceAbove) {
+          popover.style.maxHeight = Math.max(120, Math.floor(spaceAbove)) + 'px';
+        }
+      } else if (spaceBelow > 0 && popRect.height > spaceBelow) {
+        popover.style.maxHeight = Math.max(120, Math.floor(spaceBelow)) + 'px';
+      }
     }
   }
 

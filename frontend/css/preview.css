@@ -463,6 +463,8 @@ body:not([data-view="side"]) #btn-secondary-sync {
   z-index: var(--z-popover, 500);
   width: 296px;
   max-width: calc(100vw - 24px);
+  max-height: min(360px, 70vh);
+  overflow-y: auto;
   padding: 10px 12px;
   box-sizing: border-box;
   border-radius: var(--radius-lg, 10px);
