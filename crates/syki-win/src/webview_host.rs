@@ -2225,6 +2225,122 @@ const fn bgr_colorref(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
+/// Parses `#rgb`, `#rrggbb`, or `rrggbb` into `(r, g, b)`. Matches `appearance.js` `normHex`.
+fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let s = raw.trim();
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if !hex.is_ascii() {
+        return None;
+    }
+    match hex.len() {
+        3 => {
+            let bytes = hex.as_bytes();
+            let nibble = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            let r = nibble(bytes[0])?;
+            let g = nibble(bytes[1])?;
+            let b = nibble(bytes[2])?;
+            Some((r * 17, g * 17, b * 17))
+        }
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            Some((r, g, b))
+        }
+        _ => None,
+    }
+}
+
+/// Derives the ink status bar colour from a custom accent hex, matching `appearance.js` `customAccent`.
+fn custom_ink_statusbar_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let (r8, g8, b8) = parse_hex_rgb(hex)?;
+    let r = r8 as f64 / 255.0;
+    let g = g8 as f64 / 255.0;
+    let b = b8 as f64 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let (h, s) = if (max - min).abs() > f64::EPSILON {
+        let d = max - min;
+        let sat = if l > 0.5 {
+            d / (2.0 - max - min)
+        } else {
+            d / (max + min)
+        };
+        let hue = if (max - r).abs() <= f64::EPSILON {
+            (g - b) / d + if g < b { 6.0 } else { 0.0 }
+        } else if (max - g).abs() <= f64::EPSILON {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        };
+        (hue * 60.0, sat)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let hsl_to_rgb = |hue: f64, sat: f64, light: f64| -> (u8, u8, u8) {
+        let c = (1.0 - (2.0 * light - 1.0).abs()) * sat;
+        let hp = ((hue % 360.0) + 360.0) % 360.0 / 60.0;
+        let x = c * (1.0 - ((hp % 2.0) - 1.0).abs());
+        let (rr, gg, bb) = if hp < 1.0 {
+            (c, x, 0.0)
+        } else if hp < 2.0 {
+            (x, c, 0.0)
+        } else if hp < 3.0 {
+            (0.0, c, x)
+        } else if hp < 4.0 {
+            (0.0, x, c)
+        } else if hp < 5.0 {
+            (x, 0.0, c)
+        } else {
+            (c, 0.0, x)
+        };
+        let m = light - c / 2.0;
+        (
+            ((rr + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((gg + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+            ((bb + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        )
+    };
+
+    let rel_lum = |rgb: (u8, u8, u8)| -> f64 {
+        let lin = |v: u8| -> f64 {
+            let c = v as f64 / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(rgb.0) + 0.7152 * lin(rgb.1) + 0.0722 * lin(rgb.2)
+    };
+
+    let sat = (s * 0.45).min(0.5);
+    let mut x = 0.2_f64;
+    let mut rgb = hsl_to_rgb(h, sat, x);
+    for _ in 0..100 {
+        rgb = hsl_to_rgb(h, sat, x);
+        let contrast = (1.0 + 0.05) / (rel_lum(rgb) + 0.05);
+        if contrast >= 7.0 {
+            return Some(rgb);
+        }
+        let next = x - 0.01;
+        if next < 0.02 {
+            return Some(rgb);
+        }
+        x = next;
+    }
+    Some(rgb)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct BootMembranePalette {
     dark_title_bar: bool,
@@ -2248,12 +2364,24 @@ impl BootMembranePalette {
             .and_then(|v| v.pointer("/general/theme"))
             .and_then(|v| v.as_str())
             .filter(|t| matches!(*t, "olive" | "blue" | "forest" | "charcoal"));
-        let accent = val
+        let raw_accent = val
             .and_then(|v| v.pointer("/appearance/accent"))
-            .and_then(|v| v.as_str())
-            .filter(|a| matches!(*a, "olive" | "blue" | "forest" | "charcoal" | "vermilion"))
-            .or(legacy_theme)
-            .unwrap_or("olive");
+            .and_then(|v| v.as_str());
+        let custom_statusbar_rgb = if raw_accent == Some("custom") {
+            val.and_then(|v| v.pointer("/appearance/accentCustom"))
+                .and_then(|v| v.as_str())
+                .and_then(custom_ink_statusbar_rgb)
+        } else {
+            None
+        };
+        let accent = if custom_statusbar_rgb.is_some() {
+            "custom"
+        } else {
+            raw_accent
+                .filter(|a| matches!(*a, "olive" | "blue" | "forest" | "charcoal" | "vermilion"))
+                .or(legacy_theme)
+                .unwrap_or("olive")
+        };
 
         if look == "paper" {
             Self {
@@ -2274,6 +2402,10 @@ impl BootMembranePalette {
             }
         } else {
             let (bg_statusbar, fg_statusbar) = match accent {
+                "custom" => {
+                    let (r, g, b) = custom_statusbar_rgb.unwrap_or((0x3B, 0x44, 0x2B));
+                    (bgr_colorref(r, g, b), bgr_colorref(0xFF, 0xFF, 0xFF))
+                }
                 "blue" => (
                     bgr_colorref(0x00, 0x74, 0xC2),
                     bgr_colorref(0xFF, 0xFF, 0xFF),
@@ -9971,6 +10103,25 @@ mod tests {
         // Paper bg (#fbfbf9 -> BGR 0x00F9_FBFB) and neutral paper status bar (#ecece7 -> BGR 0x00E7_ECEC)
         assert_eq!(paper_pal.bg_editor, COLORREF(0x00F9_FBFB));
         assert_eq!(paper_pal.bg_statusbar, COLORREF(0x00E7_ECEC));
+
+        // Custom accent must take precedence over stale legacy general.theme ("blue") and match
+        // appearance.js customAccent('#889b7d', 'ink')['--bg-statusbar'] (#323630 -> BGR 0x0030_3632).
+        let custom_cfg: serde_json::Value = serde_json::from_str(
+            r##"{"appearance":{"look":"ink","accent":"custom","accentCustom":"#889b7d"},"general":{"theme":"blue"}}"##,
+        )
+        .unwrap();
+        let custom_pal = BootMembranePalette::from_config_value(Some(&custom_cfg));
+        assert!(custom_pal.dark_title_bar);
+        assert_eq!(custom_pal.bg_statusbar, COLORREF(0x0030_3632));
+        assert_eq!(custom_pal.fg_statusbar, COLORREF(0x00FF_FFFF));
+
+        // Invalid custom accent falls back to legacy general.theme ("blue").
+        let invalid_custom_cfg: serde_json::Value = serde_json::from_str(
+            r#"{"appearance":{"look":"ink","accent":"custom","accentCustom":"not-a-color"},"general":{"theme":"blue"}}"#,
+        )
+        .unwrap();
+        let invalid_custom_pal = BootMembranePalette::from_config_value(Some(&invalid_custom_cfg));
+        assert_eq!(invalid_custom_pal.bg_statusbar, COLORREF(0x00C2_7400));
     }
 
     #[test]

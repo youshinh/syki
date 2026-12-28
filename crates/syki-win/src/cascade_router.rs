@@ -86,6 +86,8 @@ pub trait CascadeBackend {
 /// Production backend using `syki-win`'s existing WinHTTP client (`http_client::HttpClient`).
 pub struct HttpCascadeBackend {
     client: HttpClient,
+    strong_endpoint: Option<String>,
+    strong_is_small: bool,
 }
 
 impl HttpCascadeBackend {
@@ -95,7 +97,17 @@ impl HttpCascadeBackend {
             .timeout_read(timeout)
             .timeout_write(Duration::from_secs(15))
             .build();
-        Self { client }
+        Self {
+            client,
+            strong_endpoint: None,
+            strong_is_small: false,
+        }
+    }
+
+    pub fn with_strong_small(mut self, strong_endpoint: String, is_small: bool) -> Self {
+        self.strong_endpoint = Some(strong_endpoint);
+        self.strong_is_small = is_small;
+        self
     }
 }
 
@@ -115,13 +127,19 @@ impl CascadeBackend for HttpCascadeBackend {
         max_tokens: usize,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
+        let chat_template_kwargs =
+            if self.strong_is_small && self.strong_endpoint.as_deref() == Some(endpoint) {
+                serde_json::json!({"reasoning_effort": "low"})
+            } else {
+                serde_json::json!({"enable_thinking": false})
+            };
         let body = serde_json::json!({
             "model": "eval",
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.0,
             "max_tokens": max_tokens,
             "stream": true,
-            "chat_template_kwargs": {"enable_thinking": false},
+            "chat_template_kwargs": chat_template_kwargs,
         });
         let resp = self
             .client

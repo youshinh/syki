@@ -117,7 +117,8 @@
     cascade: {
       enabled: false,
       fastEndpoint: '',
-      strongEndpoint: ''
+      strongEndpoint: '',
+      strongModel: 'syki-lite-v8.2'
     },
     autocomplete: {
       enabled: false,

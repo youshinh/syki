@@ -418,14 +418,26 @@ pub struct CascadeSidecarEndpoints {
     pub _strong_lease: SidecarLease,
 }
 
-/// Returns true when both required managed cascade models (2B `v8-mini` and 4B `v8.2`)
-/// and the managed `llama-server` runtime are installed.
-pub fn has_cascade_lite_models(data_dir: Option<&Path>) -> bool {
+/// Returns true when both required managed cascade models (2B `v8-mini` and the selected
+/// strong model: 4B `v8.2` or 8B `syki-small`) and the managed `llama-server` runtime are installed.
+pub fn has_cascade_lite_models_for(strong_model: &str, data_dir: Option<&Path>) -> bool {
     let fast_ok = resolve_lite_model_path("syki-lite-v8-mini", data_dir)
         .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_MINI_MODEL_FILE));
-    let strong_ok = resolve_lite_model_path("syki-lite-v8.2", data_dir)
-        .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_2_MODEL_FILE));
+    let strong_trimmed = strong_model.trim();
+    let strong_ok = if is_small_model_id(strong_trimmed) {
+        resolve_lite_model_path("syki-small", data_dir)
+            .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(SMALL_V5_MODEL_FILE))
+    } else {
+        resolve_lite_model_path("syki-lite-v8.2", data_dir)
+            .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_2_MODEL_FILE))
+    };
     fast_ok && strong_ok && resolve_lite_runtime_path(data_dir).is_some()
+}
+
+/// Returns true when both default managed cascade models (2B `v8-mini` and 4B `v8.2`)
+/// and the managed `llama-server` runtime are installed.
+pub fn has_cascade_lite_models(data_dir: Option<&Path>) -> bool {
+    has_cascade_lite_models_for("syki-lite-v8.2", data_dir)
 }
 
 /// Starts both the 2B (`v8-mini`) fast sidecar and 4B (`v8.2`) strong sidecar on separate ports.

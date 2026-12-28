@@ -364,6 +364,7 @@ pub fn resolve_config_with_defaults(raw_json: &str, hints: &AutoDetectHints) -> 
         set_default_if_missing(cascade, "enabled", serde_json::json!(false));
         set_default_if_missing(cascade, "fastEndpoint", serde_json::json!(""));
         set_default_if_missing(cascade, "strongEndpoint", serde_json::json!(""));
+        set_default_if_missing(cascade, "strongModel", serde_json::json!("syki-lite-v8.2"));
     }
 
     if hints.llm_base_url.is_some() || hints.llm_model.is_some() {
@@ -549,7 +550,7 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         "semantic.model" | "semantic.baseUrl" | "semantic.apiKey" => Some(String),
 
         "cascade.enabled" => Some(Bool),
-        "cascade.fastEndpoint" | "cascade.strongEndpoint" => Some(String),
+        "cascade.fastEndpoint" | "cascade.strongEndpoint" | "cascade.strongModel" => Some(String),
 
         "appearance.look" | "appearance.accent" | "appearance.font" => Some(String),
         "appearance.fontSize" => Some(Number),
@@ -740,6 +741,21 @@ pub fn validate_cascade_endpoint(key: &str, endpoint: &str) -> Result<(), String
     Ok(())
 }
 
+/// Validates that `cascade.strongModel` is empty (default `syki-lite-v8.2`) or a supported
+/// managed cascade strong model ID (`syki-lite-v8.2` or `syki-small`).
+pub fn validate_cascade_strong_model(key: &str, model: &str) -> Result<(), String> {
+    let trimmed = model.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("syki-lite-v8.2")
+        || trimmed.eq_ignore_ascii_case("syki-small")
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "invalid value for {key}: unsupported cascade strong model '{trimmed}' (expected 'syki-lite-v8.2' or 'syki-small')"
+    ))
+}
+
 /// Validates `key` and `value` against the config schema without loading `config.json`.
 pub fn validate_config_value(key: &str, value: &serde_json::Value) -> Result<(), String> {
     let _ = split_config_key(key)?;
@@ -757,6 +773,11 @@ pub fn validate_config_value(key: &str, value: &serde_json::Value) -> Result<(),
                 validate_cascade_endpoint(trimmed_key, endpoint)?;
             }
         }
+        "cascade.strongModel" => {
+            if let Some(model) = value.as_str() {
+                validate_cascade_strong_model(trimmed_key, model)?;
+            }
+        }
         "cascade" => {
             if let Some(obj) = value.as_object() {
                 for field in ["fastEndpoint", "strongEndpoint"] {
@@ -768,6 +789,15 @@ pub fn validate_config_value(key: &str, value: &serde_json::Value) -> Result<(),
                             format!("invalid value type for cascade.{field}: expected string")
                         })?;
                         validate_cascade_endpoint(&format!("cascade.{field}"), endpoint)?;
+                    }
+                }
+                if let Some(v) = obj.get("strongModel") {
+                    if !v.is_null() {
+                        let model = v.as_str().ok_or_else(|| {
+                            "invalid value type for cascade.strongModel: expected string"
+                                .to_string()
+                        })?;
+                        validate_cascade_strong_model("cascade.strongModel", model)?;
                     }
                 }
             }
@@ -1456,6 +1486,7 @@ mod tests {
         assert_eq!(resolved["cascade"]["enabled"], false);
         assert_eq!(resolved["cascade"]["fastEndpoint"], "");
         assert_eq!(resolved["cascade"]["strongEndpoint"], "");
+        assert_eq!(resolved["cascade"]["strongModel"], "syki-lite-v8.2");
 
         let mut root = resolved;
         set_config_value(&mut root, "cascade.enabled", serde_json::json!(true)).unwrap();
@@ -1463,6 +1494,12 @@ mod tests {
             &mut root,
             "cascade.fastEndpoint",
             serde_json::json!("http://127.0.0.1:8081/v1"),
+        )
+        .unwrap();
+        set_config_value(
+            &mut root,
+            "cascade.strongModel",
+            serde_json::json!("syki-small"),
         )
         .unwrap();
         assert_eq!(
@@ -1473,7 +1510,17 @@ mod tests {
             get_config_value(&root, "cascade.fastEndpoint").unwrap(),
             serde_json::json!("http://127.0.0.1:8081/v1")
         );
+        assert_eq!(
+            get_config_value(&root, "cascade.strongModel").unwrap(),
+            serde_json::json!("syki-small")
+        );
         assert!(set_config_value(&mut root, "cascade.enabled", serde_json::json!("yes")).is_err());
+        assert!(set_config_value(
+            &mut root,
+            "cascade.strongModel",
+            serde_json::json!("unknown-model")
+        )
+        .is_err());
     }
 
     #[test]
