@@ -1964,7 +1964,331 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(els['cfg-fast-override-box'].open, false);
   }
 
-  // 30. Cascade controls live inside #syki-lite-local-box, are absent from tierLimitsSummary, and stay hidden for non-syki-lite providers
+  // 30. settings-modal.html tier provider selects include sakana, moonshot, groq (thinking), and custom
+  {
+    const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+    const extractSelectOptions = (selectId) => {
+      const m = htmlSrc.match(new RegExp(`<select[^>]*id="${selectId}"[^>]*>([\\s\\S]*?)<\\/select>`));
+      assert.ok(m, `select #${selectId} should exist in settings-modal.html`);
+      return Array.from(m[1].matchAll(/<option\s+value="([^"]+)"/g)).map((x) => x[1]);
+    };
+    const fastOpts = extractSelectOptions('cfg-fast-provider');
+    for (const opt of ['inherit', 'sakana', 'moonshot', 'custom']) {
+      assert.ok(fastOpts.includes(opt), `#cfg-fast-provider should include option "${opt}"`);
+    }
+    const thinkingOpts = extractSelectOptions('cfg-thinking-provider');
+    for (const opt of ['inherit', 'groq', 'sakana', 'moonshot', 'custom']) {
+      assert.ok(thinkingOpts.includes(opt), `#cfg-thinking-provider should include option "${opt}"`);
+    }
+  }
+
+  // 31. inferProviderFromUrl aligns standard and tier inference across presets and custom endpoints
+  {
+    const { inferProviderFromUrl } = SykiSettingsModal;
+    assert.strictEqual(typeof inferProviderFromUrl, 'function', 'inferProviderFromUrl is exported');
+    assert.strictEqual(inferProviderFromUrl('', '', { allowInherit: true }), 'inherit');
+    assert.strictEqual(inferProviderFromUrl('   ', '', { allowInherit: true }), 'inherit');
+    assert.strictEqual(inferProviderFromUrl('', '', { allowInherit: false }), 'custom');
+    assert.strictEqual(inferProviderFromUrl('', ''), 'custom');
+    assert.strictEqual(inferProviderFromUrl('syki-lite://local', ''), 'syki-lite');
+    assert.strictEqual(inferProviderFromUrl('https://generativelanguage.googleapis.com', ''), 'gemini');
+    assert.strictEqual(inferProviderFromUrl('https://api.deepseek.com/v1', ''), 'deepseek');
+    assert.strictEqual(inferProviderFromUrl('https://dashscope-intl.aliyuncs.com/compatible-mode/v1', ''), 'qwen');
+    assert.strictEqual(inferProviderFromUrl('https://coding.aliyuncs.com/v1', ''), 'qwen');
+    assert.strictEqual(inferProviderFromUrl('https://api.moonshot.cn/v1', ''), 'moonshot');
+    assert.strictEqual(inferProviderFromUrl('https://api.mistral.ai/v1', ''), 'mistral');
+    assert.strictEqual(inferProviderFromUrl('http://localhost:11434', ''), 'ollama');
+    assert.strictEqual(inferProviderFromUrl('http://localhost:1234/v1', ''), 'lmstudio');
+    assert.strictEqual(inferProviderFromUrl('https://api.openai.com/v1', ''), 'openai');
+    assert.strictEqual(inferProviderFromUrl('https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-5-5'), 'claude');
+    assert.strictEqual(inferProviderFromUrl('https://openrouter.ai/api/v1', 'sakana/evollm-jp-v1-7b'), 'sakana');
+    assert.strictEqual(inferProviderFromUrl('https://openrouter.ai/api/v1', 'google/gemini-3.8-flash'), 'openrouter');
+    assert.strictEqual(inferProviderFromUrl('https://api.groq.com/openai/v1', ''), 'groq');
+    assert.strictEqual(inferProviderFromUrl('https://my-corp.openai.azure.com/openai/deployments/fast/chat/completions', 'gpt-4o-mini', { allowInherit: true }), 'custom');
+    assert.strictEqual(inferProviderFromUrl('https://litellm.internal/v1', 'custom-fast', { allowInherit: true }), 'custom');
+    assert.strictEqual(inferProviderFromUrl('http://localhost:8000/v1', 'vllm-model', { allowInherit: true }), 'custom');
+  }
+
+  // 32. open() with custom and preset tier URLs stays in agreement with SettingsCompact.refresh(doc)
+  {
+    const SettingsCompact = require('./settings_compact.js');
+    const buildCompactTierDoc = () => {
+      const root = createMockNode('div', null, { classes: ['modal-card'], aggregateTextContent: true });
+      const paneGeneral = createMockNode('div', null, { id: 'pane-general', classes: ['settings-pane'], aggregateTextContent: true });
+      const paneModel = createMockNode('div', null, { id: 'pane-model', classes: ['settings-pane'], aggregateTextContent: true });
+      const fastPanel = createMockNode('div', null, { id: 'text-tier-panel-fast', aggregateTextContent: true });
+      const fastProvider = createMockNode('select', null, { id: 'cfg-fast-provider', props: { value: 'inherit' } });
+      const fastModel = createMockNode('input', null, { id: 'cfg-fast-model', type: 'text', props: { value: '' } });
+      const fastBox = createMockNode('details', null, { id: 'cfg-fast-override-box', classes: ['ai-override-box'], open: false });
+      const fastSummary = createMockNode('summary', null);
+      const fastBadge = createMockNode('span', null, { classes: ['ai-override-badge'] });
+      fastSummary.appendChild(fastBadge);
+      const fastUrl = createMockNode('input', null, { id: 'cfg-fast-url', type: 'text', attrs: { type: 'text' }, props: { value: '' } });
+      const fastKey = createMockNode('input', null, { id: 'cfg-fast-key', type: 'password', attrs: { type: 'password' }, props: { value: '' } });
+      fastBox.appendChild(fastSummary);
+      fastBox.appendChild(fastUrl);
+      fastBox.appendChild(fastKey);
+      fastPanel.appendChild(fastProvider);
+      fastPanel.appendChild(fastModel);
+      fastPanel.appendChild(fastBox);
+
+      const thinkingPanel = createMockNode('div', null, { id: 'text-tier-panel-thinking', aggregateTextContent: true });
+      const thinkingProvider = createMockNode('select', null, { id: 'cfg-thinking-provider', props: { value: 'inherit' } });
+      const thinkingModel = createMockNode('input', null, { id: 'cfg-thinking-model', type: 'text', attrs: { type: 'text' }, props: { value: '' } });
+      const thinkingBox = createMockNode('details', null, { id: 'cfg-thinking-override-box', classes: ['ai-override-box'], open: false });
+      const thinkingSummary = createMockNode('summary', null);
+      const thinkingBadge = createMockNode('span', null, { classes: ['ai-override-badge'] });
+      thinkingSummary.appendChild(thinkingBadge);
+      const thinkingUrl = createMockNode('input', null, { id: 'cfg-thinking-url', type: 'text', attrs: { type: 'text' }, props: { value: '' } });
+      const thinkingKey = createMockNode('input', null, { id: 'cfg-thinking-key', type: 'password', attrs: { type: 'password' }, props: { value: '' } });
+      thinkingBox.appendChild(thinkingSummary);
+      thinkingBox.appendChild(thinkingUrl);
+      thinkingBox.appendChild(thinkingKey);
+      thinkingPanel.appendChild(thinkingProvider);
+      thinkingPanel.appendChild(thinkingModel);
+      thinkingPanel.appendChild(thinkingBox);
+
+      paneModel.appendChild(fastPanel);
+      paneModel.appendChild(thinkingPanel);
+      root.appendChild(paneGeneral);
+      root.appendChild(paneModel);
+
+      const fallbackEls = { 'settings-modal': makeEl(['hidden']) };
+      const doc = {
+        documentElement: { lang: 'en' },
+        activeElement: null,
+        createElement: (tag) => createMockNode(tag, null, { aggregateTextContent: true }),
+        getElementById: (id) => {
+          const found = root.querySelector(`#${id}`);
+          if (found) return found;
+          if (!fallbackEls[id]) fallbackEls[id] = makeEl();
+          return fallbackEls[id];
+        },
+      };
+      return {
+        doc,
+        fastProvider,
+        fastBox,
+        fastBadge,
+        thinkingProvider,
+        thinkingBox,
+        thinkingBadge,
+      };
+    };
+
+    const cases = [
+      {
+        name: 'custom Azure and vLLM URLs',
+        textFast: { baseUrl: 'https://my-corp.openai.azure.com/openai/deployments/fast', model: 'azure-fast', apiKey: '' },
+        textThinking: { baseUrl: 'http://localhost:8000/v1', model: 'vllm-think', apiKey: '' },
+        wantFast: 'custom',
+        wantThinking: 'custom',
+      },
+      {
+        name: 'Moonshot and Sakana without separate API keys',
+        textFast: { baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', apiKey: '' },
+        textThinking: { baseUrl: 'https://openrouter.ai/api/v1', model: 'sakana/evollm-jp-v1-7b', apiKey: '' },
+        wantFast: 'moonshot',
+        wantThinking: 'sakana',
+      },
+      {
+        name: 'Gemini and Groq without separate API keys',
+        textFast: { baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-3.5-flash-lite', apiKey: '' },
+        textThinking: { baseUrl: 'https://api.groq.com/openai/v1', model: 'qwen-3-32b', apiKey: '' },
+        wantFast: 'gemini',
+        wantThinking: 'groq',
+      },
+      {
+        name: 'Ollama and Claude without separate API keys',
+        textFast: { baseUrl: 'http://localhost:11434', model: 'qwen3:latest', apiKey: '' },
+        textThinking: { baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-opus-5-5', apiKey: '' },
+        wantFast: 'ollama',
+        wantThinking: 'claude',
+      },
+    ];
+
+    for (const tc of cases) {
+      const ui = buildCompactTierDoc();
+      const modal = SykiSettingsModal.create({
+        document: ui.doc,
+        window: { SettingsCompact },
+        getConfig: () => ({
+          general: {},
+          text: { model: 'syki-lite-v8.2', baseUrl: 'syki-lite://local' },
+          textFast: tc.textFast,
+          textThinking: tc.textThinking,
+          vision: {},
+        }),
+        getElements: () => ({ settingsModal: ui.doc.getElementById('settings-modal') }),
+      });
+      modal.open();
+      assert.strictEqual(ui.fastProvider.value, tc.wantFast, `${tc.name}: fast provider`);
+      assert.strictEqual(ui.thinkingProvider.value, tc.wantThinking, `${tc.name}: thinking provider`);
+      assert.strictEqual(ui.fastBox.open, true, `${tc.name}: fast box stays open after SettingsCompact.refresh`);
+      assert.strictEqual(ui.thinkingBox.open, true, `${tc.name}: thinking box stays open after SettingsCompact.refresh`);
+      assert.strictEqual(ui.fastBadge.textContent, 'Custom', `${tc.name}: fast badge is Custom`);
+      assert.strictEqual(ui.fastBadge.classList.contains('is-custom'), true, `${tc.name}: fast badge has is-custom`);
+      assert.strictEqual(ui.thinkingBadge.textContent, 'Custom', `${tc.name}: thinking badge is Custom`);
+      assert.strictEqual(ui.thinkingBadge.classList.contains('is-custom'), true, `${tc.name}: thinking badge has is-custom`);
+    }
+  }
+
+  // 33. Selecting custom preserves tier fields and editing tier URL syncs provider select
+  {
+    const handlers = {};
+    const makeEvtEl = (id, init = {}) => Object.assign(makeEl(), {
+      id,
+      value: init.value || '',
+      open: !!init.open,
+      dataset: {},
+      addEventListener: (ev, fn) => { (handlers[`${id}:${ev}`] ||= []).push(fn); },
+    });
+    const els = {
+      'cfg-text-provider': makeEvtEl('cfg-text-provider', { value: 'gemini' }),
+      'cfg-fast-provider': makeEvtEl('cfg-fast-provider', { value: 'openai' }),
+      'cfg-fast-url': makeEvtEl('cfg-fast-url', { value: 'https://litellm.internal/v1' }),
+      'cfg-fast-model': makeEvtEl('cfg-fast-model', { value: 'my-custom-fast' }),
+      'cfg-fast-key': makeEvtEl('cfg-fast-key', { value: 'sk-custom-fast' }),
+      'cfg-fast-override-box': makeEvtEl('cfg-fast-override-box', { open: false }),
+      'cfg-thinking-provider': makeEvtEl('cfg-thinking-provider', { value: 'inherit' }),
+      'cfg-thinking-url': makeEvtEl('cfg-thinking-url', { value: '' }),
+      'cfg-thinking-model': makeEvtEl('cfg-thinking-model', { value: '' }),
+      'cfg-thinking-key': makeEvtEl('cfg-thinking-key', { value: '' }),
+      'cfg-thinking-override-box': makeEvtEl('cfg-thinking-override-box', { open: false }),
+    };
+
+    SykiSettingsModal.bindProviderAndModelControls({
+      document: { getElementById: (id) => els[id] || null, createElement: () => makeEl() },
+      window: {},
+      S: { config: { general: {}, text: {}, vision: {} } },
+      getPlatformCapabilities: () => ({}),
+      hasPersistedImeGuardianSetting: () => false,
+      t: (k) => k,
+      loadScript: () => Promise.resolve(),
+      borrowedApiKey: () => '',
+      showMessage: () => {},
+      syncCloudQuickPickChips: () => {},
+      applyLanguage: () => {},
+    });
+
+    const fire = (id, ev) => (handlers[`${id}:${ev}`] || []).forEach((fn) => fn({ target: els[id] }));
+
+    // Choosing custom opens override box without clearing URL, model, or key
+    els['cfg-fast-provider'].value = 'custom';
+    fire('cfg-fast-provider', 'change');
+    assert.strictEqual(els['cfg-fast-override-box'].open, true);
+    assert.strictEqual(els['cfg-fast-url'].value, 'https://litellm.internal/v1');
+    assert.strictEqual(els['cfg-fast-model'].value, 'my-custom-fast');
+    assert.strictEqual(els['cfg-fast-key'].value, 'sk-custom-fast');
+
+    // Editing tier URL syncs provider select
+    els['cfg-thinking-url'].value = 'https://api.moonshot.cn/v1';
+    fire('cfg-thinking-url', 'input');
+    assert.strictEqual(els['cfg-thinking-provider'].value, 'moonshot');
+
+    els['cfg-thinking-url'].value = 'https://api.groq.com/openai/v1';
+    fire('cfg-thinking-url', 'change');
+    assert.strictEqual(els['cfg-thinking-provider'].value, 'groq');
+
+    els['cfg-thinking-url'].value = 'http://localhost:8000/v1';
+    fire('cfg-thinking-url', 'input');
+    assert.strictEqual(els['cfg-thinking-provider'].value, 'custom');
+
+    els['cfg-thinking-url'].value = '';
+    fire('cfg-thinking-url', 'change');
+    assert.strictEqual(els['cfg-thinking-provider'].value, 'inherit');
+  }
+
+  // 34. Switching #cfg-text-provider preserves tier models & datalists when tier is non-inherit or URL is non-empty
+  {
+    const handlers = {};
+    const makeList = (id, initialValues) => {
+      const children = initialValues.map((v) => ({ value: v }));
+      return {
+        id,
+        children,
+        get innerHTML() { return children.map((c) => c.value).join(','); },
+        set innerHTML(v) { if (v === '') children.length = 0; },
+        appendChild: (opt) => children.push(opt),
+      };
+    };
+    const makeEvtEl = (id, init = {}) => Object.assign(makeEl(), {
+      id,
+      value: init.value || '',
+      dataset: {},
+      addEventListener: (ev, fn) => { (handlers[`${id}:${ev}`] ||= []).push(fn); },
+    });
+
+    const els = {
+      'cfg-text-provider': makeEvtEl('cfg-text-provider', { value: 'gemini' }),
+      'cfg-base-url': makeEvtEl('cfg-base-url', { value: 'https://generativelanguage.googleapis.com' }),
+      'cfg-model': makeEvtEl('cfg-model', { value: 'gemini-3.8-flash' }),
+      'cfg-fast-provider': makeEvtEl('cfg-fast-provider', { value: 'custom' }),
+      'cfg-fast-url': makeEvtEl('cfg-fast-url', { value: 'https://litellm.internal/v1' }),
+      'cfg-fast-model': makeEvtEl('cfg-fast-model', { value: 'custom-fast-model' }),
+      'cfg-thinking-provider': makeEvtEl('cfg-thinking-provider', { value: 'inherit' }),
+      'cfg-thinking-url': makeEvtEl('cfg-thinking-url', { value: 'http://localhost:8000/v1' }),
+      'cfg-thinking-model': makeEvtEl('cfg-thinking-model', { value: 'custom-vllm-think' }),
+      'text-model-suggestions': makeList('text-model-suggestions', ['gemini-3.8-flash']),
+      'fast-model-suggestions': makeList('fast-model-suggestions', ['custom-fast-suggestion']),
+      'thinking-model-suggestions': makeList('thinking-model-suggestions', ['custom-think-suggestion']),
+    };
+
+    SykiSettingsModal.bindProviderAndModelControls({
+      document: {
+        getElementById: (id) => els[id] || null,
+        createElement: () => ({ value: '', textContent: '' }),
+      },
+      window: { ModelList: { refreshIfStale: () => {} } },
+      S: { config: { general: {}, text: {}, vision: {} } },
+      getPlatformCapabilities: () => ({}),
+      hasPersistedImeGuardianSetting: () => false,
+      t: (k) => k,
+      loadScript: () => Promise.resolve(),
+      borrowedApiKey: () => '',
+      showMessage: () => {},
+      syncCloudQuickPickChips: () => {},
+      applyLanguage: () => {},
+    });
+
+    const fire = (id, ev) => (handlers[`${id}:${ev}`] || []).forEach((fn) => fn({ target: els[id] }));
+
+    // Switch standard provider to openai
+    els['cfg-text-provider'].value = 'openai';
+    fire('cfg-text-provider', 'change');
+
+    assert.strictEqual(els['cfg-model'].value, 'gpt-6.1-sol', 'standard model updates');
+    assert.strictEqual(els['cfg-fast-model'].value, 'custom-fast-model', 'custom fast model preserved');
+    assert.strictEqual(els['cfg-thinking-model'].value, 'custom-vllm-think', 'thinking model with non-empty URL preserved even when select reads inherit');
+    assert.deepStrictEqual(els['fast-model-suggestions'].children.map((c) => c.value), ['custom-fast-suggestion'], 'fast datalist preserved');
+    assert.deepStrictEqual(els['thinking-model-suggestions'].children.map((c) => c.value), ['custom-think-suggestion'], 'thinking datalist preserved');
+
+    // Focus guards: focusing custom/non-empty-URL tier model inputs keeps suggestions intact
+    fire('cfg-fast-model', 'focus');
+    assert.deepStrictEqual(els['fast-model-suggestions'].children.map((c) => c.value), ['custom-fast-suggestion'], 'focusing custom fast model keeps custom suggestions');
+    fire('cfg-thinking-model', 'focus');
+    assert.deepStrictEqual(els['thinking-model-suggestions'].children.map((c) => c.value), ['custom-think-suggestion'], 'focusing thinking model with non-empty URL keeps custom suggestions');
+
+    // When a tier truly inherits (select === inherit AND url is empty), standard switch & focus update it
+    els['cfg-thinking-url'].value = '';
+    els['cfg-text-provider'].value = 'deepseek';
+    fire('cfg-text-provider', 'change');
+    assert.strictEqual(els['cfg-thinking-model'].value, 'deepseek-reasoner', 'inherited thinking tier updates on standard switch');
+    assert.ok(els['thinking-model-suggestions'].children.some((c) => c.value === 'deepseek-reasoner'), 'inherited thinking datalist updates');
+
+    els['thinking-model-suggestions'].innerHTML = '';
+    fire('cfg-thinking-model', 'focus');
+    assert.ok(els['thinking-model-suggestions'].children.some((c) => c.value === 'deepseek-reasoner'), 'focusing inherited thinking model loads standard presets');
+  }
+
+  // 35. deferred_settings_help.js syncTextProviderSelect reuses SykiSettingsModal.inferProviderFromUrl
+  {
+    const deferredSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
+    const fnSrc = extractFunctionSource(deferredSrc, 'function syncTextProviderSelect()');
+    assert.ok(fnSrc.includes('inferProviderFromUrl'), 'syncTextProviderSelect should delegate to SykiSettingsModal.inferProviderFromUrl');
+  }
+
+  // 36. Cascade controls live inside #syki-lite-local-box, are absent from tierLimitsSummary, and stay hidden for non-syki-lite providers
   {
     const modalHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
     const liteBoxStart = modalHtml.indexOf('id="syki-lite-local-box"');
@@ -2027,5 +2351,5 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(liteBox.classList.contains('hidden'), false, '#syki-lite-local-box is shown for syki-lite');
   }
 
-  console.log('settings_modal_test: 30 passed');
+  console.log('settings_modal_test: 36 passed');
 })();
