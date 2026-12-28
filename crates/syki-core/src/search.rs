@@ -691,6 +691,75 @@ fn is_date_stem(s: &str) -> bool {
             .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
+fn is_tag_terminator(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            ',' | '.'
+                | ';'
+                | ':'
+                | ')'
+                | ']'
+                | '"'
+                | '\''
+                | '、'
+                | '。'
+                | '，'
+                | '．'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '（'
+                | '）'
+                | '［'
+                | '］'
+                | '｛'
+                | '｝'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '【'
+                | '】'
+                | '〈'
+                | '〉'
+                | '《'
+                | '》'
+                | '〔'
+                | '〕'
+                | '＂'
+                | '＇'
+                | '”'
+                | '’'
+                | '｠'
+                | '｣'
+        )
+}
+
+fn is_tag_preceding_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '、' | '。'
+                | '，'
+                | '．'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '（'
+                | '［'
+                | '｛'
+                | '「'
+                | '『'
+                | '【'
+                | '〈'
+                | '《'
+                | '〔'
+        )
+}
+
 fn extract_tags_from_line(line: &str) -> Vec<String> {
     if !line.contains('#') {
         return Vec::new();
@@ -703,7 +772,7 @@ fn extract_tags_from_line(line: &str) -> Vec<String> {
             || line[..hash_idx]
                 .chars()
                 .next_back()
-                .is_some_and(char::is_whitespace);
+                .is_some_and(is_tag_preceding_boundary);
         let after_hash = hash_idx + 1;
         if prev_ok {
             let rest = &line[after_hash..];
@@ -712,10 +781,7 @@ fn extract_tags_from_line(line: &str) -> Vec<String> {
                 if first_ch != '#' && !first_ch.is_whitespace() {
                     let rel_end = rest
                         .char_indices()
-                        .find(|&(_, ch)| {
-                            ch.is_whitespace()
-                                || matches!(ch, ',' | '.' | ';' | ':' | ')' | ']' | '"' | '\'')
-                        })
+                        .find(|&(_, ch)| is_tag_terminator(ch))
                         .map_or(rest.len(), |(idx, _)| idx);
                     let end = after_hash + rel_end;
                     if end > after_hash {
@@ -2126,6 +2192,78 @@ mod tests {
             vec!["emoji_tag"]
         );
         assert_eq!(extract_tags_from_line("#日本語#複合"), vec!["日本語#複合"]);
+    }
+
+    #[test]
+    fn extract_tags_handles_cjk_punctuation_boundaries() {
+        assert_eq!(
+            extract_tags_from_line("#設計、#実装。"),
+            vec!["設計", "実装"]
+        );
+        assert_eq!(
+            extract_tags_from_line("#設計、 #実装。"),
+            vec!["設計", "実装"]
+        );
+        assert_eq!(extract_tags_from_line("詳細は #仕様）"), vec!["仕様"]);
+        assert_eq!(extract_tags_from_line("参照 #重要」"), vec!["重要"]);
+        assert_eq!(
+            extract_tags_from_line("対象 #一覧】 #確認！"),
+            vec!["一覧", "確認"]
+        );
+        assert_eq!(extract_tags_from_line("（#仕様）"), vec!["仕様"]);
+        assert_eq!(extract_tags_from_line("「#重要」"), vec!["重要"]);
+        assert!(extract_tags_from_line("#、 #。").is_empty());
+        assert_eq!(
+            extract_tags_from_line("#デザイン・設計。"),
+            vec!["デザイン・設計"]
+        );
+    }
+
+    #[test]
+    fn scrap_filter_options_and_filtered_paths_handle_cjk_punctuation_tags() {
+        let dir = temp_dir("cjk_punct_tags");
+        let p1 = dir.join("2026-12-10.md");
+        let p2 = dir.join("2026-12-11.md");
+
+        std::fs::write(&p1, "メモ: #設計、#実装。\n（#仕様）と「#重要」\n").unwrap();
+        std::fs::write(&p2, "対象 #一覧】 #確認！\n bare #、 #。\n").unwrap();
+
+        let opts = scrap_filter_options(&dir);
+        let tag_map: std::collections::HashMap<String, (usize, usize)> = opts
+            .tags
+            .iter()
+            .map(|t| (t.tag.clone(), (t.files, t.entries)))
+            .collect();
+
+        for expected in ["設計", "実装", "仕様", "重要", "一覧", "確認"] {
+            assert_eq!(
+                tag_map.get(expected),
+                Some(&(1, 1)),
+                "expected clean tag `{expected}` with (1 file, 1 entry)"
+            );
+        }
+        assert_eq!(tag_map.len(), 6);
+
+        let roots = vec![dir.clone()];
+        for (tag, expected_path) in [
+            ("設計", &p1),
+            ("実装", &p1),
+            ("仕様", &p1),
+            ("重要", &p1),
+            ("一覧", &p2),
+            ("確認", &p2),
+        ] {
+            let filter = ScrapFilter {
+                tags: vec![tag.to_string()],
+                from: String::new(),
+                to: String::new(),
+            };
+            let matched = filtered_file_paths_for_roots(&roots, &filter);
+            assert_eq!(matched.len(), 1, "expected 1 match for tag `{tag}`");
+            assert!(matched.contains(&normalize_path_key(expected_path)));
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
