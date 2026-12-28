@@ -251,6 +251,9 @@ pub struct InstallEmitter {
     sender: Option<EventSender>,
 }
 
+/// Stable error code emitted when a concurrent local model installation is rejected.
+pub const INSTALL_BUSY_CODE: &str = "MODEL_INSTALL_BUSY";
+
 impl InstallEmitter {
     pub fn new(topic: &'static str, req_id: String, sender: Option<EventSender>) -> Self {
         Self {
@@ -271,6 +274,31 @@ impl InstallEmitter {
                     "done": done,
                     "total": total,
                     "message": message
+                }),
+            });
+        }
+    }
+
+    pub fn emit_with_code(
+        &self,
+        stage: &str,
+        state: &str,
+        done: u64,
+        total: u64,
+        message: &str,
+        code: &str,
+    ) {
+        if let Some(ref tx) = self.sender {
+            tx(RpcEvent {
+                topic: self.topic.to_string(),
+                payload: json!({
+                    "reqId": self.req_id,
+                    "stage": stage,
+                    "state": state,
+                    "done": done,
+                    "total": total,
+                    "message": message,
+                    "code": code
                 }),
             });
         }
@@ -582,7 +610,12 @@ where
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        emitter.emit("init", "error", 0, 0, busy_message);
+        let msg = if busy_message.is_empty() {
+            INSTALL_BUSY_CODE
+        } else {
+            busy_message
+        };
+        emitter.emit_with_code("init", "error", 0, 0, msg, INSTALL_BUSY_CODE);
         return None;
     }
 
@@ -699,6 +732,59 @@ mod tests {
         assert_eq!(evs[0].payload["done"], 0);
         assert_eq!(evs[0].payload["total"], 0);
         assert_eq!(evs[0].payload["message"], "Already installing test");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn busy_rejection_emits_stable_install_busy_code() {
+        static STATE: InstallState = InstallState::new();
+        let dir = temp_test_dir("busy-code");
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let entered_w = Arc::clone(&entered);
+        let release_w = Arc::clone(&release);
+        let h1 = spawn_install_with_guard(
+            &STATE,
+            "lite:install",
+            INSTALL_BUSY_CODE,
+            "req-busy-1".to_string(),
+            None,
+            dir.clone(),
+            None,
+            move |_ctx| {
+                entered_w.wait();
+                release_w.wait();
+            },
+        )
+        .expect("first install should spawn");
+
+        entered.wait();
+        let (events, sender) = capture_sender();
+        let h2 = spawn_install_with_guard(
+            &STATE,
+            "lite:install",
+            INSTALL_BUSY_CODE,
+            "req-busy-2".to_string(),
+            sender,
+            dir.clone(),
+            None,
+            |_ctx| panic!("second worker must not run"),
+        );
+        assert!(h2.is_none());
+
+        release.wait();
+        h1.join().unwrap();
+
+        let evs = events.lock().unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].topic, "lite:install");
+        assert_eq!(evs[0].payload["reqId"], "req-busy-2");
+        assert_eq!(evs[0].payload["stage"], "init");
+        assert_eq!(evs[0].payload["state"], "error");
+        assert_eq!(evs[0].payload["code"], INSTALL_BUSY_CODE);
+        assert_eq!(evs[0].payload["message"], INSTALL_BUSY_CODE);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

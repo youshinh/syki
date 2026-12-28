@@ -765,6 +765,7 @@
     errCodeSessionLoadFailed: "セッションの読み込みに失敗しました。",
     errCodeSessionSaveFailed: "セッションの保存に失敗しました。",
     errCodeModelRemoveFailed: "ローカルモデルファイルの削除に失敗しました。",
+    errCodeModelInstallBusy: "別のローカルモデルのダウンロードが既に進行中です。",
     errCodeInvalidParams: "リクエストのパラメータが不正です。",
     errCodeRpcTimeout: "バックエンド処理がタイムアウトしました。",
     errCodeUnknown: "バックエンドで予期しないエラーが発生しました。",

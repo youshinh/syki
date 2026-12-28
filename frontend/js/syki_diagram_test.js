@@ -980,6 +980,48 @@ const SD = require('./syki_diagram.js');
   assert.equal(liteStatus.classList.contains('is-installed'), false);
   assert.equal(liteRemoveBtn.classList.contains('hidden'), true, 'clean uninstalled macOS payload hides remove button');
 
+  // 12c4. Active diagramDownloading disables lite, Ask-bar lite choice, and cascade install buttons, blocks concurrent starts, and re-enables on terminal/start-error
+  const cascadeInstallBtn = doc.getElementById('btn-cascade-install-missing');
+  const callsBeforeDiagramLock = installLiteCalls.length;
+  await api.ensureDiagramController().startInstall();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(sandbox.diagramDownloading, true);
+  assert.equal(installLiteCalls.length, callsBeforeDiagramLock + 1, 'diagram download starts');
+  assert.equal(liteInstallBtn.disabled, true, '#btn-lite-install must be disabled while diagramDownloading');
+  assert.equal(sandbox.btnAiChoiceLite.disabled, true, 'btnAiChoiceLite must be disabled while diagramDownloading');
+  assert.equal(cascadeInstallBtn.disabled, true, '#btn-cascade-install-missing must be disabled while diagramDownloading');
+
+  await api.ensureLiteController().startInstall();
+  await api.ensureCascadeModelController().startInstallMissing();
+  assert.equal(installLiteCalls.length, callsBeforeDiagramLock + 1, 'lite and cascade installs must be blocked while diagramDownloading');
+
+  // Refresh error on liteController while diagramDownloading keeps buttons disabled
+  const origGetLiteStatus = win.backend.getLiteStatus;
+  win.backend.getLiteStatus = async () => { throw new Error('temporary status failure'); };
+  await api.refreshLiteLocalUi();
+  assert.equal(liteInstallBtn.disabled, true, '#btn-lite-install stays disabled on refresh error while diagramDownloading');
+  assert.equal(sandbox.btnAiChoiceLite.disabled, true, 'btnAiChoiceLite stays disabled on refresh error while diagramDownloading');
+  win.backend.getLiteStatus = origGetLiteStatus;
+
+  // Terminal completion on diagram download re-enables sibling buttons via afterTerminal
+  win.__onLiteInstall(sandbox.diagramInstallReqId, 'model', 'canceled', 0, 0, '');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(sandbox.diagramDownloading, false);
+  assert.equal(liteInstallBtn.disabled, false, '#btn-lite-install re-enables after diagram download cancels');
+  assert.equal(sandbox.btnAiChoiceLite.disabled, false, 'btnAiChoiceLite re-enables after diagram download cancels');
+  assert.equal(cascadeInstallBtn.disabled, false, '#btn-cascade-install-missing re-enables after diagram download cancels');
+
+  // Start error on diagram download also refreshes and re-enables sibling buttons
+  const origInstallLiteAsync = win.backend.installLiteAsync;
+  win.backend.installLiteAsync = async () => { throw new Error('spawn failed'); };
+  await api.ensureDiagramController().startInstall();
+  await new Promise((r) => setTimeout(r, 0));
+  win.backend.installLiteAsync = origInstallLiteAsync;
+  assert.equal(sandbox.diagramDownloading, false);
+  assert.equal(liteInstallBtn.disabled, false, '#btn-lite-install stays enabled after diagram start error');
+  assert.equal(sandbox.btnAiChoiceLite.disabled, false, 'btnAiChoiceLite stays enabled after diagram start error');
+  assert.equal(cascadeInstallBtn.disabled, false, '#btn-cascade-install-missing stays enabled after diagram start error');
+
   // 12d. Defensive routing check exists in Ask bar and convertSelectionToMermaid
   const llmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
   assert.match(llmSrc, /wantsSykiDiagram\s*&&\s*(?:S\.)?diagramModelInstalled\s*===\s*true/);

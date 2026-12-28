@@ -376,7 +376,7 @@
           if (!els.box) return false;
           els.box.classList.toggle('hidden', !isLite);
           if (!isLite) return false;
-          const busy = Boolean(downloading || cascadeDownloading);
+          const busy = Boolean(downloading || cascadeDownloading || S.diagramDownloading);
           if (els.installBtn) els.installBtn.disabled = busy;
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = busy;
           setVisible(els.cancelBtn, downloading);
@@ -388,7 +388,7 @@
           return true;
         },
         canStartInstall() {
-          if (cascadeDownloading) {
+          if (cascadeDownloading || S.diagramDownloading) {
             if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
             return false;
           }
@@ -431,7 +431,7 @@
           }
         },
         onRefreshError(_err, els, { setVisible }) {
-          const busy = Boolean(cascadeDownloading);
+          const busy = Boolean(cascadeDownloading || S.diagramDownloading);
           if (els.installBtn) els.installBtn.disabled = busy;
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = busy;
           setVisible(els.cancelBtn, false);
@@ -471,15 +471,13 @@
         onInstallStarted() {
           if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = true;
           refreshStatusAI();
-          if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
-          if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
+          refreshLiteSiblings();
         },
         onInstallStartError(_err, els, _ctx, _opts, { setVisible }) {
-          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = Boolean(cascadeDownloading || S.diagramDownloading);
           setVisible(els.removeBtn, Boolean(S.liteModelInstalled));
           refreshStatusAI();
-          if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
-          if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
+          refreshLiteSiblings();
         },
         canRefreshAfterError(els, backend) {
           return Boolean(typeof refreshLiteLocalUi === 'function' && els.box && backend && backend.getLiteStatus);
@@ -495,7 +493,7 @@
           const fromAskBar = S.liteInstallFromAskBar;
           const updateInline = fromAskBar || isAskBarOpen();
           S.liteInstallFromAskBar = false;
-          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = Boolean(cascadeDownloading || S.diagramDownloading);
           return { fromAskBar, updateInline };
         },
         onDone(els, { terminalCtx, tr, showToast, invalidateCapabilities }) {
@@ -530,8 +528,7 @@
           }
         },
         afterTerminal() {
-          if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
-          if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
+          refreshLiteSiblings();
         },
         onRemoved() {
           S.liteModelInstalled = false;
@@ -550,6 +547,16 @@
       }, localModelDeps());
     }
     return liteController;
+  }
+
+  function refreshLiteSiblings() {
+    if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+    if (typeof refreshCascadeModelsUi === 'function') refreshCascadeModelsUi();
+  }
+
+  function refreshDiagramSiblings() {
+    refreshLiteLocalUi();
+    refreshCascadeModelsUi();
   }
 
   function refreshLiteLocalUi(opts) {
@@ -744,6 +751,7 @@
             refreshDiagramLocalUi();
           }
           refreshStatusAI();
+          refreshDiagramSiblings();
         },
         onInstallStartError(err, els, _ctx, startOpts, { formatError, tr }) {
           const fromAskBar = Boolean(startOpts && startOpts.fromAskBar);
@@ -755,9 +763,11 @@
             syncInlinePromptDiagramState();
             refreshDiagramLocalUi();
             refreshStatusAI();
+            refreshDiagramSiblings();
             return true;
           }
           refreshStatusAI();
+          refreshDiagramSiblings();
           return false;
         },
         onProgressRendered(_els, { pct, text }) {
@@ -795,6 +805,9 @@
             setInlineDiagramInstallUi({ active: false, statusText: tr('modelInstallFailed', { err: formatted.message }) });
           }
           syncInlinePromptDiagramState();
+        },
+        afterTerminal() {
+          refreshDiagramSiblings();
         },
         async onRemoved() {
           S.diagramModelInstalled = false;

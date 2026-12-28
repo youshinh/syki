@@ -821,6 +821,8 @@
       overallPct: 0,
       lastStatus: null,
       nextTimer: null,
+      waitingNextStep: false,
+      canceled: false,
       hfToken: '',
     };
 
@@ -1136,6 +1138,8 @@
       const els = getElements();
       const prevFocus = captureTrackedFocus(els, opts);
       clearNextTimer();
+      state.waitingNextStep = false;
+      state.canceled = false;
       state.downloading = false;
       state.activeReqId = '';
       state.queue = [];
@@ -1152,7 +1156,24 @@
       }
     }
 
+    async function finalizeCanceled(opts) {
+      const els = getElements();
+      const prevFocus = captureTrackedFocus(els, opts);
+      finishDownloadState({ trackedFocus: prevFocus, focusIntent: 'cancel' });
+      clearFeedback();
+      if (els.dlStatusEl) {
+        els.dlStatusEl.textContent = tr('localDownloadCanceled');
+        setVisible(els.dlStatusEl, true);
+      }
+      await refresh({ preserveDlStatus: true, trackedFocus: prevFocus, focusIntent: 'cancel' });
+      if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+    }
+
     async function startStep(index, opts) {
+      if (!state.downloading || state.canceled) {
+        if (state.downloading) await finalizeCanceled(opts);
+        return;
+      }
       const backend = getBackend();
       const prevFocus = captureTrackedFocus(getElements(), opts);
       if (!backend || typeof backend.installLiteAsync !== 'function') {
@@ -1240,6 +1261,8 @@
       }
 
       state.downloading = true;
+      state.waitingNextStep = false;
+      state.canceled = false;
       state.queue = readiness.missingModels.slice();
       state.queueIndex = 0;
       state.stepPct = 0;
@@ -1254,7 +1277,14 @@
     }
 
     async function cancelInstall() {
+      const waiting = state.nextTimer !== null || state.waitingNextStep;
+      state.canceled = true;
       clearNextTimer();
+      state.waitingNextStep = false;
+      if (waiting && state.downloading) {
+        await finalizeCanceled();
+        return;
+      }
       try {
         const backend = getBackend();
         if (backend && typeof backend.cancelLiteInstall === 'function') {
@@ -1314,9 +1344,15 @@
           setBadgeState(els.fastStatusEl, readiness.fastInstalled);
           setBadgeState(els.strongStatusEl, readiness.strongInstalled);
 
+          if (state.canceled) {
+            await finalizeCanceled();
+            return;
+          }
+          state.waitingNextStep = true;
           const runNext = () => {
             state.nextTimer = null;
-            if (!state.downloading) return;
+            state.waitingNextStep = false;
+            if (!state.downloading || state.canceled) return;
             startStep(nextIndex);
           };
           if (typeof d.scheduleNext === 'function') {
@@ -1342,15 +1378,7 @@
       }
 
       if (evState === 'canceled') {
-        const prevFocus = captureTrackedFocus(els);
-        finishDownloadState({ trackedFocus: prevFocus, focusIntent: 'cancel' });
-        clearFeedback();
-        if (els.dlStatusEl) {
-          els.dlStatusEl.textContent = tr('localDownloadCanceled');
-          setVisible(els.dlStatusEl, true);
-        }
-        await refresh({ preserveDlStatus: true, trackedFocus: prevFocus, focusIntent: 'cancel' });
-        if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+        await finalizeCanceled();
         return;
       }
 
