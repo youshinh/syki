@@ -163,10 +163,27 @@
       const pos = clamp(_floor(offset), 0, this.totalLength);
       const count = this.lines.length;
       if (count === 1) return { line: 0, col: pos };
-      this._ensureStarts(count - 1);
       const starts = this.lineStarts;
+      if (starts.length < count) starts.length = count;
+      let hi = _min(this._dirtyFrom, count) - 1;
+      if (hi < 0) {
+        starts[0] = 0;
+        hi = 0;
+      }
+      let next = starts[hi] + this.lines[hi].length + 1;
+      if (pos >= next) {
+        while (++hi < count) {
+          starts[hi] = next;
+          next += this.lines[hi].length + 1;
+          if (pos < next) {
+            this._dirtyFrom = hi + 1;
+            return { line: hi, col: pos - starts[hi] };
+          }
+        }
+        this._dirtyFrom = count;
+        hi = count - 1;
+      }
       let lo = 0;
-      let hi = count - 1;
       while (lo < hi) {
         const mid = (lo + hi + 1) >>> 1;
         if (starts[mid] <= pos) lo = mid;
