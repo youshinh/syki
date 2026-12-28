@@ -2341,15 +2341,22 @@
 
   async function openAiModelsSettings(part) {
     closeAskBarForSettings();
-    await openSettings('model');
-    const provSel = document.getElementById('cfg-text-provider');
     const unset = isTextModelUnset();
+    const openOpts = (unset && part === 'local')
+      ? {
+          beforeBaseline: () => {
+            const provSel = document.getElementById('cfg-text-provider');
+            if (provSel) {
+              provSel.value = 'ollama';
+              provSel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+        }
+      : undefined;
+    await openSettings('model', openOpts);
+    const provSel = document.getElementById('cfg-text-provider');
     if (part === 'local' && typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
     if (unset && part === 'local') {
-      if (provSel) {
-        provSel.value = 'ollama';
-        provSel.dispatchEvent(new Event('change', { bubbles: true }));
-      }
       setAiSetupIntentUi('local');
     } else if (unset && part === 'cloud') {
       setAiSetupIntentUi('cloud');
