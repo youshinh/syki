@@ -1861,6 +1861,9 @@
         S.shortcutsTableDirty = true;
         renderShortcutsTable();
         updateShortcutLabels();
+        if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+          window.A11y.announce(t('shortcutAnnounceReset'), 'polite');
+        }
         const ctrl = ensureSettingsModal();
         if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
       };
