@@ -10,6 +10,7 @@ const vm = require('node:vm');
 
 const { createToastDomFixture } = require('../../tests/helpers/mock_dom.js');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const deferredLlmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
@@ -557,7 +558,7 @@ test('showAgentMermaidOverlay invokes showMessage without important flag when no
 
 test('single-file non-text drop rejections in openDroppedMediaBatch and drop handler pass { important: true }', async () => {
   const h = createToastHarness();
-  const dropStart = appSrc.indexOf('  async function openDroppedMediaBatch(items, rejectedNonText) {');
+  const dropStart = appSrc.indexOf('  async function openDroppedMediaBatch(');
   const dropEnd = appSrc.indexOf('\n  // The very first start only (first_run.js;', dropStart);
   assert.ok(dropStart > 0 && dropEnd > dropStart, 'should locate drop handlers in app.js');
 
@@ -1220,5 +1221,308 @@ test('five editor failure, fallback, and unsaved-conflict handlers pass { import
     assert.strictEqual(appended.calls[0].msg, 'scrapAppended:echo hi');
     assert.strictEqual(Boolean(appended.calls[0].opts && appended.calls[0].opts.important), false, 'scrapAppended must stay non-important');
     assert.strictEqual(appended.h.floatingToast.classList.contains('hidden'), true);
+  }
+});
+
+test('openFolder and loadWorkspaceFolder keep workspace state atomic on scan errors and handle quiet startup restore', async () => {
+  const folderStart = appSrc.indexOf('  // Workspace Notes for Ambient Context & Search');
+  const folderEnd = appSrc.indexOf('\n  async function openFile() {', folderStart);
+  assert.ok(folderStart > 0 && folderEnd > folderStart, 'should locate workspace folder functions in app.js');
+  const folderBlockSrc = appSrc.slice(folderStart, folderEnd);
+
+  const i18n = loadI18n(__dirname);
+  const makeT = (lang) => createTranslator(i18n, lang);
+
+  const makeFolderHarness = ({ lang = 'en', openFolderImpl, scanFolderFilesImpl, initialRoot = '', initialNotes = [] } = {}) => {
+    const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+    const calls = [];
+    const warnings = [];
+    const store = new Map();
+    if (initialRoot) store.set('syki_workspace_folder', initialRoot);
+    let ambientTriggerCount = 0;
+
+    const ctx = {
+      window: {
+        backend: {
+          openFolder: openFolderImpl || (async () => ''),
+          scanFolderFiles: scanFolderFilesImpl,
+        },
+      },
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+      },
+      withNativeDialog: async (fn) => fn(),
+      goErr: (e) => String(e || ''),
+      t: makeT(lang),
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+      triggerAmbientContextImmediate: () => { ambientTriggerCount++; },
+      console: {
+        warn: (...args) => warnings.push(args),
+      },
+    };
+
+    vm.runInNewContext(
+      folderBlockSrc +
+        '\nthis.openFolder = openFolder;' +
+        '\nthis.loadWorkspaceFolder = loadWorkspaceFolder;' +
+        '\nthis.getState = () => ({ workspaceRootPath, workspaceNotes });' +
+        '\nthis.setState = (root, notes) => { workspaceRootPath = root; workspaceNotes = notes; };',
+      ctx
+    );
+    ctx.setState(initialRoot, initialNotes);
+    return { h, ctx, calls, warnings, store, getAmbientTriggerCount: () => ambientTriggerCount };
+  };
+
+  // 1. openFolder when scanFolderFiles rejects: preserves prior state and shows important openError toast
+  {
+    const priorNotes = [{ title: 'Existing', snippet: 'old', relPath: 'existing.md' }];
+    const fh = makeFolderHarness({
+      lang: 'en',
+      initialRoot: '/notes/existing',
+      initialNotes: priorNotes,
+      openFolderImpl: async () => '/notes/broken',
+      scanFolderFilesImpl: async () => { throw new Error('permission denied'); },
+    });
+
+    await fh.ctx.openFolder();
+
+    const state = fh.ctx.getState();
+    assert.strictEqual(state.workspaceRootPath, '/notes/existing', 'workspaceRootPath must keep prior value on scan failure');
+    assert.deepStrictEqual(state.workspaceNotes, priorNotes, 'workspaceNotes must keep prior value on scan failure');
+    assert.strictEqual(fh.store.get('syki_workspace_folder'), '/notes/existing', 'localStorage must keep prior folder path on scan failure');
+    assert.strictEqual(fh.getAmbientTriggerCount(), 0, 'ambient context must not retrigger on scan failure');
+    assert.strictEqual(fh.warnings.length, 1, 'scan failure should still log a warning');
+
+    assert.strictEqual(fh.calls.length, 1, 'openFolder must display openError toast');
+    assert.strictEqual(fh.calls[0].msg, `${i18n.en.openError}permission denied`);
+    assert.strictEqual(fh.calls[0].ms, 4000);
+    assert.deepStrictEqual({ ...fh.calls[0].opts }, { important: true });
+    assert.strictEqual(fh.h.floatingToast.classList.contains('hidden'), false, 'openError toast must float in Zen mode');
+    assert.strictEqual(fh.h.floatingToast.classList.contains('floating-toast-important'), true);
+    assert.strictEqual(fh.h.statMessage.hasAttribute('data-important'), true);
+
+    // Quiet autosave must not overwrite openError toast
+    fh.h.advanceBy(500);
+    fh.h.sandbox.showMessage('Saved', 1500, { quiet: true });
+    assert.strictEqual(fh.h.floatingToast.textContent, `${i18n.en.openError}permission denied`);
+  }
+
+  // 2. Quiet startup restore when scanFolderFiles rejects: resolves without rejection and does not commit failed path
+  {
+    const fh = makeFolderHarness({
+      lang: 'ja',
+      initialRoot: '',
+      initialNotes: [],
+      scanFolderFilesImpl: async () => { throw new Error('folder offline'); },
+    });
+    fh.store.set('syki_workspace_folder', '/notes/saved-offline');
+
+    await assert.doesNotReject(() => fh.ctx.loadWorkspaceFolder('/notes/saved-offline', true));
+
+    const state = fh.ctx.getState();
+    assert.strictEqual(state.workspaceRootPath, '', 'quiet restore failure must not commit workspaceRootPath');
+    assert.deepStrictEqual(state.workspaceNotes, [], 'quiet restore failure must leave workspaceNotes empty');
+    assert.strictEqual(fh.calls.length, 0, 'quiet restore failure must not show a toast');
+    assert.strictEqual(fh.warnings.length, 1, 'quiet restore failure should log a warning');
+  }
+
+  // 3. Successful scanFolderFiles commits workspaceRootPath, localStorage, and workspaceNotes
+  {
+    const fh = makeFolderHarness({
+      lang: 'en',
+      initialRoot: '/notes/old',
+      initialNotes: [{ title: 'Old', snippet: '', relPath: 'old.md' }],
+      openFolderImpl: async () => '/notes/new',
+      scanFolderFilesImpl: async () => [{ title: 'Hello', snippet: 'World', relPath: 'hello.md' }],
+    });
+
+    await fh.ctx.openFolder();
+
+    const state = fh.ctx.getState();
+    assert.strictEqual(state.workspaceRootPath, '/notes/new');
+    assert.strictEqual(fh.store.get('syki_workspace_folder'), '/notes/new');
+    assert.strictEqual(state.workspaceNotes.length, 1);
+    assert.strictEqual(state.workspaceNotes[0]._lowerTitle, 'hello');
+    assert.strictEqual(fh.getAmbientTriggerCount(), 1);
+    assert.strictEqual(fh.calls.length, 1);
+    assert.strictEqual(fh.calls[0].msg, i18n.en.folderLoaded.replace('{count}', '1'));
+  }
+});
+
+test('window drop handler and openDroppedMediaBatch report unreadable files via localized important toasts', async () => {
+  const dropStart = appSrc.indexOf('  async function openDroppedMediaBatch(');
+  const dropEnd = appSrc.indexOf('\n  // The very first start only (first_run.js;', dropStart);
+  assert.ok(dropStart > 0 && dropEnd > dropStart, 'should locate drop handlers in app.js');
+  const dropSrc = appSrc.slice(dropStart, dropEnd);
+
+  const i18n = loadI18n(__dirname);
+  const makeT = (lang) => createTranslator(i18n, lang);
+
+  for (const lang of ['en', 'ja']) {
+    const t = makeT(lang);
+    assert.notStrictEqual(t('dropReadFailed'), 'dropReadFailed', `${lang}: dropReadFailed must be localized`);
+    assert.ok(t('dropReadFailed', { name: 'sample.md' }).includes('sample.md'), `${lang}: dropReadFailed must interpolate {name}`);
+    assert.notStrictEqual(t('dropReadFailedMany'), 'dropReadFailedMany', `${lang}: dropReadFailedMany must be localized`);
+    assert.ok(t('dropReadFailedMany', { count: 3 }).includes('3'), `${lang}: dropReadFailedMany must interpolate {count}`);
+  }
+
+  const makeDropHarness = ({ lang = 'en', backend = { processDroppedMedia: () => {} }, zenMode = true } = {}) => {
+    const h = createToastHarness({ innerWidth: 1280, zenMode });
+    const calls = [];
+    const createdTabs = [];
+    const warnings = [];
+    const winListeners = {};
+    let resolveMedia = null;
+    const mediaWait = new Promise((r) => { resolveMedia = r; });
+
+    const ctx = {
+      DROP_MEDIA_MAX_BYTES: 20 * 1024 * 1024,
+      DROP_MEDIA_PARALLEL: 3,
+      DROP_CONFIRM_FILES: 99,
+      droppedMediaPending: new Map(),
+      window: {
+        backend,
+        TaskManager: { addTask: () => {}, updateTask: () => {} },
+        FileAnchor: null,
+        addEventListener(type, fn) {
+          (winListeners[type] = winListeners[type] || []).push(fn);
+        },
+      },
+      genReqId: (p) => `${p}1`,
+      readDroppedMedia: async () => {
+        await mediaWait;
+        return { text: 'ocr result' };
+      },
+      createTab: (title, content, filePath, encoding) => {
+        const tab = { title, content, path: filePath || '', encoding: encoding || 'UTF-8' };
+        createdTabs.push(tab);
+        return tab;
+      },
+      armAutoSave: () => {},
+      renderTabs: () => {},
+      getDropZones: () => null,
+      dropLinkEditor: () => null,
+      editorUnderPointer: () => null,
+      customConfirm: async () => true,
+      droppedMediaKind: (file) => (/\.(png|jpg|mp3|wav)$/i.test(file.name) ? 'image' : ''),
+      looksLikeTextFile: async (file) => !/\.(bin|zip|exe)$/i.test(file.name),
+      resolveDroppedFilePath: async () => '',
+      t: makeT(lang),
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+      console: {
+        warn: (...args) => warnings.push(args),
+      },
+    };
+
+    vm.runInNewContext(dropSrc + '\nthis.openDroppedMediaBatch = openDroppedMediaBatch;', ctx);
+    return {
+      h,
+      ctx,
+      calls,
+      createdTabs,
+      warnings,
+      resolveMedia: () => resolveMedia && resolveMedia(),
+      drop: (files) => winListeners.drop[0]({
+        dataTransfer: { files },
+        preventDefault() {},
+        stopPropagation() {},
+      }),
+    };
+  };
+
+  const makeUnreadable = (name) => ({
+    name,
+    size: 0,
+    text: async () => { throw new Error('NotReadableError'); },
+  });
+  const makeReadable = (name, content) => ({
+    name,
+    size: content.length,
+    text: async () => content,
+  });
+
+  for (const lang of ['en', 'ja']) {
+    const t = makeT(lang);
+
+    // 1. Single unreadable file/folder -> single-item localized read-error toast with { important: true }
+    {
+      const dh = makeDropHarness({ lang });
+      await dh.drop([makeUnreadable('dropped-folder')]);
+      assert.strictEqual(dh.createdTabs.length, 0);
+      assert.strictEqual(dh.calls.length, 1);
+      assert.strictEqual(dh.calls[0].msg, t('dropReadFailed', { name: 'dropped-folder' }));
+      assert.strictEqual(dh.calls[0].ms, 4000);
+      assert.deepStrictEqual({ ...dh.calls[0].opts }, { important: true });
+      assert.strictEqual(dh.h.floatingToast.classList.contains('hidden'), false);
+      assert.strictEqual(dh.h.floatingToast.classList.contains('floating-toast-important'), true);
+      assert.strictEqual(dh.h.statMessage.hasAttribute('data-important'), true);
+
+      // Quiet autosave must not overwrite the important drop read-error toast
+      dh.h.advanceBy(500);
+      dh.h.sandbox.showMessage('Saved', 1500, { quiet: true });
+      assert.strictEqual(dh.h.floatingToast.textContent, t('dropReadFailed', { name: 'dropped-folder' }));
+    }
+
+    // 2. Multiple unreadable items -> multi-item localized read-error toast with { important: true }
+    {
+      const dh = makeDropHarness({ lang });
+      await dh.drop([makeUnreadable('folder-a'), makeUnreadable('locked.txt')]);
+      assert.strictEqual(dh.createdTabs.length, 0);
+      assert.strictEqual(dh.calls.length, 1);
+      assert.strictEqual(dh.calls[0].msg, t('dropReadFailedMany', { count: 2 }));
+      assert.deepStrictEqual({ ...dh.calls[0].opts }, { important: true });
+    }
+
+    // 3. Readable text file + unreadable item -> readable opens in tab and read-error toast reports failure
+    {
+      const dh = makeDropHarness({ lang });
+      await dh.drop([makeReadable('ok.md', '# Hello'), makeUnreadable('locked.md')]);
+      assert.strictEqual(dh.createdTabs.length, 1);
+      assert.strictEqual(dh.createdTabs[0].title, 'ok.md');
+      assert.strictEqual(dh.createdTabs[0].content, '# Hello');
+      assert.strictEqual(dh.calls.length, 1);
+      assert.strictEqual(dh.calls[0].msg, t('dropReadFailed', { name: 'locked.md' }));
+      assert.deepStrictEqual({ ...dh.calls[0].opts }, { important: true });
+    }
+
+    // 4. Mixed batch: non-text + unreadable (no media) -> merged via dropBatchWarningJoin
+    {
+      const dh = makeDropHarness({ lang });
+      await dh.drop([{ name: 'archive.bin', size: 10 }, makeUnreadable('locked.md')]);
+      assert.strictEqual(dh.calls.length, 1);
+      const expected = t('dropBatchWarningJoin', {
+        first: t('dropNotTextFile', { name: 'archive.bin' }),
+        second: t('dropReadFailed', { name: 'locked.md' }),
+      });
+      assert.strictEqual(dh.calls[0].msg, expected);
+      assert.deepStrictEqual({ ...dh.calls[0].opts }, { important: true });
+    }
+
+    // 5. Mixed batch with media (readable + oversized) + non-text + unreadable -> all warnings merged into one important toast
+    {
+      const dh = makeDropHarness({ lang });
+      await dh.drop([
+        makeReadable('note.md', 'body'),
+        { name: 'photo.png', size: 100 },
+        { name: 'huge.png', size: 20 * 1024 * 1024 + 1 },
+        { name: 'archive.zip', size: 10 },
+        makeUnreadable('locked.md'),
+      ]);
+      assert.strictEqual(dh.createdTabs.length, 1, `${lang}: readable text file must still open`);
+      assert.strictEqual(dh.calls.length, 1, `${lang}: mixed media drop emits one combined important toast`);
+      assert.deepStrictEqual({ ...dh.calls[0].opts }, { important: true });
+      assert.ok(dh.calls[0].msg.includes(t('dropMediaWorkingImage', { name: 'photo.png' })));
+      assert.ok(dh.calls[0].msg.includes(t('dropMediaTooLarge', { name: 'huge.png' })));
+      assert.ok(dh.calls[0].msg.includes(t('dropNotTextFile', { name: 'archive.zip' })));
+      assert.ok(dh.calls[0].msg.includes(t('dropReadFailed', { name: 'locked.md' })));
+      dh.resolveMedia();
+    }
   }
 });

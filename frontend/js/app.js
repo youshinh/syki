@@ -9439,27 +9439,26 @@
 
   async function loadWorkspaceFolder(folderPath, quiet) {
     if (!folderPath) return;
-    workspaceRootPath = folderPath;
+    if (!window.backend?.scanFolderFiles) return;
     try {
-      localStorage.setItem('syki_workspace_folder', folderPath);
-    } catch (e) {}
-
-    if (window.backend?.scanFolderFiles) {
-      try {
-        const entries = await window.backend.scanFolderFiles(folderPath);
-        if (entries && Array.isArray(entries)) {
-          workspaceNotes = entries.map(n => ({
-            ...n,
-            _lowerTitle: (n.title || '').toLowerCase(),
-            _lowerSnippet: (n.snippet || '').toLowerCase(),
-            _lowerRel: (n.relPath || '').toLowerCase()
-          }));
-          if (!quiet) showMessage(t('folderLoaded', { count: entries.length }), 3000);
-          triggerAmbientContextImmediate();
-        }
-      } catch (err) {
-        console.warn('Failed to scan workspace folder:', err);
+      const entries = await window.backend.scanFolderFiles(folderPath);
+      if (entries && Array.isArray(entries)) {
+        workspaceRootPath = folderPath;
+        try {
+          localStorage.setItem('syki_workspace_folder', folderPath);
+        } catch (e) {}
+        workspaceNotes = entries.map(n => ({
+          ...n,
+          _lowerTitle: (n.title || '').toLowerCase(),
+          _lowerSnippet: (n.snippet || '').toLowerCase(),
+          _lowerRel: (n.relPath || '').toLowerCase()
+        }));
+        if (!quiet) showMessage(t('folderLoaded', { count: entries.length }), 3000);
+        triggerAmbientContextImmediate();
       }
+    } catch (err) {
+      console.warn('Failed to scan workspace folder:', err);
+      if (!quiet) throw err;
     }
   }
 
@@ -19831,41 +19830,27 @@
   };
 
   // items: [{ file, kind }] in the order dropped.
-  async function openDroppedMediaBatch(items, rejectedNonText) {
+  async function openDroppedMediaBatch(items, rejectedNonText, failedRead) {
     const rejected = Array.isArray(rejectedNonText) ? rejectedNonText : [];
+    const failedReads = Array.isArray(failedRead) ? failedRead : [];
+    const warn = (arr, k1, km, nameOf) => arr.length === 1 ? t(k1, { name: nameOf(arr[0]) }) : (arr.length > 1 ? t(km, { count: arr.length }) : '');
+    const joinWarn = (parts) => { const p = parts.filter(Boolean); return p.length ? p.reduce((first, second) => t('dropBatchWarningJoin', { first, second })) : ''; };
     if (!window.backend || !window.backend.processDroppedMedia) {
-      const allRejected = rejected.concat(items.map((it) => it.file));
-      if (allRejected.length === 1) {
-        showMessage(t('dropNotTextFile', { name: allRejected[0].name }), 4000, { important: true });
-      } else if (allRejected.length > 1) {
-        showMessage(t('dropNotTextFileMany', { count: allRejected.length }), 4000, { important: true });
-      }
+      const msg = joinWarn([
+        warn(rejected.concat(items.map((it) => it.file)), 'dropNotTextFile', 'dropNotTextFileMany', (f) => f.name),
+        warn(failedReads, 'dropReadFailed', 'dropReadFailedMany', (f) => f.name)
+      ]);
+      if (msg) showMessage(msg, 4000, { important: true });
       return;
     }
     const oversized = [];
     const readable = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (it.file.size > DROP_MEDIA_MAX_BYTES) {
-        oversized.push(it);
-      } else {
-        readable.push(it);
-      }
-    }
-    const preWarnings = [];
-    if (oversized.length === 1) {
-      preWarnings.push(t('dropMediaTooLarge', { name: oversized[0].file.name }));
-    } else if (oversized.length > 1) {
-      preWarnings.push(t('dropMediaTooLargeMany', { count: oversized.length }));
-    }
-    if (rejected.length === 1) {
-      preWarnings.push(t('dropNotTextFile', { name: rejected[0].name }));
-    } else if (rejected.length > 1) {
-      preWarnings.push(t('dropNotTextFileMany', { count: rejected.length }));
-    }
-    const warningMsg = preWarnings.length === 2
-      ? t('dropBatchWarningJoin', { first: preWarnings[0], second: preWarnings[1] })
-      : (preWarnings[0] || '');
+    for (let i = 0; i < items.length; i++) (items[i].file.size > DROP_MEDIA_MAX_BYTES ? oversized : readable).push(items[i]);
+    const warningMsg = joinWarn([
+      warn(oversized, 'dropMediaTooLarge', 'dropMediaTooLargeMany', (it) => it.file.name),
+      warn(rejected, 'dropNotTextFile', 'dropNotTextFileMany', (f) => f.name),
+      warn(failedReads, 'dropReadFailed', 'dropReadFailedMany', (f) => f.name)
+    ]);
 
     if (readable.length === 0) {
       if (warningMsg) showMessage(warningMsg, 5000, { important: true });
@@ -19986,6 +19971,7 @@
       const hostPaths = hostPathsPromise ? await hostPathsPromise : [];
       const mediaBatch = []; // the images and recordings of this drop: one note, read in parallel (openDroppedMediaBatch)
       const rejectedNonText = [];
+      const failedRead = [];
       for (let i = 0; i < dropped.length; i++) {
         const file = dropped[i];
         try {
@@ -20013,14 +19999,16 @@
           createTab(file.name, text, file.path || '');
         } catch (err) {
           console.warn('Failed to read dropped file:', err);
+          failedRead.push(file);
         }
       }
       if (mediaBatch.length > 0) {
-        openDroppedMediaBatch(mediaBatch, rejectedNonText); // in the background: the text files above are already open
-      } else if (rejectedNonText.length === 1) {
-        showMessage(t('dropNotTextFile', { name: rejectedNonText[0].name }), 4000, { important: true });
-      } else if (rejectedNonText.length > 1) {
-        showMessage(t('dropNotTextFileMany', { count: rejectedNonText.length }), 4000, { important: true });
+        openDroppedMediaBatch(mediaBatch, rejectedNonText, failedRead);
+      } else {
+        const w = [];
+        if (rejectedNonText.length) w.push(rejectedNonText.length === 1 ? t('dropNotTextFile', { name: rejectedNonText[0].name }) : t('dropNotTextFileMany', { count: rejectedNonText.length }));
+        if (failedRead.length) w.push(failedRead.length === 1 ? t('dropReadFailed', { name: failedRead[0].name }) : t('dropReadFailedMany', { count: failedRead.length }));
+        if (w.length) showMessage(w.reduce((first, second) => t('dropBatchWarningJoin', { first, second })), 4000, { important: true });
       }
     }
   });
