@@ -673,12 +673,15 @@ const SD = require('./syki_diagram.js');
   add('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']);
 
   let statusState = {
+    installed: true,
+    anyModelInstalled: true,
     runtimeInstalled: true,
-    v5Installed: true,
+    v5Installed: false,
     v4Installed: false,
     v3Installed: false,
     v8MiniInstalled: false,
-    v8_2Installed: false,
+    v8_2Installed: true,
+    smallInstalled: false,
     diagramInstalled: false,
   };
   let installLiteCalls = [];
@@ -699,6 +702,10 @@ const SD = require('./syki_diagram.js');
       cancelLiteInstall: async () => {},
       removeLite: async () => {
         removeLiteCalls++;
+        statusState.installed = false;
+        statusState.anyModelInstalled = false;
+        statusState.v8_2Installed = false;
+        statusState.smallInstalled = false;
         statusState.v5Installed = false;
         statusState.v4Installed = false;
         statusState.v3Installed = false;
@@ -863,7 +870,9 @@ const SD = require('./syki_diagram.js');
 
   // Lite completion hides #lite-local-progress and displays localized installed message without raw .gguf filename
   await api.ensureLiteController().startInstall();
-  statusState.v5Installed = true;
+  statusState.installed = true;
+  statusState.anyModelInstalled = true;
+  statusState.v8_2Installed = true;
   win.__onLiteInstall(sandbox.liteInstallReqId, 'done', 'completed', 100, 100, 'syki-lite-qwen35-2b-edama-Q4_K_M.gguf');
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(liteProgress.classList.contains('hidden'), true, '#lite-local-progress must hide on completion');
@@ -913,6 +922,63 @@ const SD = require('./syki_diagram.js');
   assert.equal(sandbox.btnAiChoiceLite.disabled, false, 'btnAiChoiceLite re-enables after cascade download stops');
   assert.equal(diagInstallBtn.disabled, false, '#btn-diagram-install re-enables after cascade download stops');
   assert.equal(diagBusyNote.classList.contains('hidden'), true, 'diagram busy note hides after cascade download stops');
+
+  // 12c3. Canonical status contract in Settings applyStatus (clean v8.2, clean syki-small, partial install without runtime, uninstalled macOS)
+  statusState = {
+    installed: true,
+    anyModelInstalled: true,
+    runtimeInstalled: true,
+    v8_2Installed: true,
+    smallInstalled: false,
+    v8MiniInstalled: false,
+    diagramInstalled: false,
+  };
+  await api.refreshLiteLocalUi();
+  assert.equal(liteStatus.textContent, enDict.liteStatusInstalled, 'clean v8.2 install shows installed status');
+  assert.equal(liteStatus.classList.contains('is-installed'), true);
+  assert.equal(liteRemoveBtn.classList.contains('hidden'), false, 'clean v8.2 install shows remove button');
+
+  statusState = {
+    installed: true,
+    anyModelInstalled: true,
+    runtimeInstalled: true,
+    v8_2Installed: false,
+    smallInstalled: true,
+    v8MiniInstalled: false,
+    diagramInstalled: false,
+  };
+  await api.refreshLiteLocalUi();
+  assert.equal(liteStatus.textContent, enDict.liteStatusInstalled, 'clean syki-small install shows installed status');
+  assert.equal(liteStatus.classList.contains('is-installed'), true);
+  assert.equal(liteRemoveBtn.classList.contains('hidden'), false, 'clean syki-small install shows remove button');
+
+  statusState = {
+    installed: false,
+    anyModelInstalled: true,
+    runtimeInstalled: false,
+    v8_2Installed: true,
+    smallInstalled: false,
+    v8MiniInstalled: false,
+    diagramInstalled: false,
+  };
+  await api.refreshLiteLocalUi();
+  assert.equal(liteStatus.textContent, enDict.liteStatusMissing, 'partial install without runtime shows missing status');
+  assert.equal(liteStatus.classList.contains('is-installed'), false);
+  assert.equal(liteRemoveBtn.classList.contains('hidden'), false, 'partial install without runtime still shows remove button');
+
+  statusState = {
+    installed: false,
+    anyModelInstalled: false,
+    runtimeInstalled: false,
+    v8_2Installed: false,
+    smallInstalled: false,
+    v8MiniInstalled: false,
+    diagramInstalled: false,
+  };
+  await api.refreshLiteLocalUi();
+  assert.equal(liteStatus.textContent, enDict.liteStatusMissing, 'clean uninstalled macOS payload shows missing status');
+  assert.equal(liteStatus.classList.contains('is-installed'), false);
+  assert.equal(liteRemoveBtn.classList.contains('hidden'), true, 'clean uninstalled macOS payload hides remove button');
 
   // 12d. Defensive routing check exists in Ask bar and convertSelectionToMermaid
   const llmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');

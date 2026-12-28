@@ -405,9 +405,7 @@
           if (st) lastLiteStatus = st;
           if (!downloading && els.statusEl && st) {
             const anyLiteModelInstalled = Boolean(
-              st.smallInstalled || st.v8_2Installed || st.v8Installed || st.v8MiniInstalled
-              || st.v7Installed || st.v7MiniInstalled || st.v6Installed
-              || st.v5Installed || st.v4Installed || st.v3Installed
+              typeof st.anyModelInstalled === 'boolean' ? st.anyModelInstalled : st.installed
             );
             const stdModel = (document.getElementById('cfg-model')?.value || '').trim();
             const thinkingModel = (document.getElementById('cfg-thinking-model')?.value || '').trim();

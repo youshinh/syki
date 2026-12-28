@@ -564,8 +564,22 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
     let (lite_running, _lite_port) = LITE_SIDECAR.status();
     let (diagram_running, _diagram_port) = DIAGRAM_SIDECAR.status();
     let running = lite_running || diagram_running;
+    let runtime_installed = runtime_path.is_some();
+    let any_model_installed = small_path.is_some()
+        || v8_2_path.is_some()
+        || v8_path.is_some()
+        || v8_mini_path.is_some()
+        || v7_path.is_some()
+        || v7_mini_path.is_some()
+        || v6_path.is_some()
+        || v5_path.is_some()
+        || v4_path.is_some()
+        || v3_path.is_some();
+    let installed = runtime_installed && any_model_installed;
     json!({
-        "runtimeInstalled": runtime_path.is_some(),
+        "installed": installed,
+        "anyModelInstalled": any_model_installed,
+        "runtimeInstalled": runtime_installed,
         "v3Installed": v3_path.is_some(),
         "v4Installed": v4_path.is_some(),
         "v5Installed": v5_path.is_some(),
@@ -1016,13 +1030,94 @@ mod tests {
             json!({ "enable_thinking": false })
         );
         let st = get_lite_status(None);
+        assert!(st.get("installed").and_then(|v| v.as_bool()).is_some());
+        assert!(st
+            .get("anyModelInstalled")
+            .and_then(|v| v.as_bool())
+            .is_some());
         assert!(st.get("runtimeInstalled").is_some());
         assert!(st.get("v3Installed").is_some());
+        assert!(st.get("v4Installed").is_some());
         assert!(st.get("v5Installed").is_some());
         assert!(st.get("v6Installed").is_some());
-        assert!(st.get("v7Installed").is_some());
         assert!(st.get("v7MiniInstalled").is_some());
+        assert!(st.get("v7Installed").is_some());
+        assert!(st.get("v8MiniInstalled").is_some());
+        assert!(st.get("v8Installed").is_some());
+        assert!(st.get("v8_2Installed").is_some());
         assert!(st.get("smallInstalled").is_some());
+        assert_eq!(
+            st["installed"].as_bool(),
+            Some(
+                st["runtimeInstalled"].as_bool().unwrap_or(false)
+                    && st["anyModelInstalled"].as_bool().unwrap_or(false)
+            )
+        );
+    }
+
+    #[test]
+    fn get_lite_status_reports_canonical_installed_and_any_model_flags() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-lite-status-contract-{nanos}"));
+        let data_dir = root.join("data");
+        let models_dir = data_dir.join("models");
+        let runtime_dir = data_dir.join("runtime");
+        std::fs::create_dir_all(&models_dir).unwrap();
+
+        let bin_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+
+        // 1. Clean data_dir with no runtime or models
+        let empty = get_lite_status(Some(&data_dir));
+        assert_eq!(
+            empty["installed"].as_bool(),
+            Some(
+                empty["runtimeInstalled"].as_bool().unwrap_or(false)
+                    && empty["anyModelInstalled"].as_bool().unwrap_or(false)
+            )
+        );
+        if empty["anyModelInstalled"].as_bool() == Some(false) {
+            assert_eq!(empty["installed"].as_bool(), Some(false));
+        }
+
+        // 2. Model-only (v8.2) without runtime in data_dir
+        let v8_2_file = models_dir.join(LITE_V8_2_MODEL_FILE);
+        std::fs::write(&v8_2_file, b"gguf").unwrap();
+        let v8_2_no_rt = get_lite_status(Some(&data_dir));
+        assert_eq!(v8_2_no_rt["v8_2Installed"].as_bool(), Some(true));
+        assert_eq!(v8_2_no_rt["anyModelInstalled"].as_bool(), Some(true));
+        if v8_2_no_rt["runtimeInstalled"].as_bool() == Some(false) {
+            assert_eq!(v8_2_no_rt["installed"].as_bool(), Some(false));
+        }
+
+        // 3. Clean v8.2 + runtime
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        std::fs::write(runtime_dir.join(bin_name), b"bin").unwrap();
+        let v8_2_ready = get_lite_status(Some(&data_dir));
+        assert_eq!(v8_2_ready["runtimeInstalled"].as_bool(), Some(true));
+        assert_eq!(v8_2_ready["v8_2Installed"].as_bool(), Some(true));
+        assert_eq!(v8_2_ready["anyModelInstalled"].as_bool(), Some(true));
+        assert_eq!(v8_2_ready["installed"].as_bool(), Some(true));
+
+        // 4. Clean syki-small + runtime
+        std::fs::remove_file(&v8_2_file).unwrap();
+        let small_file = models_dir.join(SMALL_V5_MODEL_FILE);
+        std::fs::write(&small_file, b"gguf").unwrap();
+        let small_ready = get_lite_status(Some(&data_dir));
+        assert_eq!(small_ready["runtimeInstalled"].as_bool(), Some(true));
+        assert_eq!(small_ready["smallInstalled"].as_bool(), Some(true));
+        assert_eq!(small_ready["anyModelInstalled"].as_bool(), Some(true));
+        assert_eq!(small_ready["installed"].as_bool(), Some(true));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
