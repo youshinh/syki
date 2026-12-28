@@ -23,6 +23,16 @@ pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/r
 pub const SMALL_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-small/resolve/main";
 pub const DIAGRAM_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-diagram/resolve/main";
 
+pub const DECISION_MODEL_FILE: &str = "syki-decision-v2-16l-Q4_K_M.gguf";
+pub const DECISION_MODEL_URL: &str =
+    "https://huggingface.co/youshinh/syki-decision/resolve/main/syki-decision-v2-16l-Q4_K_M.gguf";
+pub const DECISION_MODEL_SHA256: &str =
+    "0c845aa47a43c0b50f471c1c1d6d132a755cacb73931e1a42b1c74a26647ba11";
+pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
+
+static DECISION_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static DECISION_INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
+
 pub const LITE_V8_2_MODEL_FILE: &str = "syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf";
 pub const LITE_V8_2_MODEL_SHA256: &str =
     "a6c92c34341c137a897e6726d2a36525e797b77f378a3dcab536fd0478d8e3a1";
@@ -526,23 +536,30 @@ pub fn get_lite_status(data_dir: &Path) -> Value {
     })
 }
 
-fn emit_install_event(
-    emit: &Option<EmitJs>,
-    req_id: &str,
-    stage: &str,
+struct InstallProgress<'a> {
+    topic: &'a str,
+    emit: &'a Option<EmitJs>,
+    req_id: &'a str,
+    stage: &'a str,
+    label: &'a str,
+    cancel: &'a AtomicBool,
+}
+
+fn emit_topic_event(
+    progress: &InstallProgress<'_>,
     state: &str,
     done: u64,
     total: u64,
     message: &str,
 ) {
-    let Some(cb) = emit else {
+    let Some(cb) = progress.emit else {
         return;
     };
     let msg = json!({
-        "topic": "lite:install",
+        "topic": progress.topic,
         "payload": {
-            "reqId": req_id,
-            "stage": stage,
+            "reqId": progress.req_id,
+            "stage": progress.stage,
             "state": state,
             "done": done,
             "total": total,
@@ -556,11 +573,29 @@ fn emit_install_event(
     }
 }
 
-struct InstallProgress<'a> {
-    emit: &'a Option<EmitJs>,
-    req_id: &'a str,
-    stage: &'a str,
-    label: &'a str,
+fn emit_install_event(
+    emit: &Option<EmitJs>,
+    req_id: &str,
+    stage: &str,
+    state: &str,
+    done: u64,
+    total: u64,
+    message: &str,
+) {
+    emit_topic_event(
+        &InstallProgress {
+            topic: "lite:install",
+            emit,
+            req_id,
+            stage,
+            label: message,
+            cancel: &INSTALL_CANCEL,
+        },
+        state,
+        done,
+        total,
+        message,
+    );
 }
 
 fn download_with_curl(
@@ -589,7 +624,7 @@ fn download_with_curl(
     let mut child = cmd.spawn().map_err(|e| format!("curl spawn failed: {e}"))?;
     let mut last_emit = Instant::now();
     loop {
-        if INSTALL_CANCEL.load(Ordering::Acquire) {
+        if progress.cancel.load(Ordering::Acquire) {
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_file(dest_part);
@@ -610,15 +645,7 @@ fn download_with_curl(
             Ok(None) => {
                 if last_emit.elapsed() >= Duration::from_millis(350) {
                     let done = std::fs::metadata(dest_part).map(|m| m.len()).unwrap_or(0);
-                    emit_install_event(
-                        progress.emit,
-                        progress.req_id,
-                        progress.stage,
-                        "progress",
-                        done,
-                        expected_total,
-                        progress.label,
-                    );
+                    emit_topic_event(progress, "progress", done, expected_total, progress.label);
                     last_emit = Instant::now();
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -777,10 +804,12 @@ pub fn install_lite_async(
                 LLAMA_MACOS_RUNTIME.size,
                 None,
                 &InstallProgress {
+                    topic: "lite:install",
                     emit: &emit,
                     req_id: &req_id,
                     stage: "runtime",
                     label: "llama-server",
+                    cancel: &INSTALL_CANCEL,
                 },
             ) {
                 let state = if e == "__CANCELED__" {
@@ -864,10 +893,12 @@ pub fn install_lite_async(
                 spec.expected_size,
                 token_opt,
                 &InstallProgress {
+                    topic: "lite:install",
                     emit: &emit,
                     req_id: &req_id,
                     stage: "model",
                     label: spec.filename,
+                    cancel: &INSTALL_CANCEL,
                 },
             ) {
                 let state = if e == "__CANCELED__" {
@@ -1067,6 +1098,210 @@ pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn resolve_decision_model_path(data_dir: &Path) -> Option<PathBuf> {
+    [
+        data_dir.join("models").join(DECISION_MODEL_FILE),
+        data_dir.join(DECISION_MODEL_FILE),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+pub fn get_decision_status(data_dir: &Path) -> Value {
+    let runtime_path = resolve_runtime_path(data_dir);
+    let model_path = resolve_decision_model_path(data_dir);
+    let runtime_installed = runtime_path.is_some();
+    let model_installed = model_path.is_some();
+    json!({
+        "available": true,
+        "installed": runtime_installed && model_installed,
+        "runtimeInstalled": runtime_installed,
+        "modelInstalled": model_installed,
+        "installing": DECISION_INSTALL_IN_PROGRESS.load(Ordering::Acquire),
+        "modelPath": model_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "modelSize": DECISION_MODEL_SIZE,
+    })
+}
+
+pub fn cancel_decision_install() {
+    DECISION_INSTALL_CANCEL.store(true, Ordering::Release);
+}
+
+pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
+    for candidate in [
+        data_dir.join("models").join(DECISION_MODEL_FILE),
+        data_dir.join(DECISION_MODEL_FILE),
+    ] {
+        if candidate.is_file() {
+            std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn install_decision_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
+    let runtime_progress = InstallProgress {
+        topic: "decision:install",
+        emit: &emit,
+        req_id: &req_id,
+        stage: "runtime",
+        label: "llama-server",
+        cancel: &DECISION_INSTALL_CANCEL,
+    };
+    if DECISION_INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        emit_topic_event(
+            &runtime_progress,
+            "error",
+            0,
+            0,
+            "既にダウンロードが進行中です",
+        );
+        return;
+    }
+    DECISION_INSTALL_CANCEL.store(false, Ordering::Release);
+
+    std::thread::spawn(move || {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                DECISION_INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard;
+
+        let runtime_prog = InstallProgress {
+            topic: "decision:install",
+            emit: &emit,
+            req_id: &req_id,
+            stage: "runtime",
+            label: "llama-server",
+            cancel: &DECISION_INSTALL_CANCEL,
+        };
+        if resolve_runtime_path(&data_dir).is_none() {
+            let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
+            let archive_part = runtime_dir.join("llama-runtime.tar.gz.part");
+            emit_topic_event(
+                &runtime_prog,
+                "progress",
+                0,
+                LLAMA_MACOS_RUNTIME.size,
+                "llama-server",
+            );
+            if let Err(e) = download_with_curl(
+                LLAMA_MACOS_RUNTIME.url,
+                &archive_part,
+                LLAMA_MACOS_RUNTIME.size,
+                None,
+                &runtime_prog,
+            ) {
+                let (state, msg) = if e == "__CANCELED__" {
+                    ("canceled", "canceled".to_string())
+                } else {
+                    ("error", format!("llama-server 取得失敗: {e}"))
+                };
+                emit_topic_event(&runtime_prog, state, 0, LLAMA_MACOS_RUNTIME.size, &msg);
+                return;
+            }
+            if let Err(e) = verify_sha256_file(
+                &archive_part,
+                LLAMA_MACOS_RUNTIME.sha256,
+                LLAMA_MACOS_RUNTIME.size,
+            ) {
+                let _ = std::fs::remove_file(&archive_part);
+                emit_topic_event(
+                    &runtime_prog,
+                    "error",
+                    0,
+                    LLAMA_MACOS_RUNTIME.size,
+                    &format!("llama-server 検証失敗: {e}"),
+                );
+                return;
+            }
+            let extract_res = extract_llama_runtime(&archive_part, &runtime_dir);
+            let _ = std::fs::remove_file(&archive_part);
+            if let Err(e) = extract_res {
+                emit_topic_event(
+                    &runtime_prog,
+                    "error",
+                    0,
+                    LLAMA_MACOS_RUNTIME.size,
+                    &format!("llama-server 展開失敗: {e}"),
+                );
+                return;
+            }
+        }
+
+        let model_prog = InstallProgress {
+            topic: "decision:install",
+            emit: &emit,
+            req_id: &req_id,
+            stage: "model",
+            label: DECISION_MODEL_FILE,
+            cancel: &DECISION_INSTALL_CANCEL,
+        };
+        let models_dir = data_dir.join("models");
+        let dest = models_dir.join(DECISION_MODEL_FILE);
+        if !dest.is_file() {
+            let part = models_dir.join(format!("{DECISION_MODEL_FILE}.part"));
+            emit_topic_event(
+                &model_prog,
+                "progress",
+                0,
+                DECISION_MODEL_SIZE,
+                DECISION_MODEL_FILE,
+            );
+            if let Err(e) = download_with_curl(
+                DECISION_MODEL_URL,
+                &part,
+                DECISION_MODEL_SIZE,
+                None,
+                &model_prog,
+            ) {
+                let (state, msg) = if e == "__CANCELED__" {
+                    ("canceled", "canceled".to_string())
+                } else {
+                    ("error", e)
+                };
+                emit_topic_event(&model_prog, state, 0, DECISION_MODEL_SIZE, &msg);
+                return;
+            }
+            if let Err(e) = verify_sha256_file(&part, DECISION_MODEL_SHA256, DECISION_MODEL_SIZE) {
+                let _ = std::fs::remove_file(&part);
+                emit_topic_event(
+                    &model_prog,
+                    "error",
+                    0,
+                    DECISION_MODEL_SIZE,
+                    &format!("モデル検証失敗: {e}"),
+                );
+                return;
+            }
+            if let Err(e) = std::fs::rename(&part, &dest) {
+                let _ = std::fs::remove_file(&part);
+                emit_topic_event(
+                    &model_prog,
+                    "error",
+                    0,
+                    DECISION_MODEL_SIZE,
+                    &format!("モデル配置失敗: {e}"),
+                );
+                return;
+            }
+        }
+
+        emit_topic_event(
+            &model_prog,
+            "done",
+            DECISION_MODEL_SIZE,
+            DECISION_MODEL_SIZE,
+            DECISION_MODEL_FILE,
+        );
+    });
 }
 
 #[cfg(test)]

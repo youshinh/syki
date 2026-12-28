@@ -66,6 +66,8 @@ mod security {
 #[cfg(target_os = "macos")]
 mod lite_mac;
 #[cfg(target_os = "macos")]
+mod llm_mac;
+#[cfg(target_os = "macos")]
 mod pty_mac;
 #[cfg(target_os = "macos")]
 mod shutdown;
@@ -76,6 +78,7 @@ mod speech_mac;
 mod mac {
     use crate::dialogs_mac;
     use crate::lite_mac;
+    use crate::llm_mac;
     use crate::pty_mac;
     use crate::security;
     use crate::shutdown::{
@@ -180,6 +183,11 @@ mod mac {
         IsSendToShortcutInstalled => "isSendToShortcutInstalled",
         GetGhostStatus => "getGhostStatus",
         GetDecisionStatus => "getDecisionStatus",
+        InstallDecisionAsync => "installDecisionAsync",
+        CancelDecisionInstall => "cancelDecisionInstall",
+        RemoveDecision => "removeDecision",
+        QueryLlmAsync => "queryLLMAsync",
+        CancelLlmRequest => "cancelLLMRequest",
         GetLiteStatus => "getLiteStatus",
         InstallLiteAsync => "installLiteAsync",
         CancelLiteInstall => "cancelLiteInstall",
@@ -1054,10 +1062,46 @@ mod mac {
 
             MacRpcMethod::MeetingRecordingSupported => Ok(json!(false)),
             MacRpcMethod::IsSendToShortcutInstalled => Ok(json!(false)),
-            MacRpcMethod::GetGhostStatus
-            | MacRpcMethod::GetDecisionStatus
-            | MacRpcMethod::GetPiiModelStatus => {
+            MacRpcMethod::GetGhostStatus | MacRpcMethod::GetPiiModelStatus => {
                 Ok(json!({ "installed": false, "available": false }))
+            }
+            MacRpcMethod::GetDecisionStatus => {
+                Ok(lite_mac::get_decision_status(&state.env.data_dir))
+            }
+            MacRpcMethod::InstallDecisionAsync => {
+                let req_id = param_str(params, 0, "reqId").unwrap_or_default();
+                lite_mac::install_decision_async(
+                    state.env.data_dir.clone(),
+                    req_id,
+                    state.speech_emit(),
+                );
+                Ok(json!(true))
+            }
+            MacRpcMethod::CancelDecisionInstall => {
+                lite_mac::cancel_decision_install();
+                Ok(json!(true))
+            }
+            MacRpcMethod::RemoveDecision => {
+                lite_mac::remove_decision(&state.env.data_dir).map(|_| json!(true))
+            }
+            MacRpcMethod::QueryLlmAsync => {
+                let req_id = param_str(params, 0, "reqId").unwrap_or_default();
+                let prompt = param_str(params, 1, "prompt").unwrap_or_default();
+                let cfg_json = param_str(params, 2, "cfgJson")
+                    .or_else(|| param_str(params, 2, "config"))
+                    .unwrap_or_else(|| "{}".to_string());
+                llm_mac::query_llm_async(
+                    req_id,
+                    prompt,
+                    cfg_json,
+                    state.env.data_dir.clone(),
+                    state.speech_emit(),
+                );
+                Ok(json!(true))
+            }
+            MacRpcMethod::CancelLlmRequest => {
+                let req_id = param_str(params, 0, "reqId").unwrap_or_default();
+                Ok(json!(llm_mac::cancel_llm_request(&req_id)))
             }
             MacRpcMethod::GetLiteStatus => Ok(lite_mac::get_lite_status(&state.env.data_dir)),
             MacRpcMethod::InstallLiteAsync => {
@@ -1383,10 +1427,8 @@ mod mac {
             | "updateGlobalShortcut"
             | "updateQuickCaptureShortcut"
             | "setIMEMode"
-            | "cancelLLMRequest"
             | "cancelCommandFilter"
             | "cancelGhostInstall"
-            | "cancelDecisionInstall"
             | "cancelPiiFilterInstall"
             | "printPreviewClose"
             | "abortMeetingRecording"
@@ -2191,10 +2233,8 @@ mod mac {
                 "updateGlobalShortcut",
                 "updateQuickCaptureShortcut",
                 "setIMEMode",
-                "cancelLLMRequest",
                 "cancelCommandFilter",
                 "cancelGhostInstall",
-                "cancelDecisionInstall",
                 "cancelPiiFilterInstall",
                 "printPreviewClose",
                 "abortMeetingRecording",
@@ -2202,7 +2242,6 @@ mod mac {
                 "printSystem",
                 "copyPNGToClipboard",
                 "checkAppUpdate",
-                "queryLLMAsync",
                 "saveAsset",
                 "openPluginsFolder",
             ] {
@@ -2228,6 +2267,8 @@ mod mac {
                 "openPath",
                 "revealPath",
                 "showInFileExplorer",
+                "installDecisionAsync",
+                "queryLLMAsync",
                 "prefetchSpeechModel",
                 "installSpeechPartAsync",
                 "transcribeAudioAsync",
