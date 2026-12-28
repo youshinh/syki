@@ -751,6 +751,13 @@ body.tabs-pinned:not(.tabs-top)[data-view="pair"] .pane-header {
   max-width: calc(100% - max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) - var(--tab-open-w) - var(--tab-strip-w) - var(--pad-x));
 }
 
+@media (max-width: 520px) {
+  body.tabs-pinned:not(.tabs-top)[data-view="pair"] .pane-header {
+    right: calc(max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) + var(--tab-hit-w) + 10px);
+    max-width: calc(100% - max(var(--tab-strip-gap-right), var(--tab-scrollbar-w, 0px)) - var(--tab-hit-w) - 10px - var(--pad-x));
+  }
+}
+
 /* ---- High Contrast WCAG AA overrides (body.high-contrast & @media (prefers-contrast: more)) ----
    Placed after Minimal Quiet Chrome rules so hardcoded low-alpha values are overridden cleanly. */
 body.high-contrast #header,

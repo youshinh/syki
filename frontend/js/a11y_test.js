@@ -1512,6 +1512,55 @@ function makeFakeDom(lang) {
   assert.strictEqual(brokenStorage.attrs['aria-valuemax'], String(TabStrip.PINNED_MAX));
   assert.strictEqual('--tab-pinned-w' in brokenStorage.cssProps, false);
 
+  // Viewport clamping on startup and window resize preserves localStorage value
+  {
+    const attrs = {};
+    const cssProps = {};
+    const store = { 'syki-tabs-pinned-w': '480' };
+    let setCalls = 0;
+    const resizeListeners = [];
+    const handle = {
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      addEventListener: () => {},
+      classList: createMockClassList(),
+    };
+    const win = {
+      TabStrip,
+      innerWidth: 600,
+      addEventListener: (ev, fn) => { if (ev === 'resize') resizeListeners.push(fn); },
+    };
+    const ctx = {
+      window: win,
+      document: {
+        documentElement: { style: { setProperty: (k, v) => { cssProps[k] = v; } } },
+        body: { classList: createMockClassList() },
+        getElementById: (id) => (id === 'tab-index-resizer' ? handle : null),
+      },
+      tabIndexLeft: { getBoundingClientRect: () => ({ left: 0 }) },
+      isTabsPinned: true,
+      setPinTabs: () => {},
+      localStorage: {
+        getItem: (k) => (k in store ? store[k] : null),
+        setItem: (k, v) => { setCalls++; store[k] = String(v); },
+      },
+    };
+    vm.runInNewContext(fnSrc + '\ninitTabResizer();', ctx);
+    assert.strictEqual(cssProps['--tab-pinned-w'], '480px', 'persisted --tab-pinned-w stays 480px so CSS can restore on widen');
+    assert.strictEqual(attrs['aria-valuemax'], '280', 'aria-valuemax clamps to 280 at 600px viewport');
+    assert.strictEqual(attrs['aria-valuenow'], '280', 'aria-valuenow clamps to 280 at 600px viewport');
+    assert.strictEqual(store['syki-tabs-pinned-w'], '480', 'localStorage retains 480');
+    assert.strictEqual(setCalls, 0, 'startup must not overwrite localStorage');
+    assert.strictEqual(resizeListeners.length, 1, 'initTabResizer must register a resize listener');
+
+    win.innerWidth = 1280;
+    resizeListeners[0]();
+    assert.strictEqual(attrs['aria-valuemax'], '480', 'aria-valuemax restores to 480 at 1280px viewport');
+    assert.strictEqual(attrs['aria-valuenow'], '480', 'aria-valuenow restores to 480 at 1280px viewport');
+    assert.strictEqual(store['syki-tabs-pinned-w'], '480', 'resize must not overwrite localStorage');
+    assert.strictEqual(setCalls, 0, 'resize must not call localStorage.setItem');
+  }
+
   console.log('PASS: initTabResizer syncs ARIA range values for default, custom, clamped, and unavailable storage.');
 }
 

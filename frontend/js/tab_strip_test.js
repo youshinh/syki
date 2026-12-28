@@ -404,6 +404,33 @@ check('pushClosedTab / normalizeClosedTabs: untitled entries enforce per-entry a
   );
 });
 
+// ---- pinnedWidth ------------------------------------------------------------------------------------------
+check('pinnedWidth: backward-compatible without viewportWidth and clamps above 520px to leave 320px for workspace', () => {
+  const d = TS.pinnedWidth(undefined);
+  assert.strictEqual(d.width, TS.PINNED_DEFAULT);
+  assert.strictEqual(d.unpin, false);
+  assert.strictEqual(d.max, TS.PINNED_MAX);
+
+  const wide = TS.pinnedWidth(480, 1280);
+  assert.strictEqual(wide.width, 480);
+  assert.strictEqual(wide.max, 480);
+  assert.strictEqual(wide.unpin, false);
+
+  const mid = TS.pinnedWidth(480, 600);
+  assert.strictEqual(mid.width, 280);
+  assert.strictEqual(mid.max, 280);
+  assert.strictEqual(mid.unpin, false);
+
+  const unpin = TS.pinnedWidth(50, 600);
+  assert.strictEqual(unpin.width, TS.PINNED_MIN);
+  assert.strictEqual(unpin.unpin, true);
+  assert.strictEqual(unpin.max, 280);
+
+  const narrow = TS.pinnedWidth(480, 320);
+  assert.strictEqual(narrow.width, 480);
+  assert.strictEqual(narrow.max, TS.PINNED_MAX);
+});
+
 // ---- the module itself -----------------------------------------------------------------------------------
 check('loading the module defines TabStrip and starts nothing', () => {
   const vm = require('vm');

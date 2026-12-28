@@ -653,6 +653,22 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .agent-mermaid-bar {
   padding-right: calc(var(--tab-open-w, 200px) + var(--tab-strip-gap-right, 9px) + 10px);
 }
 
+@media (max-width: 520px) {
+  body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
+    padding-right: 0;
+  }
+
+  body.tabs-pinned:not(.tabs-top) .tab-index[data-side="right"]:not(:hover):not(:focus-within) .tab-loop-badge,
+  body.tabs-pinned:not(.tabs-top) .tab-index[data-side="right"]:not(:hover):not(:focus-within) .agent-tab-plus {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  body.tabs-pinned:not(.tabs-top)[data-view="agent"] .agent-mermaid-bar {
+    padding-right: calc(var(--tab-fill-w, 24px) + var(--tab-strip-gap-right, 9px) + 10px);
+  }
+}
+
 .agent-mermaid-bar-actions {
   display: flex;
   gap: 6px;

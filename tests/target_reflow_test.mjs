@@ -771,4 +771,41 @@ assert.match(
   'agent.css .agent-dir-empty-detail must use overflow-wrap: anywhere'
 );
 
+// 25. Pinned-tab width clamp above 520px and narrow-viewport (<= 520px) overlay collapse (WCAG 2.2 SC 1.4.10 / SC 2.4.11)
+assert.match(
+  cleanStyle,
+  /body\.tabs-pinned:not\(\.tabs-top\)\s*\{[^}]*--tab-open-w:\s*max\(96px,\s*min\(var\(--tab-pinned-w,\s*200px\),\s*calc\(100vw\s*-\s*320px\)\)\)\s*;/s,
+  'style.css must clamp --tab-open-w on body.tabs-pinned:not(.tabs-top) using max() and min() to preserve workspace width'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s*\{[^}]*--tab-open-w:\s*min\(var\(--tab-pinned-w,\s*200px\),\s*calc\(100vw\s*-\s*16px\)\)[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+\.tab-index\s*\{[^}]*width:\s*var\(--tab-hit-w\)\s*!important[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#tab-index-left\s+\.tab-index-resizer\s*\{[^}]*display:\s*none[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace\s+#editor-pane\s*\{[^}]*padding-left:\s*calc\(var\(--tab-strip-w\)\s*-\s*2px\)\s*!important[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#header\s+#header-title\s*\{[^}]*margin-left:\s*calc\(var\(--tab-strip-w\)\s*\+\s*8px\)\s*!important/s,
+  'style.css must collapse pinned tabs to the overlay rail, hide #tab-index-resizer, and reset editor/header offsets below 520px'
+);
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*left:\s*8px[^}]*right:\s*8px[^}]*max-width:\s*calc\(100%\s*-\s*16px\)/s,
+  'panels.css must reset pinned .find-replace-bar bounds below 520px'
+);
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.inline-prompt-bar\s*\{[^}]*left:\s*0[^}]*right:\s*0[^}]*width:\s*min\(var\(--panel-width,\s*560px\),\s*calc\(100%\s*-\s*16px\)\)[\s\S]*?\.inline-prompt-row\s*\{[^}]*flex-wrap:\s*wrap[^}]*height:\s*auto[\s\S]*?#inline-prompt-input\s*\{[^}]*min-width:\s*0/s,
+  'panels.css must reset pinned .inline-prompt-bar bounds and wrap .inline-prompt-row with min-width: 0 on #inline-prompt-input below 520px'
+);
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.voice-inline-banner\s*\{[^}]*left:\s*0[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.voice-recovery-bar\s*\{[^}]*left:\s*0/s,
+  'panels.css must reset pinned voice banner and recovery bar offsets below 520px'
+);
+assert.match(
+  cleanChrome,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\[data-view="pair"\]\s+\.pane-header\s*\{[^}]*right:\s*calc\(max\(var\(--tab-strip-gap-right\),\s*var\(--tab-scrollbar-w,\s*0px\)\)\s*\+\s*var\(--tab-hit-w\)\s*\+\s*10px\)/s,
+  'chrome.css must reset pinned pair-view .pane-header offset below 520px'
+);
+assert.match(
+  cleanAgent,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\[data-view="agent"\]\s+\.secondary-agent-pane\s*\{[^}]*padding-right:\s*0[\s\S]*?body\.tabs-pinned:not\(\.tabs-top\)\[data-view="agent"\]\s+\.agent-mermaid-bar\s*\{[^}]*padding-right:\s*calc\(var\(--tab-fill-w,\s*24px\)\s*\+\s*var\(--tab-strip-gap-right,\s*9px\)\s*\+\s*10px\)/s,
+  'agent.css must reset pinned .secondary-agent-pane and .agent-mermaid-bar offsets below 520px'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');
