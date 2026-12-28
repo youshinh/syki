@@ -716,6 +716,270 @@ check('bar.input Enter listener in bar_voice.js ignores IME Enter (isComposing /
   bv.cancel();
 });
 
+// 10. matchShortcut & matchFocusChromeShortcut standalone IME composition guards and Ctrl+F fix
+check('matchShortcut and matchFocusChromeShortcut reject isComposing chords, fix Ctrl+F, and preserve idle-IME voiceInput', () => {
+  const matchStart = APP_SRC.indexOf('  const shortcutParseCache = new Map();');
+  const matchEnd = APP_SRC.indexOf('\n  function updateShortcutLabels()', matchStart);
+  assert.ok(matchStart > 0 && matchEnd > matchStart, 'Expected matchShortcut helpers in app.js');
+  const matchShortcutSrc = APP_SRC.slice(matchStart, matchEnd);
+
+  const ctx = {
+    isMac: false,
+    config: { shortcuts: { focusChrome: 'F6' } },
+    chromeOverlay: null,
+    isDialogOpen: () => false
+  };
+  vm.createContext(ctx);
+  vm.runInContext(matchShortcutSrc, ctx);
+
+  const imeChords = [
+    { name: 'Ctrl+H (replace)', shortcut: 'Ctrl+H', ev: { key: 'h', code: 'KeyH', ctrlKey: true } },
+    { name: 'Ctrl+K (rewriteSelection)', shortcut: 'Ctrl+K', ev: { key: 'k', code: 'KeyK', ctrlKey: true } },
+    { name: 'Ctrl+L (inlinePrompt)', shortcut: 'Ctrl+L', ev: { key: 'l', code: 'KeyL', ctrlKey: true } },
+    { name: 'Ctrl+O (openFile)', shortcut: 'Ctrl+O', ev: { key: 'o', code: 'KeyO', ctrlKey: true } },
+    { name: 'Ctrl+P (togglePreview)', shortcut: 'Ctrl+P', ev: { key: 'p', code: 'KeyP', ctrlKey: true } },
+    { name: 'Ctrl+N (newTab)', shortcut: 'Ctrl+N', ev: { key: 'n', code: 'KeyN', ctrlKey: true } },
+    { name: 'Ctrl+E (commandBar)', shortcut: 'Ctrl+E', ev: { key: 'e', code: 'KeyE', ctrlKey: true } },
+    { name: 'Ctrl+G (gotoLine)', shortcut: 'Ctrl+G', ev: { key: 'g', code: 'KeyG', ctrlKey: true } },
+    { name: 'Ctrl+Shift+K (deleteLine)', shortcut: 'Ctrl+Shift+K', ev: { key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true } },
+    { name: 'Shift+Enter (insertLineBelow)', shortcut: 'Shift+Enter', ev: { key: 'Enter', code: 'Enter', shiftKey: true } },
+    { name: 'F6 (focusChrome)', shortcut: 'F6', ev: { key: 'F6', code: 'F6' } },
+    { name: 'Ctrl+F (find)', shortcut: 'Ctrl+F', ev: { key: 'f', code: 'KeyF', ctrlKey: true } }
+  ];
+
+  for (const chord of imeChords) {
+    assert.strictEqual(
+      ctx.matchShortcut(makeKeyEvent(Object.assign({}, chord.ev, { isComposing: true })), chord.shortcut),
+      false,
+      `${chord.name}: isComposing=true must not match`
+    );
+    assert.strictEqual(
+      ctx.matchShortcut(makeKeyEvent(Object.assign({}, chord.ev, { key: 'Process', keyCode: 229, isComposing: true })), chord.shortcut),
+      false,
+      `${chord.name}: isComposing=true with Process/229 must not match`
+    );
+  }
+
+  // Shift+F6 during active composition must not bypass matchFocusChromeShortcut
+  assert.strictEqual(
+    ctx.matchFocusChromeShortcut(makeKeyEvent({ key: 'F6', code: 'F6', shiftKey: true, isComposing: true })),
+    null,
+    'Shift+F6 with isComposing=true must return null'
+  );
+  assert.strictEqual(
+    ctx.matchFocusChromeShortcut(makeKeyEvent({ key: 'F6', code: 'F6', shiftKey: true, keyCode: 229, isComposing: true })),
+    null,
+    'Shift+F6 with isComposing=true and keyCode=229 must return null'
+  );
+  assert.deepStrictEqual(
+    { ...ctx.matchFocusChromeShortcut(makeKeyEvent({ key: 'F6', code: 'F6', shiftKey: true, isComposing: false })) },
+    { backwards: true },
+    'non-composing Shift+F6 still matches backwards'
+  );
+
+  // Ctrl+F must not be misclassified as a function key and must match via e.code when e.key is remapped
+  assert.strictEqual(
+    ctx.matchShortcut(makeKeyEvent({ key: 'ƒ', code: 'KeyF', ctrlKey: true, isComposing: false }), 'Ctrl+F'),
+    true,
+    'non-composing Ctrl+F with remapped e.key matches via e.code KeyF'
+  );
+  assert.strictEqual(
+    ctx.matchShortcut(makeKeyEvent({ key: 'Process', code: 'KeyF', keyCode: 229, ctrlKey: true, isComposing: false }), 'Ctrl+F'),
+    true,
+    'idle-IME Ctrl+F with Process/229 matches via e.code KeyF'
+  );
+  assert.strictEqual(
+    ctx.matchShortcut(makeKeyEvent({ key: 'F6', code: 'F6', isComposing: false }), 'F6'),
+    true,
+    'non-composing F6 function key still matches'
+  );
+
+  // Idle-IME voiceInput (Ctrl+Shift+R with isComposing: false, key: 'Process', keyCode: 229) still matches
+  assert.strictEqual(
+    ctx.matchShortcut(makeKeyEvent({ key: 'Process', code: 'KeyR', keyCode: 229, ctrlKey: true, shiftKey: true, isComposing: false }), 'Ctrl+Shift+R'),
+    true,
+    'idle-IME Ctrl+Shift+R must still match voiceInput'
+  );
+});
+
+// 11. Global window keydown shortcut dispatcher in app.js
+check('global window keydown dispatcher guards active IME composition while preserving idle-IME voiceInput and post-composition shortcuts', () => {
+  const defaultsStart = APP_SRC.indexOf('  const DEFAULT_SHORTCUTS_WIN = {');
+  const defaultsEnd = APP_SRC.indexOf('\n  const DEFAULT_SHORTCUTS_MAC = {', defaultsStart);
+  assert.ok(defaultsStart > 0 && defaultsEnd > defaultsStart, 'Expected DEFAULT_SHORTCUTS_WIN in app.js');
+  const defaultsSrc = APP_SRC.slice(defaultsStart, defaultsEnd);
+
+  const isEditorComposingStart = APP_SRC.indexOf('  function isEditorComposing(editor) {');
+  const isEditorComposingEnd = APP_SRC.indexOf('\n  function enqueueDeferredAnchorReplacement(', isEditorComposingStart);
+  assert.ok(isEditorComposingStart > 0 && isEditorComposingEnd > isEditorComposingStart, 'Expected isEditorComposing in app.js');
+  const isEditorComposingSrc = APP_SRC.slice(isEditorComposingStart, isEditorComposingEnd);
+
+  const matchStart = APP_SRC.indexOf('  const shortcutParseCache = new Map();');
+  const matchEnd = APP_SRC.indexOf('\n  function updateShortcutLabels()', matchStart);
+  assert.ok(matchStart > 0 && matchEnd > matchStart, 'Expected matchShortcut helpers in app.js');
+  const matchShortcutSrc = APP_SRC.slice(matchStart, matchEnd);
+
+  const globalStart = APP_SRC.indexOf('  // Global Keyboard Shortcuts\n  window.addEventListener(\'keydown\', (e) => {');
+  const globalEnd = APP_SRC.indexOf('\n  // Context Menu Handling', globalStart);
+  assert.ok(globalStart > 0 && globalEnd > globalStart, 'Expected global keydown dispatcher in app.js');
+  const globalKeydownSrc = APP_SRC.slice(globalStart, globalEnd);
+
+  const doc = createMockDocument();
+  const editorEl = createMockNode('textarea', doc, { props: { id: 'editor', isComposing: false } });
+  doc.activeElement = editorEl;
+
+  let keydownHandler = null;
+  const actions = [];
+  const win = {
+    addEventListener(type, fn) {
+      if (type === 'keydown') keydownHandler = fn;
+    },
+    A11y
+  };
+
+  const ctx = {
+    window: win,
+    document: doc,
+    isMac: false,
+    isComposing: false,
+    editorEl,
+    editorSecondary: null,
+    resolveEditorHost: (node) => (node === editorEl ? editorEl : null),
+    hasUnmodifiedCharShortcut: () => false,
+    isImeComposingKey: A11y.isImeComposingKey,
+    isDialogOpen: () => false,
+    isAskBarOpen: () => false,
+    cliFilterBar: null,
+    isAiCliMode: false,
+    RESULT_ACTIONS: [],
+    MARKDOWN_FORMAT_ACTIONS: [],
+    chromeOverlay: { focusBar(dir) { actions.push('focusChrome:' + dir); } },
+    triggerVoiceToggle: (opts) => actions.push('voiceInput' + (opts && opts.raw ? ':raw' : '')),
+    toggleVoiceRefine: () => actions.push('voiceRefineToggle'),
+    openSettings: () => actions.push('openSettings'),
+    triggerAICorrection: () => actions.push('aiCorrection'),
+    executeMoveLine: () => actions.push('moveLine'),
+    executeDuplicateLine: () => actions.push('duplicateLine'),
+    executeDeleteLine: () => actions.push('deleteLine'),
+    executeInsertLine: (_ed, dir) => actions.push('insertLine:' + dir),
+    executeToggleComment: () => actions.push('commentToggle'),
+    executeMarkdownFormat: () => actions.push('markdownFormat'),
+    toggleZenMode: () => actions.push('zenMode'),
+    toggleFullscreen: () => actions.push('toggleFullscreen'),
+    openFindBar: (replaceMode) => actions.push(replaceMode ? 'replace' : 'find'),
+    openGotoLineModal: () => actions.push('gotoLine'),
+    openQuickPick: () => actions.push('quickPick'),
+    togglePreview: () => actions.push('togglePreview'),
+    toggleSplitMode: () => actions.push('toggleSplit'),
+    openPreviewToSide: () => actions.push('previewToSide'),
+    saveActiveFile: () => actions.push('saveFile'),
+    openFile: () => actions.push('openFile'),
+    createTab: () => actions.push('newTab'),
+    reopenClosedTab: () => actions.push('reopenClosedTab'),
+    openInlinePromptBar: (opts) => actions.push(opts && opts.mode === 'rewrite' ? 'rewriteSelection' : 'inlinePrompt'),
+    openCommandBar: () => actions.push('commandBar'),
+    insertDateAtCursor: () => actions.push('insertDate'),
+    isSplitMode: false,
+    secondaryViewMode: 'editor',
+    secondaryAgentPane: null,
+    agentBridge: null,
+    tabs: [{ id: 't1', isDirty: false }],
+    activeTabId: 't1',
+    config: {}
+  };
+
+  vm.createContext(ctx);
+  vm.runInContext(
+    defaultsSrc + '\nconfig.shortcuts = Object.assign({}, DEFAULT_SHORTCUTS_WIN);\n' +
+    isEditorComposingSrc + '\n' +
+    matchShortcutSrc + '\n' +
+    globalKeydownSrc,
+    ctx
+  );
+  assert.strictEqual(typeof keydownHandler, 'function', 'global keydown listener registered');
+
+  const collidingChords = [
+    { name: 'Ctrl+H', props: { key: 'h', code: 'KeyH', ctrlKey: true } },
+    { name: 'Ctrl+K', props: { key: 'k', code: 'KeyK', ctrlKey: true } },
+    { name: 'Ctrl+L', props: { key: 'l', code: 'KeyL', ctrlKey: true } },
+    { name: 'Ctrl+O', props: { key: 'o', code: 'KeyO', ctrlKey: true } },
+    { name: 'Ctrl+P', props: { key: 'p', code: 'KeyP', ctrlKey: true } },
+    { name: 'Ctrl+N', props: { key: 'n', code: 'KeyN', ctrlKey: true } },
+    { name: 'Ctrl+E', props: { key: 'e', code: 'KeyE', ctrlKey: true } },
+    { name: 'Ctrl+G', props: { key: 'g', code: 'KeyG', ctrlKey: true } },
+    { name: 'Ctrl+Shift+K', props: { key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true } },
+    { name: 'Shift+Enter', props: { key: 'Enter', code: 'Enter', shiftKey: true } },
+    { name: 'F6', props: { key: 'F6', code: 'F6' } },
+    { name: 'Shift+F6', props: { key: 'F6', code: 'F6', shiftKey: true } },
+    { name: 'Ctrl+F', props: { key: 'f', code: 'KeyF', ctrlKey: true } }
+  ];
+
+  // Active composition via e.isComposing (with and without keyCode: 229)
+  for (const chord of collidingChords) {
+    for (const variant of [
+      { isComposing: true, keyCode: 0 },
+      { isComposing: true, key: 'Process', keyCode: 229 }
+    ]) {
+      actions.length = 0;
+      const ev = makeKeyEvent(Object.assign({ target: editorEl }, chord.props, variant));
+      keydownHandler(ev);
+      assert.deepStrictEqual(actions, [], `${chord.name} during isComposing=true must not trigger any shortcut`);
+      assert.strictEqual(ev.defaultPrevented, false, `${chord.name} during isComposing=true must not call preventDefault`);
+    }
+  }
+
+  // Active composition tracked on the editor host (isEditorComposing(targetEditor) === true)
+  editorEl.isComposing = true;
+  for (const chord of collidingChords) {
+    actions.length = 0;
+    const ev = makeKeyEvent(Object.assign({ target: editorEl, isComposing: false }, chord.props));
+    keydownHandler(ev);
+    assert.deepStrictEqual(actions, [], `${chord.name} while editorEl.isComposing=true must not trigger any shortcut`);
+    assert.strictEqual(ev.defaultPrevented, false, `${chord.name} while editorEl.isComposing=true must not call preventDefault`);
+  }
+  editorEl.isComposing = false;
+
+  // Idle-IME voiceInput (Ctrl+Shift+R with isComposing: false, key: 'Process', keyCode: 229, code: 'KeyR')
+  actions.length = 0;
+  const idleVoiceEv = makeKeyEvent({
+    target: editorEl,
+    key: 'Process',
+    code: 'KeyR',
+    keyCode: 229,
+    ctrlKey: true,
+    shiftKey: true,
+    isComposing: false
+  });
+  keydownHandler(idleVoiceEv);
+  assert.deepStrictEqual(actions, ['voiceInput'], 'idle-IME Ctrl+Shift+R triggers voiceInput');
+  assert.strictEqual(idleVoiceEv.defaultPrevented, true, 'idle-IME Ctrl+Shift+R prevents default');
+
+  // Post-composition shortcuts work immediately once composition ends
+  actions.length = 0;
+  const ctrlH = makeKeyEvent({ target: editorEl, key: 'h', code: 'KeyH', ctrlKey: true, isComposing: false });
+  keydownHandler(ctrlH);
+  assert.deepStrictEqual(actions, ['replace'], 'non-composing Ctrl+H triggers replace');
+  assert.strictEqual(ctrlH.defaultPrevented, true);
+
+  actions.length = 0;
+  const ctrlFRemapped = makeKeyEvent({ target: editorEl, key: 'ƒ', code: 'KeyF', ctrlKey: true, isComposing: false });
+  keydownHandler(ctrlFRemapped);
+  assert.deepStrictEqual(actions, ['find'], 'non-composing Ctrl+F with remapped e.key triggers find via code KeyF');
+  assert.strictEqual(ctrlFRemapped.defaultPrevented, true);
+
+  actions.length = 0;
+  const f6 = makeKeyEvent({ target: editorEl, key: 'F6', code: 'F6', isComposing: false });
+  keydownHandler(f6);
+  assert.deepStrictEqual(actions, ['focusChrome:1'], 'non-composing F6 triggers focusChrome forward');
+  assert.strictEqual(f6.defaultPrevented, true);
+
+  actions.length = 0;
+  const shiftF6 = makeKeyEvent({ target: editorEl, key: 'F6', code: 'F6', shiftKey: true, isComposing: false });
+  keydownHandler(shiftF6);
+  assert.deepStrictEqual(actions, ['focusChrome:-1'], 'non-composing Shift+F6 triggers focusChrome backwards');
+  assert.strictEqual(shiftF6.defaultPrevented, true);
+});
+
 (async () => {
   for (const { name, fn } of checks) {
     try {
