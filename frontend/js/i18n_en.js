@@ -1351,6 +1351,8 @@
     ocrTranscribingAnchor: "Transcribing Image ({target})...", // {target}: Gemini, or the name of the local / hosted model that reads it
     dropNotTextFile: "Not opened: {name} is not a text file",
     dropNotTextFileMany: "Not opened: {count} files are not text files",
+    dropReadFailed: "Not opened: could not read {name}",
+    dropReadFailedMany: "Not opened: could not read {count} items",
 
     // Scraps & Background Git Sync
     searchScrapsTitle: "Search All Scraps ({key:Ctrl+Shift+F})",

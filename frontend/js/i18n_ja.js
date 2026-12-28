@@ -1352,6 +1352,8 @@
     ocrTranscribingAnchor: "画像マークダウン変換中 ({target})...",
     dropNotTextFile: "開きませんでした: {name} はテキストファイルではありません",
     dropNotTextFileMany: "開きませんでした: {count} 件のファイルはテキストファイルではありません",
+    dropReadFailed: "開きませんでした: {name} を読み取れませんでした",
+    dropReadFailedMany: "開きませんでした: {count} 件の項目を読み取れませんでした",
 
     // Scraps & Background Git Sync
     searchScrapsTitle: "全スクラップ高速検索 ({key:Ctrl+Shift+F})",
