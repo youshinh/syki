@@ -1,4 +1,4 @@
-// Chrome overlay controller: auto-hide (body.chrome-faded), Zen mode (edge peek), F6 focus ring, insets, and bottomLayout.
+// Chrome overlay controller: auto-hide, Zen mode, F6 focus ring, insets, bottomLayout.
 (function (global) {
   'use strict';
 
@@ -121,7 +121,7 @@
       return false;
     }
 
-    // ---- listeners: one set while the bars are shown, another while they are away; never both ----
+    // ---- listeners ----
 
     function listen(list, type, fn) {
       if (!doc || typeof doc.addEventListener !== 'function') return;
@@ -210,7 +210,7 @@
       watchPins();
     }
 
-    // ---- what keeps a bar in view (data-pin), kept up to date only while the bars are away ----
+    // ---- data-pin watchers ----
 
     function anyMatch(root, selectors) {
       if (!root || typeof root.querySelector !== 'function') return false;
@@ -479,7 +479,7 @@
       return isInteractiveToastEl(el) ? el : null;
     }
 
-    // Is keyboard focus inside one of the bars, one of the strips, or an active interactive toast?
+    // Is focus inside a bar, strip, or active interactive toast?
     function focusInBar() {
       const a = doc && doc.activeElement;
       const toast = toastEl();
@@ -519,7 +519,7 @@
       return side ? 'strip-' + side : get('data-stop') || 'strip';
     }
 
-    // F6 / Shift+F6 cycle: note -> header -> strips -> divider -> footer -> interactive toast -> note.
+    // F6 / Shift+F6 cycle across note, bars, strips, and interactive toast.
     function focusBar(direction) {
       const step = direction < 0 ? -1 : 1;
       const a = doc && doc.activeElement;
@@ -547,7 +547,7 @@
       return null;
     }
 
-    // Esc in a bar: back to the note. True when it did something (the caller then stops handling Esc).
+    // Esc in a bar returns focus to the note.
     function leaveBar() {
       if (!focusInBar()) return false;
       if (typeof o.focusNote === 'function') o.focusNote();
@@ -607,7 +607,6 @@
 
   function rectsIntersectX(a, b) {
     if (!a || !b) return false;
-    // In minimal mock DOMs where horizontal geometry is omitted (both width 0), assume intersection so stacking still applies.
     const aHasX = (a.width > 0) || (a.right > a.left);
     const bHasX = (b.width > 0) || (b.right > b.left);
     if (!aHasX || !bHasX) return true;
@@ -622,9 +621,7 @@
     return 0;
   }
 
-  // Given a candidate rect `targetRect`, a list of lower-priority-index obstacle rects (already positioned),
-  // a `baseBottom` (px from viewport bottom), `gap` (px), `vpHeight`, and `topMargin` (px from top),
-  // compute the minimum `bottom` offset that clears every horizontally intersecting obstacle while staying inside the viewport.
+  // Compute minimum bottom offset clearing horizontally intersecting obstacles within viewport.
   function computeStackedBottom(targetRect, obstacles, baseBottom, gap, vpHeight, topMargin) {
     let bottom = Math.max(0, Math.round(baseBottom || 0));
     const g = typeof gap === 'number' ? gap : OVERLAY_GAP;
@@ -652,7 +649,6 @@
     }
     const r = rectOf(el);
     if (!r || !(r.height > 0)) return false;
-    // Fallback for bars docked near the bottom edge (e.g. #cli-filter-bar in compact windows).
     return vh > 0 && (vh - r.top) < 220 && r.bottom > vh * 0.5;
   }
 
@@ -922,7 +918,7 @@
 
     function register(id, config) {
       if (!id || !config) return;
-      entries.set(id, Object.assign({ id: id, priority: 50, group: null, gap: OVERLAY_GAP }, config));
+      entries.set(id, Object.assign({ id: id, priority: 50, group: null, gap: OVERLAY_GAP, clampHeight: true }, config));
     }
 
     function unregister(id) {
@@ -968,19 +964,15 @@
       return { id: id, el: el, rect: r };
     }
 
-    function clampPopoverMaxHeight(el, bottomPx, vh, topSafe, reserveAbove) {
+    function clampPopoverMaxHeight(el, bottomPx, vh, topSafe, reserveAbove, minH) {
       if (!el || !el.style || !(vh > 0)) return null;
-      const avail = Math.max(MIN_POPOVER_HEIGHT, Math.floor(vh - bottomPx - topSafe - reserveAbove));
-      const defaultMax = 480;
-      const targetMax = Math.min(defaultMax, avail);
-      el.style.maxHeight = targetMax + 'px';
-      return targetMax;
+      const maxH = Math.min(480, Math.max(minH > 0 ? minH : MIN_POPOVER_HEIGHT, Math.floor(vh - bottomPx - topSafe - reserveAbove)));
+      el.style.maxHeight = maxH + 'px';
+      return maxH;
     }
 
     function applyVerticalOffset(el, obstacles, baseBottom, gap, vh, topSafe, resetWhenUnobstructed) {
       if (!el || !el.style) return null;
-      // Clear previous inline override before measuring unobstructed horizontal rect if needed,
-      // or measure current horizontal span (left/right/width do not depend on bottom).
       const r = rectOf(el);
       if (!r || !(r.height > 0)) return null;
       const stacked = computeStackedBottom(r, obstacles, baseBottom, gap, vh, topSafe);
@@ -990,7 +982,6 @@
       } else {
         el.style.bottom = stacked + 'px';
       }
-      // Return the updated rect (synthetic if DOM doesn't reflow synchronously in mock tests)
       const after = rectOf(el);
       if (after && after.height > 0 && vh > 0) {
         const expectedBottom = vh - stacked;
@@ -1024,7 +1015,6 @@
         const cliActive = collectActiveById('cli-filter-bar', cliBar, vh);
         if (cliActive) placedRects.push(cliActive.rect);
 
-        // Pre-measure rescue pill & toast height so tall right-column popovers leave room when both are open.
         const openModals = getOpenModals();
         const hasOpenModal = openModals.length > 0;
         if (started && hasOpenModal) {
@@ -1039,12 +1029,14 @@
         const toastVisible = isElVisible(toastEl, win);
         const toastRect0 = toastVisible ? rectOf(toastEl) : null;
 
-        // 2. Priority 20 right-column popovers (#running-tasks-panel, #status-ai-pop, #status-overflow-menu, #zoom-popover, #encoding-popover)
+        // 2. Priority 20 right-column popovers
         const popoverIds = ['running-tasks-panel', 'status-ai-pop', 'status-overflow-menu', 'zoom-popover', 'encoding-popover'];
+        entries.forEach((e, k) => { if (e && e.group === 'right-popover' && popoverIds.indexOf(k) === -1) popoverIds.push(k); });
         for (let i = 0; i < popoverIds.length; i++) {
           const pid = popoverIds[i];
-          const isClampable = pid === 'running-tasks-panel' || pid === 'status-ai-pop';
           const entry = entries.get(pid);
+          const isClampable = !entry || entry.clampHeight !== false;
+          const minH = (entry && entry.minHeight > 0) ? entry.minHeight : MIN_POPOVER_HEIGHT;
           const el = resolveEl(entry) || getDomEl(pid);
           if (!el || !isElVisible(el, win)) {
             if (el && el.style && isClampable) el.style.maxHeight = '';
@@ -1054,16 +1046,10 @@
           const r0 = rectOf(el);
           if (!r0 || !(r0.height > 0)) continue;
 
-          // Respect any trigger-derived baseBottom, never drop below liveBottom + POPOVER_GAP,
-          // and lift above any horizontally intersecting bottom-docked bar.
-          // Clampable popovers use the minimum usable height budget (120px) so tall unclamped panels
-          // still reserve bottom-docked bar clearance before clamping maxHeight.
           const hasBaseFn = entry && typeof entry.baseBottom === 'function';
           const entryBase = hasBaseFn ? entry.baseBottom(liveBottom) : baseBottom;
           const startBottom = Number.isFinite(entryBase) ? Math.max(baseBottom, Math.round(entryBase)) : baseBottom;
-          const stackRect = isClampable
-            ? Object.assign({}, r0, { height: Math.min(r0.height, MIN_POPOVER_HEIGHT) })
-            : r0;
+          const stackRect = isClampable ? Object.assign({}, r0, { height: Math.min(r0.height, minH) }) : r0;
           const neededBottom = computeStackedBottom(stackRect, placedRects, startBottom, OVERLAY_GAP, vh, topSafe);
 
           let reserveAbove = 0;
@@ -1075,7 +1061,7 @@
           }
           let clampedMaxHeight = null;
           if (isClampable) {
-            clampedMaxHeight = clampPopoverMaxHeight(el, neededBottom, vh, topSafe, reserveAbove);
+            clampedMaxHeight = clampPopoverMaxHeight(el, neededBottom, vh, topSafe, reserveAbove, minH);
           }
           if (el.style) {
             if (!hasBaseFn && neededBottom <= baseBottom) {
@@ -1271,6 +1257,24 @@
     return sharedBottomLayout;
   }
 
+  function clampTopPopoverMaxHeight(el, topPx, opts) {
+    if (!el || !el.style) return null;
+    const o = opts || {};
+    const doc = o.doc || el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const win = o.win || (typeof window !== 'undefined' ? window : null);
+    const vh = viewportHeightOf(win, doc);
+    if (!(vh > 0)) return null;
+    const top = Number.isFinite(topPx) ? Math.max(0, Math.round(topPx)) : 0;
+    const inset = Number.isFinite(o.bottomInset)
+      ? Math.max(0, Math.round(o.bottomInset))
+      : (!o.doc && !o.win && sharedBottomLayout
+        ? sharedBottomLayout.getBottomInset()
+        : measureBarHeight(doc && doc.getElementById ? doc.getElementById('status-bar') : null, win));
+    const maxH = Math.max(o.minHeight > 0 ? o.minHeight : 0, Math.floor(vh - top - inset - (Number.isFinite(o.margin) ? o.margin : OVERLAY_GAP)));
+    el.style.maxHeight = maxH + 'px';
+    return maxH;
+  }
+
   // ---- top-edge overlay layout coordinator ----
   function createTopLayout(opts) {
     const o = opts || {};
@@ -1410,7 +1414,7 @@
     FOOTER_PINS, ZEN_FOOTER_PINS, HEADER_PINS, OVERLAY_GAP, TOAST_GAP, POPOVER_GAP,
     LIVE_TOP_PROP, LIVE_BOTTOM_PROP, TOP_BANNER_PROP, VOICE_BANNER_HEIGHT_PROP, FIND_BAR_HEIGHT_PROP,
     coverage, insets, hotZoneOf, movedFar, isNavigationKey, measureBarHeight,
-    rectsIntersectX, computeStackedBottom, create, createBottomLayout, createTopLayout,
+    rectsIntersectX, computeStackedBottom, clampTopPopoverMaxHeight, create, createBottomLayout, createTopLayout,
     get bottomLayout() { return getBottomLayout(); },
     get topLayout() { return getTopLayout(); },
     current: null

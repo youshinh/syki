@@ -558,6 +558,55 @@ console.log('pii_masker_test: all assertions passed');
   }
 })();
 
+// ---- Layer 2 post-processing: safe boundary trim & narrow tech/quant exclusion --------------------
+(function testLayer2SpanPostprocessing() {
+  const input = 'Mermaid で Q4_K_M と IQ3_XXS を検証し、ORD-2026-12345 と 株式会社ABCの会議室、株式会社DEF東京本社 を確認。連絡先 user@example.com';
+  const span = (text, label, layer = 2, extra = {}) => {
+    const start = input.indexOf(text);
+    assert.ok(start >= 0, `missing fixture text: ${text}`);
+    return { start, end: start + text.length, label, layer, score: 0.99, ...extra };
+  };
+
+  const res = PM.maskText(input, {
+    externalSpans: [
+      span('Mermaid', 'ID'),
+      span('Q4_K_M', 'ID'),
+      span('IQ3_XXS', 'ID'),
+      span('ORD-2026-12345', 'ID'),
+      span(' 株式会社ABCの会議室、', 'ORG'),
+      span('株式会社DEF東京本社', 'ORG')
+    ]
+  });
+
+  // Narrow tech/quant terms dropped for Layer 2
+  assert.ok(res.maskedText.includes('Mermaid'), 'Mermaid should not be masked');
+  assert.ok(res.maskedText.includes('Q4_K_M'), 'Q4_K_M should not be masked');
+  assert.ok(res.maskedText.includes('IQ3_XXS'), 'IQ3_XXS should not be masked');
+
+  // ORD-style IDs must remain masked
+  assert.ok(!res.maskedText.includes('ORD-2026-12345'), 'ORD ID must stay masked');
+
+  // Trailing "の会議室、" and leading space trimmed; bare "本社" preserved
+  const orgs = res.mappings.filter((m) => m.category === 'org').map((m) => m.original);
+  assert.deepEqual(orgs, ['株式会社ABC', '株式会社DEF東京本社']);
+  assert.ok(res.maskedText.includes('の会議室、'));
+
+  // Layer 1 email rule unaffected
+  assert.ok(!res.maskedText.includes('user@example.com'));
+
+  // Round-trip lossless restoration
+  assert.equal(PM.unmaskText(res.maskedText, res.mappings), input);
+
+  // Layer 0/1 custom/irreversible spans must NOT be excluded by Layer 2 tech list
+  const customInput = 'Mermaid Q4_K_M';
+  const customRes = PM.maskText(customInput, {
+    customEntries: [{ term: 'Mermaid', category: 'custom' }],
+    externalSpans: [{ start: 8, end: 14, label: 'ID', layer: 0, irreversible: true }]
+  });
+  assert.ok(!customRes.maskedText.includes('Mermaid'));
+  assert.ok(!customRes.maskedText.includes('Q4_K_M'));
+})();
+
 // ---- localized category label lookup & legacy CATEGORY_LABELS compatibility ------------------------
 (function testLocalizedCategoryLabels() {
   const fs = require('node:fs');

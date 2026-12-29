@@ -667,6 +667,29 @@ assert.match(
   /\.agent-rename-floating\s*\{[^}]*right:\s*calc\(var\(--ov-inset-right,\s*0px\)\s*\+\s*16px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--ov-inset-right,\s*0px\)\s*-\s*32px\)/s,
   'agent.css must offset .agent-rename-floating right by --ov-inset-right and clamp max-width'
 );
+assert.match(
+  cleanAgent,
+  /\.agent-launcher\s*\{[^}]*inset:\s*var\(--agent-top-inset,\s*66px\)\s+var\(--ov-inset-right,\s*0px\)\s+var\(--ov-inset-bottom,\s*24px\)\s+0\s*;/s,
+  'agent.css must inset .agent-launcher right by var(--ov-inset-right, 0px)'
+);
+assert.match(
+  cleanAgent,
+  /\.agent-mermaid-overlay\s*\{[^}]*inset:\s*calc\(var\(--agent-top-inset,\s*66px\)\s*\+\s*6px\)\s+var\(--ov-inset-right,\s*0px\)\s+calc\(var\(--ov-inset-bottom,\s*24px\)\s*\+\s*8px\)\s+10px\s*;/s,
+  'agent.css must inset .agent-mermaid-overlay right by var(--ov-inset-right, 0px)'
+);
+assert.match(
+  cleanAgent,
+  /body:not\(\.tabs-pinned\):not\(\.tabs-top\)\[data-view="agent"\]\s+\.agent-mermaid-bar\s*\{[^}]*padding-right:\s*calc\(var\(--tab-fill-w,\s*24px\)\s*\+\s*var\(--tab-strip-gap-right,\s*9px\)\s*\+\s*10px\)/s,
+  'agent.css must retain .agent-mermaid-bar right padding only for unpinned side-tab Agent view'
+);
+assert.ok(
+  !/body\.tabs-pinned:not\(\.tabs-top\)\[data-view="agent"\]\s+\.agent-mermaid-bar\s*\{[^}]*--tab-open-w/s.test(cleanAgent),
+  'agent.css must not double-pad .agent-mermaid-bar with --tab-open-w when .agent-mermaid-overlay consumes --ov-inset-right'
+);
+assert.ok(
+  !/body\.tabs-top\[data-view="agent"\]\s+\.agent-mermaid-bar\b/.test(cleanAgent),
+  'agent.css must not double-pad .agent-mermaid-bar in body.tabs-top[data-view="agent"] when --ov-inset-right is applied'
+);
 
 // 22. Top tab mode (body.tabs-top) must never inherit side-rail body.tabs-pinned CSS or DOM state
 for (const [name, content] of [

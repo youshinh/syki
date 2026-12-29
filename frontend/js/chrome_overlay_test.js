@@ -2376,6 +2376,94 @@ function makeLayoutEl(id, rect, hidden) {
     console.log('PASS: bottomLayout offsets .quick-pick-modal dialogs below active top-anchored toasts, recalculates on resize, and cleans up on dismiss.');
   }
 
+  // Unified default-on right-popover clamping, custom minHeight clearance, clampTopPopoverMaxHeight, and close cleanup
+  {
+    // A. #encoding-popover at 1024x220 stays below #header (0px overlap) and clears maxHeight on hide
+    {
+      const statusBar = makeLayoutEl('status-bar', { left: 0, right: 1024, top: 196, bottom: 220, width: 1024, height: 24 }, false);
+      const header = makeLayoutEl('header', { left: 0, right: 1024, top: 0, bottom: 38, width: 1024, height: 38 }, false);
+      const encodingPop = makeLayoutEl('encoding-popover', { left: 850, right: 1006, top: 20, bottom: 190, width: 156, height: 170 }, false);
+      const customPop = makeLayoutEl('custom-right-pop', { left: 800, right: 1000, top: 10, bottom: 190, width: 200, height: 180 }, true);
+      const optOutPop = makeLayoutEl('optout-right-pop', { left: 800, right: 1000, top: 10, bottom: 190, width: 200, height: 180 }, true);
+      const els = { 'status-bar': statusBar, header, 'encoding-popover': encodingPop, 'custom-right-pop': customPop, 'optout-right-pop': optOutPop };
+      const doc = { documentElement: { style: { setProperty() {} } }, getElementById(id) { return els[id] || null; } };
+      const win = { innerWidth: 1024, innerHeight: 220 };
+      const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null });
+
+      bl.register('encoding-popover', { priority: 20, group: 'right-popover', minHeight: 72, getEl: () => encodingPop, isOpen: () => !encodingPop.classList.contains('hidden'), baseBottom: (lb) => lb + 6 });
+      bl.register('custom-right-pop', { priority: 20, group: 'right-popover', minHeight: 72, getEl: () => customPop, isOpen: () => !customPop.classList.contains('hidden') });
+      bl.register('optout-right-pop', { priority: 20, group: 'right-popover', clampHeight: false, getEl: () => optOutPop, isOpen: () => !optOutPop.classList.contains('hidden') });
+
+      bl.recalculate();
+      // vh=220, baseBottom=30, topSafe=38+8=46 -> maxHeight = 220 - 30 - 46 = 144px
+      assert.strictEqual(encodingPop.style.maxHeight, '144px', 'encoding-popover clamps to 144px at 1024x220');
+      assert.ok(220 - 30 - 144 >= 38, 'encoding-popover top clears #header at 1024x220');
+
+      // Hiding encoding-popover clears inline maxHeight
+      encodingPop.classList.add('hidden');
+      bl.recalculate();
+      assert.strictEqual(encodingPop.style.maxHeight, '', 'hiding encoding-popover clears inline maxHeight');
+
+      // Dynamically registered right-popover clamps by default without allowlist edits
+      customPop.classList.remove('hidden');
+      bl.recalculate();
+      assert.strictEqual(customPop.style.maxHeight, '144px', 'newly registered right-popover clamps by default');
+      customPop.classList.add('hidden');
+      bl.recalculate();
+      assert.strictEqual(customPop.style.maxHeight, '', 'hiding custom right-popover clears inline maxHeight');
+
+      // clampHeight: false opts out of clamping
+      optOutPop.classList.remove('hidden');
+      bl.recalculate();
+      assert.strictEqual(optOutPop.style.maxHeight || '', '', 'clampHeight: false skips maxHeight clamping');
+    }
+
+    // B. #status-overflow-menu with minHeight: 72 above #inline-prompt-bar at 640x300 and 500x280
+    for (const vp of [{ w: 640, h: 300, barH: 86 }, { w: 500, h: 280, barH: 96 }]) {
+      const statusBar = makeLayoutEl('status-bar', { left: 0, right: vp.w, top: vp.h - 24, bottom: vp.h, width: vp.w, height: 24 }, false);
+      const header = makeLayoutEl('header', { left: 0, right: vp.w, top: 0, bottom: 38, width: vp.w, height: 38 }, false);
+      const barTop = vp.h - 40 - vp.barH;
+      const inlineBar = makeLayoutEl('inline-prompt-bar', { left: 16, right: vp.w - 16, top: barTop, bottom: vp.h - 40, width: vp.w - 32, height: vp.barH }, false, ['panel-dock-bottom']);
+      const overflowPop = makeLayoutEl('status-overflow-menu', { left: vp.w - 236, right: vp.w - 8, top: vp.h - 30 - 200, bottom: vp.h - 30, width: 228, height: 200 }, false);
+      const els = { 'status-bar': statusBar, header, 'inline-prompt-bar': inlineBar, 'status-overflow-menu': overflowPop };
+      const doc = { documentElement: { style: { setProperty() {} } }, getElementById(id) { return els[id] || null; } };
+      const win = { innerWidth: vp.w, innerHeight: vp.h };
+      const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null });
+
+      bl.register('status-overflow-menu', { priority: 20, group: 'right-popover', minHeight: 72, getEl: () => overflowPop, isOpen: () => !overflowPop.classList.contains('hidden'), baseBottom: (lb) => lb + 6 });
+      bl.recalculate();
+
+      const expectedBottom = (vp.h - barTop) + 8;
+      const expectedMaxH = Math.max(72, Math.floor(vp.h - expectedBottom - 46));
+      assert.strictEqual(overflowPop.style.bottom, expectedBottom + 'px', `${vp.w}x${vp.h}: status-overflow-menu lifts above #inline-prompt-bar with 0px overlap`);
+      assert.strictEqual(overflowPop.style.maxHeight, expectedMaxH + 'px', `${vp.w}x${vp.h}: status-overflow-menu clamps maxHeight below #header`);
+      assert.ok(barTop - (vp.h - expectedBottom) >= 8, `${vp.w}x${vp.h}: status-overflow-menu clears #inline-prompt-bar`);
+      assert.ok(vp.h - expectedBottom - expectedMaxH >= 46, `${vp.w}x${vp.h}: status-overflow-menu top clears #header`);
+
+      overflowPop.classList.add('hidden');
+      bl.recalculate();
+      assert.strictEqual(overflowPop.style.maxHeight, '', `${vp.w}x${vp.h}: hiding status-overflow-menu clears inline maxHeight`);
+    }
+
+    // C. ChromeOverlay.clampTopPopoverMaxHeight on short (800x280, 1024x240) and wrapped status-bar (320x256) viewports
+    for (const tc of [
+      { label: '800x280', vh: 280, barH: 24, topPx: 44, expected: 204 },
+      { label: '1024x240', vh: 240, barH: 24, topPx: 44, expected: 164 },
+      { label: '320x256 wrapped status-bar', vh: 256, barH: 48, topPx: 44, expected: 156 }
+    ]) {
+      const statusBar = makeLayoutEl('status-bar', { left: 0, right: 320, top: tc.vh - tc.barH, bottom: tc.vh, width: 320, height: tc.barH }, false);
+      const helpMenu = makeLayoutEl('help-menu', { left: 48, right: 312, top: tc.topPx, bottom: tc.topPx + 220, width: 264, height: 220 }, false);
+      const doc = { getElementById(id) { return id === 'status-bar' ? statusBar : null; } };
+      const win = { innerWidth: 320, innerHeight: tc.vh };
+      const clamped = CO.clampTopPopoverMaxHeight(helpMenu, tc.topPx, { doc, win });
+      assert.strictEqual(clamped, tc.expected, `${tc.label}: clampTopPopoverMaxHeight returns ${tc.expected}px`);
+      assert.strictEqual(helpMenu.style.maxHeight, tc.expected + 'px', `${tc.label}: sets inline maxHeight`);
+      assert.ok(tc.topPx + clamped <= tc.vh - tc.barH - 8, `${tc.label}: bottom clears #status-bar by >= 8px`);
+    }
+
+    console.log('PASS: unified popover clamping covers default-on right-popovers, compact minHeight clearance, clampTopPopoverMaxHeight, and close cleanup.');
+  }
+
   console.log('\nAll chrome_overlay tests PASSED!');
 })().catch((err) => {
   console.error(err);

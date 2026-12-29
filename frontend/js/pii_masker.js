@@ -774,6 +774,50 @@
     );
 
     // 3. Merge Layer 1 spans with any external spans (Layer 0 / Layer 2).
+    // Layer 2-only post-processing: safe trailing-boundary trim + narrow tech/quant exclusion.
+    // Never applied to Layer 0/1 rule results; ORD/SKU-style identifiers are intentionally kept.
+    const LAYER2_TECH_TERM_EXCLUDES = new Set([
+      'Mermaid', 'Markdown', 'GitHub', 'GitLab', 'Vulkan', 'Metal',
+      'tokio', 'ONNX', 'Rust', 'llama.cpp', 'CUDA', 'ROCm',
+      'GGUF', 'Safetensors', 'PyTorch', 'TensorFlow',
+      'Docker', 'Kubernetes', 'TypeScript', 'JavaScript', 'Python',
+      'SQLite', 'PostgreSQL', 'Redis', 'Linux', 'Windows', 'macOS'
+    ]);
+    const LAYER2_QUANT_EXCLUDE_RE = /^(?:I?Q\d+(?:_[A-Z0-9]+)*|F16|F32|BF16|FP16|FP32|INT8|INT4)$/;
+    const LAYER2_TRAILING_SUFFIXES = [
+      'の会議室', 'の事務所', 'の本社', 'の支店',
+      'の', 'に', 'へ', 'で', 'は', 'が', 'を', '、', '。', '.', ','
+    ];
+    function postprocessLayer2Span(text, start, end, category) {
+      let s = start;
+      let e = end;
+      let spanStr = text.slice(s, e);
+      const lead = spanStr.match(/^\s+/);
+      if (lead) { s += lead[0].length; spanStr = spanStr.slice(lead[0].length); }
+      const trail = spanStr.match(/\s+$/);
+      if (trail) { e -= trail[0].length; spanStr = spanStr.slice(0, -trail[0].length); }
+      let changed = true;
+      while (changed && spanStr.length > 0) {
+        changed = false;
+        for (let j = 0; j < LAYER2_TRAILING_SUFFIXES.length; j++) {
+          const suf = LAYER2_TRAILING_SUFFIXES[j];
+          if (spanStr.length > suf.length && spanStr.endsWith(suf)) {
+            e -= suf.length;
+            spanStr = spanStr.slice(0, -suf.length);
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (e <= s || !spanStr) return null;
+      if (category === 'id' || category === 'org' || category === 'entity') {
+        if (LAYER2_TECH_TERM_EXCLUDES.has(spanStr) || LAYER2_QUANT_EXCLUDE_RE.test(spanStr)) {
+          return null;
+        }
+      }
+      return { start: s, end: e };
+    }
+
     const allSpans = layer1Spans.slice();
     const minScore = typeof opts.minScore === 'number' ? opts.minScore : null;
     if (Array.isArray(opts.externalSpans)) {
@@ -783,16 +827,25 @@
         if (minScore !== null && typeof ext.score === 'number' && ext.score < minScore) continue;
         const range = resolveExternalSpanRange(input, ext);
         if (!range) continue;
-        const spanText = input.slice(range.start, range.end);
-        const cat = normalizeExternalCategory(ext, spanText);
+        const rawSpanText = input.slice(range.start, range.end);
+        const cat = normalizeExternalCategory(ext, rawSpanText);
         if (!cat) continue;
         const isIrreversible = Boolean(ext.irreversible);
+        const layer = typeof ext.layer === 'number' ? ext.layer : 2;
         if (!isIrreversible && !isCategoryEnabled(enabledCategories, cat)) continue;
+        let start = range.start;
+        let end = range.end;
+        if (layer === 2 && !isIrreversible) {
+          const refined = postprocessLayer2Span(input, start, end, cat);
+          if (!refined) continue;
+          start = refined.start;
+          end = refined.end;
+        }
         allSpans.push({
-          start: range.start,
-          end: range.end,
+          start,
+          end,
           category: cat,
-          layer: typeof ext.layer === 'number' ? ext.layer : 2,
+          layer,
           irreversible: isIrreversible,
           priority: typeof ext.priority === 'number' ? ext.priority : 0
         });
