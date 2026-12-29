@@ -940,7 +940,7 @@
     voiceModeVerbatim: "Verbatim",
     voiceModeHint: "Smart tidies the text; Verbatim keeps every word.",
     voiceVocabularyLabel: "Custom vocabulary:",
-    voiceVocabularyHint: "One term per line (names, jargon). Up to 100 recommended.",
+    voiceVocabularyHint: "One term per line (names, jargon; up to 100). Applied to Gemini multimodal models, cloud refinement, and local Whisper models (other on-device engines do not support custom vocabulary).",
     voicePromptLabel: "Transcription prompt:",
     voicePromptHint: "Used only by models that accept a custom transcription prompt.",
     voiceSystemAudioLabel: "Also record the playback sound (Zoom, video)",

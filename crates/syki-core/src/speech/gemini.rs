@@ -5,6 +5,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::api_host::normalize_api_host;
+use crate::speech::vocabulary::{format_custom_vocabulary_csv, parse_custom_vocabulary};
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 pub const DEFAULT_GEMINI_HOST: &str = "generativelanguage.googleapis.com";
@@ -188,11 +189,34 @@ pub fn build_generate_content_transcription_body(
     let is_dedicated_transcribe = model.contains("transcribe");
     let mut parts = Vec::new();
     if let Some(p) = custom_prompt {
-        parts.push(json!({ "text": p }));
+        if !is_dedicated_transcribe {
+            let vocab = parse_custom_vocabulary(cfg);
+            if !vocab.is_empty() {
+                parts.push(json!({
+                    "text": format!(
+                        "{p}\n\n優先して使用する語彙・固有名詞（表記ゆれを避けて正確に表記してください）: {}",
+                        format_custom_vocabulary_csv(&vocab)
+                    )
+                }));
+            } else {
+                parts.push(json!({ "text": p }));
+            }
+        } else {
+            parts.push(json!({ "text": p }));
+        }
     } else if !is_dedicated_transcribe {
-        parts.push(json!({
-            "text": "この音声を正確に文字起こししてください。前置きや解説は不要です。句読点を含む自然な日本語テキストのみを出力してください。"
-        }));
+        let base_prompt = "この音声を正確に文字起こししてください。前置きや解説は不要です。句読点を含む自然な日本語テキストのみを出力してください。";
+        let vocab = parse_custom_vocabulary(cfg);
+        if !vocab.is_empty() {
+            parts.push(json!({
+                "text": format!(
+                    "{base_prompt}\n\n優先して使用する語彙・固有名詞（表記ゆれを避けて正確に表記してください）: {}",
+                    format_custom_vocabulary_csv(&vocab)
+                )
+            }));
+        } else {
+            parts.push(json!({ "text": base_prompt }));
+        }
     }
     parts.push(json!({
         "inline_data": { "mime_type": mime_clean, "data": clean_b64 }
@@ -403,6 +427,102 @@ mod tests {
             }]
         }));
         assert_eq!(extracted, "結果");
+    }
+
+    #[test]
+    fn generate_content_injects_sanitized_custom_vocabulary_for_general_models_only() {
+        let base = build_generate_content_transcription_body(
+            "gemini-2.5-flash",
+            "BBBB",
+            "audio/webm",
+            &json!({}),
+        );
+        let empty_vocab = build_generate_content_transcription_body(
+            "gemini-2.5-flash",
+            "BBBB",
+            "audio/webm",
+            &json!({"customVocabulary": ["", "   ", "\r\n\t"]}),
+        );
+        assert_eq!(
+            serde_json::to_string(&base).unwrap(),
+            serde_json::to_string(&empty_vocab).unwrap(),
+            "empty/whitespace-only customVocabulary must leave request body byte-for-byte unchanged"
+        );
+
+        let with_vocab = build_generate_content_transcription_body(
+            "gemini-2.5-flash",
+            "BBBB",
+            "audio/webm",
+            &json!({
+                "customVocabulary": ["  syki ", "syki", "山田太郎\n", "BigQuery\x00"]
+            }),
+        );
+        let text = with_vocab["contents"][0]["parts"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("syki, 山田太郎, BigQuery"));
+        assert!(!text.contains('\x00'));
+
+        let with_custom_prompt = build_generate_content_transcription_body(
+            "gemini-2.5-flash",
+            "BBBB",
+            "audio/webm",
+            &json!({
+                "prompt": "Transcribe accurately.",
+                "customVocabulary": ["syki", "WebView2"]
+            }),
+        );
+        let custom_text = with_custom_prompt["contents"][0]["parts"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(custom_text.starts_with("Transcribe accurately."));
+        assert!(custom_text.contains("syki, WebView2"));
+
+        // Dedicated transcribe models must not gain unsupported schema keys.
+        let dedicated_without = build_generate_content_transcription_body(
+            "gemini-transcribe-1",
+            "AAAA",
+            "audio/wav",
+            &json!({"languageCodes": ["ja"], "wordTimestamp": false}),
+        );
+        let dedicated_with = build_generate_content_transcription_body(
+            "gemini-transcribe-1",
+            "AAAA",
+            "audio/wav",
+            &json!({
+                "languageCodes": ["ja"],
+                "wordTimestamp": false,
+                "customVocabulary": ["syki", "BigQuery"]
+            }),
+        );
+        assert_eq!(
+            serde_json::to_string(&dedicated_without).unwrap(),
+            serde_json::to_string(&dedicated_with).unwrap(),
+            "dedicated transcribe model body must not add unsupported schema keys"
+        );
+
+        // Interactions API body must not gain unsupported schema keys.
+        let interactions_without = build_interactions_transcription_body(
+            "models/gemini-3.5-transcribe",
+            "AAAA",
+            "audio/wav",
+            &json!({"mode": "smart", "languageCodes": ["ja"]}),
+        );
+        let interactions_with = build_interactions_transcription_body(
+            "models/gemini-3.5-transcribe",
+            "AAAA",
+            "audio/wav",
+            &json!({
+                "mode": "smart",
+                "languageCodes": ["ja"],
+                "customVocabulary": ["syki", "BigQuery"]
+            }),
+        );
+        assert_eq!(
+            serde_json::to_string(&interactions_without).unwrap(),
+            serde_json::to_string(&interactions_with).unwrap(),
+            "interactions body must not add unsupported schema keys"
+        );
     }
 
     #[test]

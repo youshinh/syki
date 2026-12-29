@@ -38,7 +38,8 @@ use syki_core::speech::refine::{
     parse_voice_refine_request, resolve_refine_protocol, VoiceRefineProtocol, VoiceRefineRequest,
 };
 use syki_core::speech::runner::{
-    build_speech_cpp_args, ensure_wav_input_if_needed as shared_ensure_wav_input_if_needed,
+    build_speech_cpp_args, build_whisper_cli_args,
+    ensure_wav_input_if_needed as shared_ensure_wav_input_if_needed,
     parse_speech_json_output as shared_parse_speech_json_output, prefetch_largest_model_file,
     run_command_with_timeout, SpeechRuntimeLocks, DEFAULT_FFMPEG_TIMEOUT_SECS,
     DEFAULT_LOCAL_STT_TIMEOUT_SECS,
@@ -1741,6 +1742,26 @@ fn ensure_wav_input_if_needed(
     ensure_wav_input_if_needed_with_bin(audio_path, Path::new("ffmpeg"), timeout)
 }
 
+fn build_sherpa_onnx_args(
+    encoder: &Path,
+    decoder: &Path,
+    joiner: &Path,
+    tokens: &Path,
+    sherpa_lang: &str,
+    sherpa_threads: u64,
+    input_path: &Path,
+) -> Vec<std::ffi::OsString> {
+    vec![
+        std::ffi::OsString::from(format!("--encoder={}", encoder.to_string_lossy())),
+        std::ffi::OsString::from(format!("--decoder={}", decoder.to_string_lossy())),
+        std::ffi::OsString::from(format!("--joiner={}", joiner.to_string_lossy())),
+        std::ffi::OsString::from(format!("--tokens={}", tokens.to_string_lossy())),
+        std::ffi::OsString::from(format!("--language={sherpa_lang}")),
+        std::ffi::OsString::from(format!("--num-threads={sherpa_threads}")),
+        input_path.as_os_str().to_os_string(),
+    ]
+}
+
 pub fn transcribe_local_with_config(
     data_dir: &Path,
     audio_path: &Path,
@@ -1813,13 +1834,15 @@ pub fn transcribe_local_with_config(
             .unwrap_or("ja");
         let sherpa_lang = sherpa_language_code(raw_lang);
         let sherpa_threads = if threads > 0 { threads } else { 4 };
-        cmd.arg(format!("--encoder={}", encoder.to_string_lossy()))
-            .arg(format!("--decoder={}", decoder.to_string_lossy()))
-            .arg(format!("--joiner={}", joiner.to_string_lossy()))
-            .arg(format!("--tokens={}", tokens.to_string_lossy()))
-            .arg(format!("--language={sherpa_lang}"))
-            .arg(format!("--num-threads={sherpa_threads}"))
-            .arg(&input_path);
+        cmd.args(build_sherpa_onnx_args(
+            &encoder,
+            &decoder,
+            &joiner,
+            &tokens,
+            sherpa_lang,
+            sherpa_threads,
+            &input_path,
+        ));
     } else if use_speech {
         cmd.args(build_speech_cpp_args(
             &dir,
@@ -1830,18 +1853,13 @@ pub fn transcribe_local_with_config(
             Some("cpu"),
         ));
     } else {
-        cmd.args([
-            "-m",
-            &model_path.to_string_lossy(),
-            "-f",
-            &input_path.to_string_lossy(),
-            "-l",
+        cmd.args(build_whisper_cli_args(
+            &model_path,
+            &input_path,
             lang,
-            "--no-timestamps",
-        ]);
-        if threads > 0 {
-            cmd.arg("-t").arg(threads.to_string());
-        }
+            threads,
+            cfg,
+        ));
     }
 
     let out = execute_local_stt_locked(&mut cmd, stt_timeout)?;
@@ -5593,6 +5611,107 @@ mod tests {
         let local_payload = local_outcome.to_voice_result_payload("req-local", "");
         assert_eq!(local_payload["text"], "ここを箇条書きにして");
         assert_eq!(local_payload["refineApplied"], json!(false));
+        assert_eq!(guard_server.hit_count(), 0);
+        let _ = guard_server.finish();
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn local_runner_args_apply_custom_vocabulary_only_to_whisper_cli() {
+        let model = Path::new("ggml-large-v3-turbo.bin");
+        let input = Path::new("clip.wav");
+
+        // 1. whisper-cli.exe receives --prompt with sanitized terms when configured.
+        let vocab_cfg = json!({
+            "customVocabulary": ["  syki ", "syki", "山田太郎\n", "BigQuery\x00"]
+        });
+        let whisper_with_vocab: Vec<String> =
+            build_whisper_cli_args(model, input, "ja", 4, &vocab_cfg)
+                .into_iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
+        assert!(whisper_with_vocab.contains(&"--prompt".to_string()));
+        assert!(whisper_with_vocab.contains(&"syki, 山田太郎, BigQuery".to_string()));
+
+        // 2. whisper-cli.exe omits --prompt when vocabulary is empty or whitespace-only.
+        let empty_cfg = json!({ "customVocabulary": ["", "   ", "\r\n"] });
+        let whisper_empty: Vec<String> = build_whisper_cli_args(model, input, "ja", 4, &empty_cfg)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert!(!whisper_empty.contains(&"--prompt".to_string()));
+
+        // 3. sherpa-onnx and speech.cpp do not emit unsupported vocabulary flags.
+        let sherpa_args: Vec<String> = build_sherpa_onnx_args(
+            Path::new("encoder.int8.onnx"),
+            Path::new("decoder.int8.onnx"),
+            Path::new("joiner.int8.onnx"),
+            Path::new("tokens.txt"),
+            "ja",
+            4,
+            input,
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        assert!(!sherpa_args
+            .iter()
+            .any(|a| a.starts_with("--prompt") || a.contains("vocab")));
+
+        let speech_args: Vec<String> = build_speech_cpp_args(
+            Path::new("."),
+            "haas-ja-v1.5-q8_0",
+            Path::new("Haas-629M-ja-v1.5-Q8_0.gguf"),
+            input,
+            &vocab_cfg,
+            Some("cpu"),
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        assert!(!speech_args
+            .iter()
+            .any(|a| a == "--prompt" || a.contains("vocab")));
+    }
+
+    #[test]
+    fn cloud_refinement_forwards_custom_vocabulary_and_skips_local_engines() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-win-vocab-refine-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let server = MockHttpServer::one_shot(MockHttpResponse::json(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":"syki と BigQuery"}]}}]}"#,
+        ));
+        let cfg = json!({
+            "baseUrl": server.base_url(),
+            "refine": { "enabled": true, "model": "gemini-flash-lite-latest", "timeoutSec": 5 },
+            "refineContext": { "line": "", "selection": "" },
+            "customVocabulary": ["  syki ", "BigQuery\n"]
+        });
+        let mut outcome = TranscriptionOutcome::success("しき と びっぐくえり");
+        apply_cloud_refinement_to_outcome(&data_dir, &cfg, &mut outcome);
+        assert!(outcome.refine_applied);
+        assert_eq!(outcome.text, "syki と BigQuery");
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
+        assert!(captured[0].body().contains("syki, BigQuery"));
+
+        let guard_server = MockHttpServer::zero_hit_guard();
+        let local_cfg = json!({
+            "engine": "whisper-local",
+            "baseUrl": guard_server.base_url(),
+            "refine": { "enabled": true, "model": "gemini-flash-lite-latest", "timeoutSec": 5 },
+            "customVocabulary": ["syki", "BigQuery"]
+        });
+        let mut local_outcome = TranscriptionOutcome::success("しき");
+        apply_cloud_refinement_to_outcome(&data_dir, &local_cfg, &mut local_outcome);
+        assert!(!local_outcome.refine_applied);
         assert_eq!(guard_server.hit_count(), 0);
         let _ = guard_server.finish();
 

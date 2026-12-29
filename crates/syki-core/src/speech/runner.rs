@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::speech::temp_file::TempFileGuard;
+use crate::speech::vocabulary::{format_custom_vocabulary_csv, parse_custom_vocabulary};
 
 static TRANSCODE_WORK_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 const MAX_WORK_DIR_ATTEMPTS: usize = 32;
@@ -195,6 +196,38 @@ pub fn build_speech_cpp_args(
         args.push(OsString::from(threads.to_string()));
     }
     args.push(input_path.as_os_str().to_os_string());
+    args
+}
+
+/// Builds the CLI argument vector for `whisper-cli.exe` (whisper.cpp).
+///
+/// Appends `--prompt <csv>` when `customVocabulary` contains sanitized terms,
+/// and omits `--prompt` when empty.
+pub fn build_whisper_cli_args(
+    model_path: &Path,
+    input_path: &Path,
+    lang: &str,
+    threads: u64,
+    cfg: &Value,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        OsString::from("-m"),
+        model_path.as_os_str().to_os_string(),
+        OsString::from("-f"),
+        input_path.as_os_str().to_os_string(),
+        OsString::from("-l"),
+        OsString::from(lang),
+        OsString::from("--no-timestamps"),
+    ];
+    if threads > 0 {
+        args.push(OsString::from("-t"));
+        args.push(OsString::from(threads.to_string()));
+    }
+    let vocab = parse_custom_vocabulary(cfg);
+    if !vocab.is_empty() {
+        args.push(OsString::from("--prompt"));
+        args.push(OsString::from(format_custom_vocabulary_csv(&vocab)));
+    }
     args
 }
 
@@ -616,6 +649,89 @@ mod tests {
                 .map(|s| s.to_string_lossy().into_owned())
                 .collect();
         assert!(!mac_args.contains(&"--device".to_string()));
+    }
+
+    #[test]
+    fn build_speech_cpp_args_does_not_emit_unsupported_vocabulary_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("Haas-629M-ja-v1.5-Q8_0.gguf");
+        let input = dir.path().join("in.wav");
+        let cfg = json!({
+            "customVocabulary": ["syki", "山田太郎", "BigQuery"],
+            "whisper": { "threads": 2 }
+        });
+
+        for device in [Some("cpu"), None] {
+            let args: Vec<String> = build_speech_cpp_args(
+                dir.path(),
+                "haas-ja-v1.5-q8_0",
+                &model,
+                &input,
+                &cfg,
+                device,
+            )
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+            assert!(!args.iter().any(|a| a == "--prompt" || a.contains("vocab")));
+        }
+    }
+
+    #[test]
+    fn build_whisper_cli_args_passes_prompt_only_when_vocabulary_is_non_empty() {
+        let model = Path::new("ggml-model.bin");
+        let input = Path::new("clip.wav");
+
+        let empty_args: Vec<String> = build_whisper_cli_args(
+            model,
+            input,
+            "ja",
+            4,
+            &json!({"customVocabulary": ["", "   ", "\r\n"]}),
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        assert!(!empty_args.contains(&"--prompt".to_string()));
+        assert_eq!(
+            empty_args,
+            vec![
+                "-m",
+                "ggml-model.bin",
+                "-f",
+                "clip.wav",
+                "-l",
+                "ja",
+                "--no-timestamps",
+                "-t",
+                "4"
+            ]
+        );
+
+        let vocab_args: Vec<String> = build_whisper_cli_args(
+            model,
+            input,
+            "ja",
+            0,
+            &json!({"customVocabulary": ["  syki ", "syki", "山田太郎\n", "BigQuery\x00"]}),
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        assert_eq!(
+            vocab_args,
+            vec![
+                "-m",
+                "ggml-model.bin",
+                "-f",
+                "clip.wav",
+                "-l",
+                "ja",
+                "--no-timestamps",
+                "--prompt",
+                "syki, 山田太郎, BigQuery"
+            ]
+        );
     }
 
     #[test]

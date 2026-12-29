@@ -10,4 +10,5 @@ pub mod refine;
 pub mod runner;
 pub mod temp_file;
 pub mod validation;
+pub mod vocabulary;
 pub mod voice_cache;
