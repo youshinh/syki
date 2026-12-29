@@ -1479,7 +1479,6 @@ mod mac {
             | "updateQuickCaptureShortcut"
             | "setIMEMode"
             | "cancelCommandFilter"
-            | "cancelGhostInstall"
             | "cancelPiiFilterInstall"
             | "printPreviewClose"
             | "abortMeetingRecording"
