@@ -67,6 +67,91 @@ function isHidden(el, mode) {
   return mode === 'classList' ? el.classList.contains('hidden') : Boolean(el.hidden);
 }
 
+function makeSingleElements(opts = {}) {
+  const els = {
+    status: 'm-status',
+    installBtn: 'm-install',
+    cancelBtn: 'm-cancel',
+    removeBtn: 'm-remove',
+    feedback: 'm-feedback',
+  };
+  if (opts.useBtn) els.useBtn = 'm-use';
+  if (opts.progress !== false) els.progress = 'm-progress';
+  return els;
+}
+
+function makeSingleRpc(opts = {}) {
+  const rpc = {
+    getStatus: 'getStatus',
+    install: 'installAsync',
+    cancel: 'cancelInstall',
+  };
+  if (opts.remove !== false) rpc.remove = 'removeModel';
+  return rpc;
+}
+
+function createCascadeFixture(opts = {}) {
+  const env = createTestEnv('classList');
+  const initialClasses = opts.initialClasses || {};
+  const addCascadeEl = (id, tag = 'div', classes = []) => {
+    const el = createMockNode(tag, env.doc, { id, classes });
+    env.byId.set(id, el);
+    return el;
+  };
+  const cls = (key, fallback) => (Object.prototype.hasOwnProperty.call(initialClasses, key) ? initialClasses[key] : fallback);
+  const cEls = {
+    box: addCascadeEl('cascade-models-box', 'div', cls('box', ['hidden'])),
+    toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
+    fastStatus: addCascadeEl('cascade-fast-status', 'span'),
+    strongStatus: addCascadeEl('cascade-strong-status', 'span'),
+    missingGuide: addCascadeEl('cascade-missing-guide', 'div', cls('missingGuide', ['hidden'])),
+    dlStatus: addCascadeEl('cascade-dl-status', 'div', cls('dlStatus', ['hidden'])),
+    progress: addCascadeEl('cascade-dl-progress', 'progress', cls('progress', ['hidden'])),
+    actions: addCascadeEl('cascade-dl-actions', 'div', cls('actions', ['hidden'])),
+    installBtn: addCascadeEl('btn-cascade-install-missing', 'button', cls('installBtn', ['hidden'])),
+    cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', cls('cancelBtn', ['hidden'])),
+    feedback: addCascadeEl('cascade-local-feedback', 'div', cls('feedback', ['model-lifecycle-feedback', 'hidden'])),
+  };
+  const elements = {
+    box: 'cascade-models-box',
+    toggle: 'cfg-cascade-enabled',
+    fastStatus: 'cascade-fast-status',
+    strongStatus: 'cascade-strong-status',
+    missingGuide: 'cascade-missing-guide',
+    dlStatus: 'cascade-dl-status',
+    progress: 'cascade-dl-progress',
+    actions: 'cascade-dl-actions',
+    installBtn: 'btn-cascade-install-missing',
+    cancelBtn: 'btn-cascade-cancel',
+    feedback: 'cascade-local-feedback',
+  };
+  if (opts.withStrongSelect) {
+    cEls.strongSelect = addCascadeEl('cfg-cascade-strong-model', 'select');
+    cEls.strongLabel = addCascadeEl('cascade-strong-model-label', 'span');
+    elements.strongSelect = 'cfg-cascade-strong-model';
+    elements.strongLabel = 'cascade-strong-model-label';
+  }
+  if (opts.attachActionTree) {
+    cEls.actions.appendChild(cEls.installBtn);
+    cEls.actions.appendChild(cEls.cancelBtn);
+    cEls.box.appendChild(cEls.actions);
+  }
+  cEls.toggle.checked = Boolean(opts.toggleChecked);
+  return {
+    env,
+    cEls,
+    elements,
+    addCascadeEl,
+    createController(backend, specOverrides = {}, depOverrides = {}, lang = 'en') {
+      const deps = Object.assign(env.makeDeps(backend, lang), depOverrides);
+      return LocalModelController.createCascadeModelController(
+        Object.assign({ elements }, specOverrides),
+        deps
+      );
+    },
+  };
+}
+
 (async () => {
   // 0. Public API check
   {
@@ -102,21 +187,8 @@ function isHidden(el, mode) {
       standbyKey: 'decisionStandby',
       removeName: 'syki-decision v2',
       removedToastKey: 'decisionRemoved',
-      elements: {
-        status: 'm-status',
-        installBtn: 'm-install',
-        useBtn: 'm-use',
-        cancelBtn: 'm-cancel',
-        removeBtn: 'm-remove',
-        progress: 'm-progress',
-        feedback: 'm-feedback',
-      },
-      rpc: {
-        getStatus: 'getStatus',
-        install: 'installAsync',
-        cancel: 'cancelInstall',
-        remove: 'removeModel',
-      },
+      elements: makeSingleElements({ useBtn: true }),
+      rpc: makeSingleRpc(),
       isActivePreset: () => activePreset,
       onDone: async (_els, { tr, showToast }) => {
         doneCalls++;
@@ -219,19 +291,8 @@ function isHidden(el, mode) {
       removeName: 'syki-filter',
       canceledStatusKey: 'piiFilterStatusCanceled',
       preparingKey: 'piiFilterStatusDownloading',
-      elements: {
-        status: 'm-status',
-        installBtn: 'm-install',
-        cancelBtn: 'm-cancel',
-        removeBtn: 'm-remove',
-        feedback: 'm-feedback',
-      },
-      rpc: {
-        getStatus: 'getStatus',
-        install: 'installAsync',
-        cancel: 'cancelInstall',
-        remove: 'removeModel',
-      },
+      elements: makeSingleElements({ progress: false }),
+      rpc: makeSingleRpc(),
       applyStatus: (st, els, { preserveStatus, setVisible }) => {
         setVisible(els.cancelBtn, false);
         setVisible(els.installBtn, !st.available);
@@ -309,19 +370,8 @@ function isHidden(el, mode) {
       visibilityMode: 'classList',
       reqIdPrefix: 'pii_',
       doneState: 'done',
-      elements: {
-        status: 'm-status',
-        installBtn: 'm-install',
-        cancelBtn: 'm-cancel',
-        removeBtn: 'm-remove',
-        progress: 'm-progress',
-        feedback: 'm-feedback',
-      },
-      rpc: {
-        getStatus: 'getStatus',
-        install: 'installAsync',
-        cancel: 'cancelInstall',
-      },
+      elements: makeSingleElements(),
+      rpc: makeSingleRpc({ remove: false }),
       onProgressRendered: (_els, info) => {
         renderedEvents.push({ stage: info.stage, pct: info.pct, label: info.label, text: info.text });
       },
@@ -398,20 +448,8 @@ function isHidden(el, mode) {
     const ctrl = LocalModelController.createLocalModelController({
       visibilityMode: 'hidden',
       reqIdPrefix: 'err_',
-      elements: {
-        status: 'm-status',
-        installBtn: 'm-install',
-        cancelBtn: 'm-cancel',
-        removeBtn: 'm-remove',
-        progress: 'm-progress',
-        feedback: 'm-feedback',
-      },
-      rpc: {
-        getStatus: 'getStatus',
-        install: 'installAsync',
-        cancel: 'cancelInstall',
-        remove: 'removeModel',
-      },
+      elements: makeSingleElements(),
+      rpc: makeSingleRpc(),
     }, env.makeDeps(backend));
 
     await ctrl.startInstall();
@@ -440,26 +478,7 @@ function isHidden(el, mode) {
   // 5. createCascadeModelController: two-model status badges, missing-model guidance, and button labels (JA & EN)
   for (const lang of ['ja', 'en']) {
     const tr = makeT(lang);
-    const env = createTestEnv('classList');
-    const addCascadeEl = (id, tag = 'div', classes = []) => {
-      const el = createMockNode(tag, env.doc, { id, classes });
-      env.byId.set(id, el);
-      return el;
-    };
-    const cEls = {
-      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
-      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
-      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
-      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
-      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
-      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
-      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
-      actions: addCascadeEl('cascade-dl-actions', 'div', ['hidden']),
-      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
-      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
-      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
-    };
-    cEls.toggle.checked = false;
+    const { cEls, createController } = createCascadeFixture({ toggleChecked: false });
 
     let status = { runtimeInstalled: false, v8MiniInstalled: false, v8_2Installed: false, installing: false };
     const backend = {
@@ -467,22 +486,7 @@ function isHidden(el, mode) {
       installLiteAsync: async () => {},
       cancelLiteInstall: async () => {},
     };
-    const ctrl = LocalModelController.createCascadeModelController({
-      elements: {
-        box: 'cascade-models-box',
-        toggle: 'cfg-cascade-enabled',
-        fastStatus: 'cascade-fast-status',
-        strongStatus: 'cascade-strong-status',
-        missingGuide: 'cascade-missing-guide',
-        dlStatus: 'cascade-dl-status',
-        progress: 'cascade-dl-progress',
-        actions: 'cascade-dl-actions',
-        installBtn: 'btn-cascade-install-missing',
-        cancelBtn: 'btn-cascade-cancel',
-        feedback: 'cascade-local-feedback',
-      },
-      nextStepDelayMs: 0,
-    }, env.makeDeps(backend, lang));
+    const ctrl = createController(backend, { nextStepDelayMs: 0 }, {}, lang);
     ctrl.bindButtons();
 
     // Case A: Both missing, toggle OFF -> box hidden, button shown (both local models), missing guide hidden
@@ -531,26 +535,7 @@ function isHidden(el, mode) {
 
   // 6. createCascadeModelController: sequential two-model download (2B -> 4B), progress, cancel, and error retry
   {
-    const env = createTestEnv('classList');
-    const addCascadeEl = (id, tag = 'div', classes = []) => {
-      const el = createMockNode(tag, env.doc, { id, classes });
-      env.byId.set(id, el);
-      return el;
-    };
-    const cEls = {
-      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
-      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
-      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
-      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
-      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
-      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
-      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
-      actions: addCascadeEl('cascade-dl-actions', 'div', ['hidden']),
-      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
-      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
-      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
-    };
-    cEls.toggle.checked = true;
+    const { env, cEls, createController } = createCascadeFixture({ toggleChecked: true });
 
     let status = { runtimeInstalled: false, v8MiniInstalled: false, v8_2Installed: false, installing: false };
     const installCalls = [];
@@ -563,26 +548,15 @@ function isHidden(el, mode) {
       },
       cancelLiteInstall: async () => { cancelCalls++; },
     };
-    const deps = Object.assign(env.makeDeps(backend, 'ja'), {
-      scheduleNext: (fn) => fn(),
-    });
-    const ctrl = LocalModelController.createCascadeModelController({
-      elements: {
-        box: 'cascade-models-box',
-        toggle: 'cfg-cascade-enabled',
-        fastStatus: 'cascade-fast-status',
-        strongStatus: 'cascade-strong-status',
-        missingGuide: 'cascade-missing-guide',
-        dlStatus: 'cascade-dl-status',
-        progress: 'cascade-dl-progress',
-        actions: 'cascade-dl-actions',
-        installBtn: 'btn-cascade-install-missing',
-        cancelBtn: 'btn-cascade-cancel',
-        feedback: 'cascade-local-feedback',
+    const ctrl = createController(
+      backend,
+      {
+        getHfToken: () => 'hf_test_token',
+        onAfterChange: () => { afterChangeCalls++; },
       },
-      getHfToken: () => 'hf_test_token',
-      onAfterChange: () => { afterChangeCalls++; },
-    }, deps);
+      { scheduleNext: (fn) => fn() },
+      'ja'
+    );
     ctrl.bindButtons();
 
     env.setNow(5000);
@@ -619,7 +593,7 @@ function isHidden(el, mode) {
     await ctrl.onInstallEvent('cascade_5000_0', 'done', 'completed', 1, 1, '');
     assert.strictEqual(cEls.fastStatus.classList.contains('is-installed'), true, '2B badge flips to installed after step 1');
     assert.strictEqual(installCalls.length, 2);
-    assert.deepStrictEqual(installCalls[1], { reqId: 'cascade_6000_1', model: 'syki-lite-v8.2', hfToken: 'hf_test_token' });
+    assert.deepStrictEqual(installCalls[1], { reqId: 'cascade_6000_1', model: 'syki-lite-v8.4', hfToken: 'hf_test_token' });
     assert.ok(cEls.dlStatus.textContent.includes('(2/2)'), 'step 2/2 preparing shown');
 
     // Progress on step 2 (50%) -> overallPct = 75%
@@ -671,26 +645,7 @@ function isHidden(el, mode) {
 
   // 6a. createCascadeModelController: canceling during the 80ms inter-step timer gap resets downloading state and aborts step 2
   {
-    const env = createTestEnv('classList');
-    const addCascadeEl = (id, tag = 'div', classes = []) => {
-      const el = createMockNode(tag, env.doc, { id, classes });
-      env.byId.set(id, el);
-      return el;
-    };
-    const cEls = {
-      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
-      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
-      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
-      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
-      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
-      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
-      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
-      actions: addCascadeEl('cascade-dl-actions', 'div', ['hidden']),
-      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
-      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
-      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
-    };
-    cEls.toggle.checked = true;
+    const { env, cEls, createController } = createCascadeFixture({ toggleChecked: true });
 
     let status = { runtimeInstalled: false, v8MiniInstalled: false, v8_2Installed: false, installing: false };
     const installCalls = [];
@@ -706,24 +661,11 @@ function isHidden(el, mode) {
     };
 
     // Real 80ms inter-step timer (no scheduleNext override)
-    const ctrl = LocalModelController.createCascadeModelController({
+    const ctrl = createController(backend, {
       nextStepDelayMs: 80,
-      elements: {
-        box: 'cascade-models-box',
-        toggle: 'cfg-cascade-enabled',
-        fastStatus: 'cascade-fast-status',
-        strongStatus: 'cascade-strong-status',
-        missingGuide: 'cascade-missing-guide',
-        dlStatus: 'cascade-dl-status',
-        progress: 'cascade-dl-progress',
-        actions: 'cascade-dl-actions',
-        installBtn: 'btn-cascade-install-missing',
-        cancelBtn: 'btn-cascade-cancel',
-        feedback: 'cascade-local-feedback',
-      },
       onDownloadingChanged: (active) => { downloadingEvents.push(Boolean(active)); },
       onAfterChange: () => { afterChangeCalls++; },
-    }, env.makeDeps(backend, 'en'));
+    }, {}, 'en');
 
     env.setNow(10000);
     await ctrl.refresh();
@@ -759,44 +701,20 @@ function isHidden(el, mode) {
 
   // 6b. createCascadeModelController: missing-backend fallback clears Checking... badges and hides guide/actions
   {
-    const env = createTestEnv('classList');
-    const addCascadeEl = (id, tag = 'div', classes = []) => {
-      const el = createMockNode(tag, env.doc, { id, classes });
-      env.byId.set(id, el);
-      return el;
-    };
-    const cEls = {
-      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
-      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
-      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
-      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
-      missingGuide: addCascadeEl('cascade-missing-guide', 'div'),
-      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
-      progress: addCascadeEl('cascade-dl-progress', 'progress'),
-      actions: addCascadeEl('cascade-dl-actions', 'div'),
-      installBtn: addCascadeEl('btn-cascade-install-missing', 'button'),
-      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button'),
-      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
-    };
+    const { cEls, createController } = createCascadeFixture({
+      toggleChecked: false,
+      initialClasses: {
+        missingGuide: [],
+        progress: [],
+        actions: [],
+        installBtn: [],
+        cancelBtn: [],
+      },
+    });
     cEls.fastStatus.textContent = 'Checking...';
     cEls.strongStatus.textContent = 'Checking...';
-    cEls.toggle.checked = false;
 
-    const ctrl = LocalModelController.createCascadeModelController({
-      elements: {
-        box: 'cascade-models-box',
-        toggle: 'cfg-cascade-enabled',
-        fastStatus: 'cascade-fast-status',
-        strongStatus: 'cascade-strong-status',
-        missingGuide: 'cascade-missing-guide',
-        dlStatus: 'cascade-dl-status',
-        progress: 'cascade-dl-progress',
-        actions: 'cascade-dl-actions',
-        installBtn: 'btn-cascade-install-missing',
-        cancelBtn: 'btn-cascade-cancel',
-        feedback: 'cascade-local-feedback',
-      },
-    }, env.makeDeps({}, 'en'));
+    const ctrl = createController({}, {}, {}, 'en');
     ctrl.bindButtons();
 
     await ctrl.refresh();
@@ -823,28 +741,10 @@ function isHidden(el, mode) {
 
   // 6c. createCascadeModelController: optimistic strong badge updates when syki-small completes mid-queue
   {
-    const env = createTestEnv('classList');
-    const addCascadeEl = (id, tag = 'div', classes = []) => {
-      const el = createMockNode(tag, env.doc, { id, classes });
-      env.byId.set(id, el);
-      return el;
-    };
-    const cEls = {
-      box: addCascadeEl('cascade-models-box', 'div', ['hidden']),
-      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
-      strongSelect: addCascadeEl('cfg-cascade-strong-model', 'select'),
-      strongLabel: addCascadeEl('cascade-strong-model-label', 'span'),
-      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
-      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
-      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
-      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
-      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
-      actions: addCascadeEl('cascade-dl-actions', 'div', ['hidden']),
-      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', ['hidden']),
-      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
-      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
-    };
-    cEls.toggle.checked = true;
+    const { env, cEls, createController } = createCascadeFixture({
+      toggleChecked: true,
+      withStrongSelect: true,
+    });
     cEls.strongSelect.value = 'syki-small';
 
     let status = {
@@ -864,26 +764,7 @@ function isHidden(el, mode) {
       },
       cancelLiteInstall: async () => {},
     };
-    const deps = Object.assign(env.makeDeps(backend, 'en'), {
-      scheduleNext: (fn) => fn(),
-    });
-    const ctrl = LocalModelController.createCascadeModelController({
-      elements: {
-        box: 'cascade-models-box',
-        toggle: 'cfg-cascade-enabled',
-        strongSelect: 'cfg-cascade-strong-model',
-        strongLabel: 'cascade-strong-model-label',
-        fastStatus: 'cascade-fast-status',
-        strongStatus: 'cascade-strong-status',
-        missingGuide: 'cascade-missing-guide',
-        dlStatus: 'cascade-dl-status',
-        progress: 'cascade-dl-progress',
-        actions: 'cascade-dl-actions',
-        installBtn: 'btn-cascade-install-missing',
-        cancelBtn: 'btn-cascade-cancel',
-        feedback: 'cascade-local-feedback',
-      },
-    }, deps);
+    const ctrl = createController(backend, {}, { scheduleNext: (fn) => fn() }, 'en');
     ctrl.bindButtons();
 
     env.setNow(10000);
@@ -1011,21 +892,8 @@ function isHidden(el, mode) {
       visibilityMode: 'hidden',
       reqIdPrefix: 'ghost_',
       doneState: 'done',
-      elements: {
-        status: 'm-status',
-        installBtn: 'm-install',
-        useBtn: 'm-use',
-        cancelBtn: 'm-cancel',
-        removeBtn: 'm-remove',
-        progress: 'm-progress',
-        feedback: 'm-feedback',
-      },
-      rpc: {
-        getStatus: 'getStatus',
-        install: 'installAsync',
-        cancel: 'cancelInstall',
-        remove: 'removeModel',
-      },
+      elements: makeSingleElements({ useBtn: true }),
+      rpc: makeSingleRpc(),
       isActivePreset: () => activePreset,
       onUse: async (_els, { refresh }) => {
         activePreset = true;
@@ -1112,19 +980,8 @@ function isHidden(el, mode) {
       hideInstallWhileDownloading: false,
       reqIdPrefix: 'lite_',
       doneState: 'completed',
-      elements: {
-        status: 'm-status',
-        installBtn: 'm-install',
-        cancelBtn: 'm-cancel',
-        removeBtn: 'm-remove',
-        progress: 'm-progress',
-        feedback: 'm-feedback',
-      },
-      rpc: {
-        getStatus: 'getStatus',
-        install: 'installAsync',
-        cancel: 'cancelInstall',
-      },
+      elements: makeSingleElements(),
+      rpc: makeSingleRpc({ remove: false }),
       beforeRefresh(els, { downloading, setVisible }) {
         if (els.installBtn) els.installBtn.disabled = downloading;
         setVisible(els.cancelBtn, downloading);
@@ -1178,19 +1035,8 @@ function isHidden(el, mode) {
       visibilityMode: 'classList',
       reqIdPrefix: 'diagram_',
       doneState: 'completed',
-      elements: {
-        status: 'm-status',
-        installBtn: 'm-install',
-        cancelBtn: 'm-cancel',
-        removeBtn: 'm-remove',
-        progress: 'm-progress',
-        feedback: 'm-feedback',
-      },
-      rpc: {
-        getStatus: 'getStatus',
-        install: 'installAsync',
-        cancel: 'cancelInstall',
-      },
+      elements: makeSingleElements(),
+      rpc: makeSingleRpc({ remove: false }),
       beforeRefresh(els, { downloading, setVisible }) {
         if (downloading) return false;
         setVisible(els.cancelBtn, false);
@@ -1234,18 +1080,8 @@ function isHidden(el, mode) {
       visibilityMode: 'classList',
       reqIdPrefix: 'pii_',
       doneState: 'done',
-      elements: {
-        status: 'm-status',
-        installBtn: 'm-install',
-        cancelBtn: 'm-cancel',
-        removeBtn: 'm-remove',
-        feedback: 'm-feedback',
-      },
-      rpc: {
-        getStatus: 'getStatus',
-        install: 'installAsync',
-        cancel: 'cancelInstall',
-      },
+      elements: makeSingleElements({ progress: false }),
+      rpc: makeSingleRpc({ remove: false }),
       getSectionFallbackFocus: () => [pFallback],
       applyStatus(st, els, { setVisible }) {
         setVisible(els.cancelBtn, false);
@@ -1293,30 +1129,16 @@ function isHidden(el, mode) {
 
   // 10. createCascadeModelController focus handoff (install -> cancel -> 2B+4B completion -> #cfg-cascade-enabled) + non-stealing guard
   {
-    const env = createTestEnv('classList');
-    const addCascadeEl = (id, tag = 'div', classes = []) => {
-      const el = createMockNode(tag, env.doc, { id, classes });
-      env.byId.set(id, el);
-      return el;
-    };
-    const cEls = {
-      box: addCascadeEl('cascade-models-box', 'div', []),
-      toggle: addCascadeEl('cfg-cascade-enabled', 'input'),
-      fastStatus: addCascadeEl('cascade-fast-status', 'span'),
-      strongStatus: addCascadeEl('cascade-strong-status', 'span'),
-      missingGuide: addCascadeEl('cascade-missing-guide', 'div', ['hidden']),
-      dlStatus: addCascadeEl('cascade-dl-status', 'div', ['hidden']),
-      progress: addCascadeEl('cascade-dl-progress', 'progress', ['hidden']),
-      actions: addCascadeEl('cascade-dl-actions', 'div', []),
-      installBtn: addCascadeEl('btn-cascade-install-missing', 'button', []),
-      cancelBtn: addCascadeEl('btn-cascade-cancel', 'button', ['hidden']),
-      feedback: addCascadeEl('cascade-local-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
-      unrelated: addCascadeEl('cfg-api-key', 'input'),
-    };
-    cEls.actions.appendChild(cEls.installBtn);
-    cEls.actions.appendChild(cEls.cancelBtn);
-    cEls.box.appendChild(cEls.actions);
-    cEls.toggle.checked = true;
+    const { env, cEls, addCascadeEl, createController } = createCascadeFixture({
+      toggleChecked: true,
+      attachActionTree: true,
+      initialClasses: {
+        box: [],
+        actions: [],
+        installBtn: [],
+      },
+    });
+    cEls.unrelated = addCascadeEl('cfg-api-key', 'input');
 
     let status = { runtimeInstalled: false, v8MiniInstalled: false, v8_2Installed: false, installing: false };
     const backend = {
@@ -1324,24 +1146,7 @@ function isHidden(el, mode) {
       installLiteAsync: async () => {},
       cancelLiteInstall: async () => {},
     };
-    const deps = Object.assign(env.makeDeps(backend, 'en'), {
-      scheduleNext: (fn) => fn(),
-    });
-    const ctrl = LocalModelController.createCascadeModelController({
-      elements: {
-        box: 'cascade-models-box',
-        toggle: 'cfg-cascade-enabled',
-        fastStatus: 'cascade-fast-status',
-        strongStatus: 'cascade-strong-status',
-        missingGuide: 'cascade-missing-guide',
-        dlStatus: 'cascade-dl-status',
-        progress: 'cascade-dl-progress',
-        actions: 'cascade-dl-actions',
-        installBtn: 'btn-cascade-install-missing',
-        cancelBtn: 'btn-cascade-cancel',
-        feedback: 'cascade-local-feedback',
-      },
-    }, deps);
+    const ctrl = createController(backend, {}, { scheduleNext: (fn) => fn() }, 'en');
     ctrl.bindButtons();
     await ctrl.refresh();
 

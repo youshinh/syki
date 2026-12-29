@@ -18,19 +18,148 @@
     return p && typeof p.defaultTranslate === 'function' ? p.defaultTranslate(key, params) : String(key || '');
   }
 
-  let cachedNodeA11y = null;
-
   function resolveA11y(method) {
-    if (global && global.A11y && (!method || typeof global.A11y[method] === 'function')) return global.A11y;
-    if (!cachedNodeA11y && typeof require === 'function') {
-      const prevA11y = global ? global.A11y : undefined;
+    if (global && global.ModelLifecycle && typeof global.ModelLifecycle.resolveA11y === 'function') {
+      return global.ModelLifecycle.resolveA11y(method);
+    }
+    if (global && global.A11y && (!method || typeof global.A11y[method] === 'function')) {
+      return global.A11y;
+    }
+    if (typeof require === 'function') {
+      const prevML = global ? global.ModelLifecycle : undefined;
       try {
-        cachedNodeA11y = require('./a11y.js');
+        const ml = require('./model_lifecycle.js');
+        if (ml && typeof ml.resolveA11y === 'function') {
+          return ml.resolveA11y(method);
+        }
       } catch (_) { /* ignore */ } finally {
-        if (global && prevA11y !== undefined) global.A11y = prevA11y;
+        if (global && prevML !== undefined) global.ModelLifecycle = prevML;
       }
     }
-    return cachedNodeA11y;
+    return null;
+  }
+
+  function resolveInstallProgress(stage, done, total) {
+    const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
+    const stageKey = stage === 'runtime'
+      ? 'localStageRuntime'
+      : (stage === 'metadata' ? 'localStageMetadata' : 'localStageModel');
+    return { pct, stageKey };
+  }
+
+  function createControllerRuntime(opts) {
+    const d = (opts && opts.deps) || {};
+    const feedbackId = opts && opts.feedbackId;
+    const visibilityMode = (opts && opts.visibilityMode) || 'hidden';
+    const getFallbackFocus = opts && opts.getFallbackFocus;
+
+    function getDoc() {
+      if (typeof d.getDocument === 'function') return d.getDocument();
+      if (d.doc) return d.doc;
+      return typeof document !== 'undefined' ? document : null;
+    }
+
+    function getEl(id) {
+      if (!id) return null;
+      if (typeof d.getElementById === 'function') return d.getElementById(id);
+      const doc = getDoc();
+      return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
+    }
+
+    function getBackend() {
+      if (typeof d.getBackend === 'function') return d.getBackend();
+      if (d.backend) return d.backend;
+      return global && global.backend ? global.backend : null;
+    }
+
+    function getModelLifecycle() {
+      if (typeof d.getModelLifecycle === 'function') return d.getModelLifecycle();
+      if (d.modelLifecycle) return d.modelLifecycle;
+      return global && global.ModelLifecycle ? global.ModelLifecycle : null;
+    }
+
+    function tr(key, params) {
+      if (typeof d.t === 'function') return d.t(key, params);
+      return defaultTranslate(key, params);
+    }
+
+    function setVisible(el, visible) {
+      if (!el) return;
+      if (visibilityMode === 'classList') {
+        if (el.classList && typeof el.classList.toggle === 'function') {
+          el.classList.toggle('hidden', !visible);
+        }
+      } else if (visibilityMode === 'classListFallback') {
+        if (el.classList && typeof el.classList.toggle === 'function') {
+          el.classList.toggle('hidden', !visible);
+        } else {
+          el.hidden = !visible;
+        }
+      } else {
+        el.hidden = !visible;
+      }
+    }
+
+    function formatError(err) {
+      if (typeof d.formatError === 'function') return d.formatError(err);
+      const raw = err && err.message ? err.message : String(err || 'unknown error');
+      return { message: raw, detail: '' };
+    }
+
+    function clearFeedback() {
+      if (!feedbackId) return;
+      if (typeof d.clearFeedback === 'function') {
+        d.clearFeedback(feedbackId);
+        return;
+      }
+      const el = getEl(feedbackId);
+      if (!el) return;
+      const ml = getModelLifecycle();
+      if (ml && typeof ml.clearContainer === 'function') {
+        ml.clearContainer(el);
+      } else {
+        el.textContent = '';
+        if (visibilityMode === 'classListFallback') {
+          setVisible(el, false);
+        } else if (el.classList && typeof el.classList.add === 'function') {
+          el.classList.add('hidden');
+        }
+      }
+    }
+
+    function renderFeedbackError(err, onRetry, retryLabel) {
+      if (typeof d.renderFeedbackError === 'function') {
+        return d.renderFeedbackError(feedbackId, err, onRetry, retryLabel);
+      }
+      const el = getEl(feedbackId);
+      const formatted = formatError(err);
+      let rendered = false;
+      const ml = getModelLifecycle();
+      if (el && ml && typeof ml.renderInlineError === 'function') {
+        rendered = Boolean(ml.renderInlineError(el, {
+          message: formatted.message,
+          detail: formatted.detail,
+          onRetry: onRetry,
+          retryLabel: retryLabel,
+          fallbackFocusEl: typeof getFallbackFocus === 'function' ? () => getFallbackFocus() : undefined,
+          t: tr,
+          doc: getDoc() || undefined,
+        }));
+      }
+      return Object.assign({}, formatted, { rendered });
+    }
+
+    return {
+      getDoc,
+      getEl,
+      getBackend,
+      getModelLifecycle,
+      tr,
+      setVisible,
+      formatError,
+      clearFeedback,
+      renderFeedbackError,
+    };
   }
 
   function collectFocusList(input, out) {
@@ -176,18 +305,22 @@
       };
     }
 
-    function getDoc() {
-      if (typeof d.getDocument === 'function') return d.getDocument();
-      if (d.doc) return d.doc;
-      return typeof document !== 'undefined' ? document : null;
-    }
-
-    function getEl(id) {
-      if (!id) return null;
-      if (typeof d.getElementById === 'function') return d.getElementById(id);
-      const doc = getDoc();
-      return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
-    }
+    const {
+      getDoc,
+      getEl,
+      getBackend,
+      getModelLifecycle,
+      tr,
+      setVisible,
+      formatError,
+      clearFeedback,
+      renderFeedbackError,
+    } = createControllerRuntime({
+      deps: d,
+      feedbackId: ids.feedback,
+      visibilityMode,
+      getFallbackFocus: () => resolveFallbackFocus(getElements()),
+    });
 
     function getElements() {
       return {
@@ -201,59 +334,6 @@
         feedbackEl: getEl(ids.feedback),
         busyNote: getEl(ids.busyNote),
       };
-    }
-
-    function getBackend() {
-      if (typeof d.getBackend === 'function') return d.getBackend();
-      if (d.backend) return d.backend;
-      return global && global.backend ? global.backend : null;
-    }
-
-    function getModelLifecycle() {
-      if (typeof d.getModelLifecycle === 'function') return d.getModelLifecycle();
-      if (d.modelLifecycle) return d.modelLifecycle;
-      return global && global.ModelLifecycle ? global.ModelLifecycle : null;
-    }
-
-    function tr(key, params) {
-      if (typeof d.t === 'function') return d.t(key, params);
-      return defaultTranslate(key, params);
-    }
-
-    function setVisible(el, visible) {
-      if (!el) return;
-      if (visibilityMode === 'classList') {
-        if (el.classList && typeof el.classList.toggle === 'function') {
-          el.classList.toggle('hidden', !visible);
-        }
-      } else {
-        el.hidden = !visible;
-      }
-    }
-
-    function formatError(err) {
-      if (typeof d.formatError === 'function') return d.formatError(err);
-      const raw = err && err.message ? err.message : String(err || 'unknown error');
-      return { message: raw, detail: '' };
-    }
-
-    function clearFeedback() {
-      if (!ids.feedback) return;
-      if (typeof d.clearFeedback === 'function') {
-        d.clearFeedback(ids.feedback);
-        return;
-      }
-      const el = getEl(ids.feedback);
-      if (!el) return;
-      const ml = getModelLifecycle();
-      if (ml && typeof ml.clearContainer === 'function') {
-        ml.clearContainer(el);
-      } else {
-        el.textContent = '';
-        if (el.classList && typeof el.classList.add === 'function') {
-          el.classList.add('hidden');
-        }
-      }
     }
 
     function resolveFallbackFocus(els) {
@@ -278,28 +358,6 @@
     );
     const captureTrackedFocus = focusHandoff.capture;
     const handoffFocusFor = focusHandoff.handoff;
-
-    function renderFeedbackError(err, onRetry, retryLabel) {
-      if (typeof d.renderFeedbackError === 'function') {
-        return d.renderFeedbackError(ids.feedback, err, onRetry, retryLabel);
-      }
-      const el = getEl(ids.feedback);
-      const formatted = formatError(err);
-      let rendered = false;
-      const ml = getModelLifecycle();
-      if (el && ml && typeof ml.renderInlineError === 'function') {
-        rendered = Boolean(ml.renderInlineError(el, {
-          message: formatted.message,
-          detail: formatted.detail,
-          onRetry: onRetry,
-          retryLabel: retryLabel,
-          fallbackFocusEl: () => resolveFallbackFocus(getElements()),
-          t: tr,
-          doc: getDoc() || undefined,
-        }));
-      }
-      return Object.assign({}, formatted, { rendered });
-    }
 
     function invalidateCapabilities() {
       if (typeof d.invalidateCapabilities === 'function') d.invalidateCapabilities();
@@ -327,15 +385,12 @@
     }
 
     function renderDefaultProgress(els, stage, done, total) {
-      const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
+      const { pct, stageKey } = resolveInstallProgress(stage, done, total);
       setDownloadPct(pct);
       if (els.progEl) {
         setVisible(els.progEl, true);
         els.progEl.value = pct;
       }
-      const stageKey = stage === 'runtime'
-        ? 'localStageRuntime'
-        : (stage === 'metadata' ? 'localStageMetadata' : 'localStageModel');
       const label = tr(stageKey);
       const text = `${label} (${pct}% — ${formatBytes(done)} / ${formatBytes(total)})`;
       if (els.statusEl) {
@@ -771,7 +826,7 @@
   }
 
   const CASCADE_FAST_MODEL_ID = 'syki-lite-v8-mini';
-  const CASCADE_STRONG_MODEL_ID = 'syki-lite-v8.2';
+  const CASCADE_STRONG_MODEL_ID = 'syki-lite-v8.4';
   const CASCADE_SMALL_MODEL_ID = 'syki-small';
 
   function resolveCascadeStrongModelId(raw) {
@@ -785,7 +840,7 @@
     const fastInstalled = Boolean(status.v8MiniInstalled);
     const strongInstalled = strongModelId === CASCADE_SMALL_MODEL_ID
       ? Boolean(status.smallInstalled)
-      : Boolean(status.v8_2Installed);
+      : Boolean(status.v8_4Installed || status.v8_2Installed);
     const runtimeInstalled = Boolean(status.runtimeInstalled);
     const missingModels = [];
     if (!fastInstalled) missingModels.push(CASCADE_FAST_MODEL_ID);
@@ -826,18 +881,23 @@
       hfToken: '',
     };
 
-    function getDoc() {
-      if (typeof d.getDocument === 'function') return d.getDocument();
-      if (d.doc) return d.doc;
-      return typeof document !== 'undefined' ? document : null;
-    }
-
-    function getEl(id) {
-      if (!id) return null;
-      if (typeof d.getElementById === 'function') return d.getElementById(id);
-      const doc = getDoc();
-      return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
-    }
+    const {
+      getDoc,
+      getEl,
+      getBackend,
+      tr,
+      setVisible,
+      clearFeedback,
+      renderFeedbackError,
+    } = createControllerRuntime({
+      deps: d,
+      feedbackId: ids.feedback,
+      visibilityMode: 'classListFallback',
+      getFallbackFocus: () => {
+        const els = getElements();
+        return [els.cancelBtn, els.installBtn, els.toggleEl].filter(Boolean);
+      },
+    });
 
     function getElements() {
       return {
@@ -855,32 +915,6 @@
         cancelBtn: getEl(ids.cancelBtn),
         feedbackEl: getEl(ids.feedback),
       };
-    }
-
-    function getBackend() {
-      if (typeof d.getBackend === 'function') return d.getBackend();
-      if (d.backend) return d.backend;
-      return global && global.backend ? global.backend : null;
-    }
-
-    function getModelLifecycle() {
-      if (typeof d.getModelLifecycle === 'function') return d.getModelLifecycle();
-      if (d.modelLifecycle) return d.modelLifecycle;
-      return global && global.ModelLifecycle ? global.ModelLifecycle : null;
-    }
-
-    function tr(key, params) {
-      if (typeof d.t === 'function') return d.t(key, params);
-      return defaultTranslate(key, params);
-    }
-
-    function setVisible(el, visible) {
-      if (!el) return;
-      if (el.classList && typeof el.classList.toggle === 'function') {
-        el.classList.toggle('hidden', !visible);
-      } else {
-        el.hidden = !visible;
-      }
     }
 
     function isVisible(el) {
@@ -917,52 +951,6 @@
       if (!(opts && opts.skipHandoff)) {
         handoffFocusFor((opts && opts.focusIntent) || 'sync', prevFocus, els);
       }
-    }
-
-    function formatError(err) {
-      if (typeof d.formatError === 'function') return d.formatError(err);
-      const raw = err && err.message ? err.message : String(err || 'unknown error');
-      return { message: raw, detail: '' };
-    }
-
-    function clearFeedback() {
-      if (!ids.feedback) return;
-      if (typeof d.clearFeedback === 'function') {
-        d.clearFeedback(ids.feedback);
-        return;
-      }
-      const el = getEl(ids.feedback);
-      if (!el) return;
-      const ml = getModelLifecycle();
-      if (ml && typeof ml.clearContainer === 'function') {
-        ml.clearContainer(el);
-      } else {
-        el.textContent = '';
-        setVisible(el, false);
-      }
-    }
-
-    function renderFeedbackError(err, onRetry, retryLabel) {
-      if (typeof d.renderFeedbackError === 'function') {
-        return d.renderFeedbackError(ids.feedback, err, onRetry, retryLabel);
-      }
-      const el = getEl(ids.feedback);
-      const formatted = formatError(err);
-      let rendered = false;
-      const ml = getModelLifecycle();
-      if (el && ml && typeof ml.renderInlineError === 'function') {
-        const els = getElements();
-        rendered = Boolean(ml.renderInlineError(el, {
-          message: formatted.message,
-          detail: formatted.detail,
-          onRetry: onRetry,
-          retryLabel: retryLabel,
-          fallbackFocusEl: () => [els.cancelBtn, els.installBtn, els.toggleEl].filter(Boolean),
-          t: tr,
-          doc: getDoc() || undefined,
-        }));
-      }
-      return Object.assign({}, formatted, { rendered });
     }
 
     function isOtherDownloadActive(st) {
@@ -1169,6 +1157,25 @@
       if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
     }
 
+    async function finalizeInstallError(err, els, opts) {
+      const targetEls = els || getElements();
+      const prevFocus = captureTrackedFocus(getElements());
+      const finishOpts = { trackedFocus: prevFocus, focusIntent: 'error' };
+      if (opts && opts.skipHandoff) finishOpts.skipHandoff = true;
+      finishDownloadState(finishOpts);
+      const formatted = renderFeedbackError(
+        err,
+        () => startInstallMissing(),
+        tr('modelRetryInstallBtn')
+      );
+      if (!formatted.rendered && targetEls.dlStatusEl) {
+        targetEls.dlStatusEl.textContent = tr('modelInstallFailed', { err: formatted.message });
+        setVisible(targetEls.dlStatusEl, true);
+      }
+      await refresh({ preserveDlStatus: !formatted.rendered, trackedFocus: prevFocus, focusIntent: 'error' });
+      if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+    }
+
     async function startStep(index, opts) {
       if (!state.downloading || state.canceled) {
         if (state.downloading) await finalizeCanceled(opts);
@@ -1221,19 +1228,7 @@
       try {
         await backend.installLiteAsync(reqId, modelId, state.hfToken);
       } catch (err) {
-        const errPrev = captureTrackedFocus(getElements());
-        finishDownloadState({ trackedFocus: errPrev, focusIntent: 'error', skipHandoff: true });
-        const formatted = renderFeedbackError(
-          err,
-          () => startInstallMissing(),
-          tr('modelRetryInstallBtn')
-        );
-        if (!formatted.rendered && els.dlStatusEl) {
-          els.dlStatusEl.textContent = tr('modelInstallFailed', { err: formatted.message });
-          setVisible(els.dlStatusEl, true);
-        }
-        await refresh({ preserveDlStatus: !formatted.rendered, trackedFocus: errPrev, focusIntent: 'error' });
-        if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+        await finalizeInstallError(err, els, { skipHandoff: true });
       }
     }
 
@@ -1305,16 +1300,13 @@
       const currentModelId = state.queue[state.queueIndex] || CASCADE_STRONG_MODEL_ID;
 
       if (evState === 'progress') {
-        const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
+        const { pct, stageKey } = resolveInstallProgress(stage, done, total);
         state.stepPct = pct;
         state.overallPct = Math.min(100, Math.round(((state.queueIndex * 100) + pct) / totalSteps));
         if (els.progEl) {
           setVisible(els.progEl, true);
           els.progEl.value = state.overallPct;
         }
-        const stageKey = stage === 'runtime'
-          ? 'localStageRuntime'
-          : (stage === 'metadata' ? 'localStageMetadata' : 'localStageModel');
         if (els.dlStatusEl) {
           els.dlStatusEl.textContent = tr('cascadeDownloadProgress', {
             step: state.queueIndex + 1,
@@ -1336,7 +1328,7 @@
           // Update optimistic badge for the just-completed model while advancing to the next step.
           const patched = Object.assign({}, state.lastStatus || {}, { runtimeInstalled: true });
           if (currentModelId === CASCADE_FAST_MODEL_ID) patched.v8MiniInstalled = true;
-          if (currentModelId === CASCADE_STRONG_MODEL_ID) patched.v8_2Installed = true;
+          if (currentModelId === CASCADE_STRONG_MODEL_ID) patched.v8_4Installed = true;
           if (currentModelId === CASCADE_SMALL_MODEL_ID) patched.smallInstalled = true;
           state.lastStatus = patched;
           const strongModelId = getSelectedStrongModelId(els);
@@ -1383,19 +1375,7 @@
       }
 
       // Error / unknown terminal state
-      const prevFocus = captureTrackedFocus(els);
-      finishDownloadState({ trackedFocus: prevFocus, focusIntent: 'error' });
-      const formatted = renderFeedbackError(
-        message || 'unknown error',
-        () => startInstallMissing(),
-        tr('modelRetryInstallBtn')
-      );
-      if (!formatted.rendered && els.dlStatusEl) {
-        els.dlStatusEl.textContent = tr('modelInstallFailed', { err: formatted.message });
-        setVisible(els.dlStatusEl, true);
-      }
-      await refresh({ preserveDlStatus: !formatted.rendered, trackedFocus: prevFocus, focusIntent: 'error' });
-      if (typeof cfg.onAfterChange === 'function') cfg.onAfterChange();
+      await finalizeInstallError(message || 'unknown error', els);
     }
 
     function bindButtons() {

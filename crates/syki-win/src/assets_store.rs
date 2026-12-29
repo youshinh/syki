@@ -10,6 +10,10 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Local;
 use serde::Serialize;
+#[cfg(test)]
+use syki_core::note_assets::unique_path_in_dir_with_limit;
+use syki_core::note_assets::{ensure_confined_assets_dir, unique_path_in_dir};
+pub use syki_core::note_assets::{file_url_from_path, sanitize_asset_filename};
 
 pub const MAX_ASSET_BYTES: usize = 25 * 1024 * 1024;
 
@@ -34,11 +38,6 @@ fn is_allowed_import_ext(ext: &str) -> bool {
     let lower = ext.to_ascii_lowercase();
     ALLOWED_IMPORT_EXTS.contains(&lower.as_str())
 }
-
-const RESERVED_WINDOWS_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -79,63 +78,6 @@ pub fn decode_capped_base64(input: &str, cap_bytes: usize) -> Result<Vec<u8>, St
         return Err("asset payload exceeds maximum size".to_string());
     }
     Ok(bytes)
-}
-
-/// Sanitizes an arbitrary filename into a safe single-component Windows filename.
-pub fn sanitize_asset_filename(name: &str) -> String {
-    let normalized = name.replace('\\', "/");
-    let base_raw = normalized.rsplit('/').next().unwrap_or("");
-    let mut out = String::with_capacity(base_raw.len());
-    for ch in base_raw.chars() {
-        if (ch as u32) < 0x20 || ch as u32 == 0x7f {
-            continue;
-        }
-        match ch {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => out.push('_'),
-            _ => out.push(ch),
-        }
-    }
-    let trimmed = out.trim_end_matches([' ', '.']);
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return "file".to_string();
-    }
-    let (stem, ext) = match trimmed.rfind('.') {
-        Some(idx) if idx > 0 => (&trimmed[..idx], Some(&trimmed[idx + 1..])),
-        _ => (trimmed, None),
-    };
-    let safe_stem = if RESERVED_WINDOWS_NAMES
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(stem))
-    {
-        format!("_{stem}")
-    } else {
-        stem.to_string()
-    };
-    match ext {
-        Some(e) => format!("{safe_stem}.{e}"),
-        None => safe_stem,
-    }
-}
-
-/// Converts an absolute filesystem path into a `file://` URL.
-pub fn file_url_from_path(abs: &Path) -> String {
-    let slashed = abs.to_string_lossy().replace('\\', "/");
-    let encoded: String = slashed
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect();
-    if encoded.starts_with("//") {
-        format!("file:{encoded}")
-    } else if encoded.starts_with('/') {
-        format!("file://{encoded}")
-    } else {
-        format!("file:///{encoded}")
-    }
 }
 
 fn resolve_asset_root(
@@ -197,76 +139,6 @@ fn resolve_asset_root(
     }
 
     Ok((abs, canon_abs, true))
-}
-
-pub(crate) fn ensure_confined_assets_dir(
-    root: &Path,
-    canon_root: &Path,
-) -> Result<(PathBuf, PathBuf), String> {
-    let assets_dir = root.join("assets");
-    if let Ok(meta) = std::fs::symlink_metadata(&assets_dir) {
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "assets directory must not be a symlink: {}",
-                assets_dir.display()
-            ));
-        }
-    }
-    std::fs::create_dir_all(&assets_dir)
-        .map_err(|e| format!("failed to create assets dir: {e}"))?;
-    let canon_assets = std::fs::canonicalize(&assets_dir)
-        .map_err(|e| format!("failed to resolve assets dir: {e}"))?;
-    if !canon_assets.starts_with(canon_root) {
-        return Err(format!(
-            "assets directory resolves outside allowed root: {}",
-            assets_dir.display()
-        ));
-    }
-    Ok((assets_dir, canon_assets))
-}
-
-/// Picks a non-colliding file path in `dir` for `base` and optional `ext` (without leading `.`),
-/// checking both `exists()` and `symlink_metadata()` so broken symlinks are not overwritten.
-/// Tries `base`, then `base-2` .. `base-9999`, and finally `base-<fallback_suffix()>`.
-pub(crate) fn unique_path_in_dir(
-    dir: &Path,
-    base: &str,
-    ext: &str,
-    fallback_suffix: impl FnOnce() -> String,
-) -> (PathBuf, String) {
-    unique_path_in_dir_with_limit(dir, base, ext, 10_000, fallback_suffix)
-}
-
-fn unique_path_in_dir_with_limit(
-    dir: &Path,
-    base: &str,
-    ext: &str,
-    max_index_exclusive: usize,
-    fallback_suffix: impl FnOnce() -> String,
-) -> (PathBuf, String) {
-    let name_for = |b: &str| -> String {
-        if ext.is_empty() {
-            b.to_string()
-        } else {
-            format!("{b}.{ext}")
-        }
-    };
-    let is_free = |p: &Path| !p.exists() && std::fs::symlink_metadata(p).is_err();
-    let first = name_for(base);
-    let first_path = dir.join(&first);
-    if is_free(&first_path) {
-        return (first_path, first);
-    }
-    for i in 2..max_index_exclusive {
-        let candidate = name_for(&format!("{base}-{i}"));
-        let p = dir.join(&candidate);
-        if is_free(&p) {
-            return (p, candidate);
-        }
-    }
-    let suffix = fallback_suffix();
-    let fallback = name_for(&format!("{base}-{suffix}"));
-    (dir.join(&fallback), fallback)
 }
 
 fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {

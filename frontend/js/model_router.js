@@ -128,7 +128,7 @@
     const rawModel = String(baseCfg.model || '').trim();
     const model = isAlreadyLite && rawModel && !isSmallModelId(rawModel)
       ? rawModel
-      : 'syki-lite-v8.2';
+      : 'syki-lite-v8.4';
     return {
       tier: 'local_lite',
       provider: 'syki-lite',

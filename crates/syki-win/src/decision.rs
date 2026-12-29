@@ -29,12 +29,9 @@ use crate::verified_download::{FileVerifyError, VerifiedFileCache};
 
 pub const DECISION_MODEL_ID: &str = "syki-decision-v2";
 pub const DECISION_MODEL_VERSION: &str = "v2";
-pub const DECISION_MODEL_FILE: &str = "syki-decision-v2-16l-Q4_K_M.gguf";
-pub const DECISION_MODEL_URL: &str =
-    "https://huggingface.co/youshinh/syki-decision/resolve/main/syki-decision-v2-16l-Q4_K_M.gguf";
-pub const DECISION_MODEL_SHA256: &str =
-    "0c845aa47a43c0b50f471c1c1d6d132a755cacb73931e1a42b1c74a26647ba11";
-pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
+pub use syki_core::local_models::{
+    DECISION_MODEL_FILE, DECISION_MODEL_SHA256, DECISION_MODEL_SIZE, DECISION_MODEL_URL,
+};
 
 pub const DECISION_RUNTIME_FILE: &str = LLAMA_RUNTIME_FILE;
 pub const DECISION_RUNTIME_SIZE: u64 = LLAMA_RUNTIME_SIZE;

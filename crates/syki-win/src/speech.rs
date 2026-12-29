@@ -18,6 +18,13 @@ use syki_core::speech::catalog::{
     selected_model_id as shared_selected_model_id, shared_addons, CatalogPart, SpeechStatusParams,
     DEFAULT_MODEL_WINDOWS,
 };
+pub use syki_core::speech::chunking::TranscriptionOutcome;
+#[cfg(test)]
+use syki_core::speech::chunking::{
+    is_wav_bytes, split_wav_pcm_chunks, transcribe_cloud_chunks_parallel,
+    CLOUD_CHUNK_MAX_CONCURRENCY, CLOUD_COMPRESSED_CHUNK_TRIGGER_BYTES, CLOUD_WAV_CHUNK_MAX_BYTES,
+};
+use syki_core::speech::chunking::{transcribe_cloud_bytes_with, write_wav_header};
 pub use syki_core::speech::gemini::NO_SPEECH_ERROR_MSG;
 use syki_core::speech::gemini::{
     build_generate_content_transcription_body, build_generate_content_url,
@@ -45,7 +52,7 @@ pub use syki_core::speech::voice_cache::{
     discard_all_voice_caches, speech_dir, voice_cache_dir, KeepVoiceCacheResult, VoiceCacheEntry,
 };
 use syki_core::speech::voice_cache::{
-    discard_voice_cache as shared_discard_voice_cache, keep_voice_cache as shared_keep_voice_cache,
+    discard_voice_cache as shared_discard_voice_cache,
     keep_voice_cache_to_note_dir as shared_keep_voice_cache_to_note_dir,
     list_voice_caches as shared_list_voice_caches,
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
@@ -62,171 +69,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 static INSTALL_STATE: crate::model_installer::InstallState =
     crate::model_installer::InstallState::new();
 static RUNTIME_LOCKS: SpeechRuntimeLocks = SpeechRuntimeLocks::new();
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TranscriptionOutcome {
-    pub text: String,
-    pub error: String,
-    pub error_code: Option<&'static str>,
-    pub no_speech: bool,
-    pub cache_path: String,
-    pub failed_chunks: Option<Vec<usize>>,
-    pub refine_applied: bool,
-    pub refine_err: String,
-    pub refine_error_code: Option<&'static str>,
-}
-
-impl TranscriptionOutcome {
-    pub fn success(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            error: String::new(),
-            error_code: None,
-            no_speech: false,
-            cache_path: String::new(),
-            failed_chunks: None,
-            refine_applied: false,
-            refine_err: String::new(),
-            refine_error_code: None,
-        }
-    }
-
-    pub fn no_speech(message: impl Into<String>) -> Self {
-        Self {
-            text: String::new(),
-            error: message.into(),
-            error_code: Some(voice_error::SPEECH_NO_SPEECH),
-            no_speech: true,
-            cache_path: String::new(),
-            failed_chunks: None,
-            refine_applied: false,
-            refine_err: String::new(),
-            refine_error_code: None,
-        }
-    }
-
-    pub fn failure(error: impl Into<String>) -> Self {
-        let error = error.into();
-        let error_code = (!error.is_empty()).then(|| voice_error::classify_speech_error(&error));
-        Self {
-            text: String::new(),
-            error,
-            error_code,
-            no_speech: false,
-            cache_path: String::new(),
-            failed_chunks: None,
-            refine_applied: false,
-            refine_err: String::new(),
-            refine_error_code: None,
-        }
-    }
-
-    pub fn partial(
-        text: impl Into<String>,
-        error: impl Into<String>,
-        failed_chunks: Vec<usize>,
-    ) -> Self {
-        let error = error.into();
-        let error_code = (!error.is_empty()).then(|| voice_error::classify_speech_error(&error));
-        Self {
-            text: text.into(),
-            error,
-            error_code,
-            no_speech: false,
-            cache_path: String::new(),
-            failed_chunks: Some(failed_chunks),
-            refine_applied: false,
-            refine_err: String::new(),
-            refine_error_code: None,
-        }
-    }
-
-    pub fn is_success(&self) -> bool {
-        !self.no_speech && self.error.is_empty() && !self.text.trim().is_empty()
-    }
-
-    #[cfg(test)]
-    pub fn with_cache_path(mut self, cache_path: impl Into<String>) -> Self {
-        self.cache_path = cache_path.into();
-        self
-    }
-
-    pub fn into_result(self) -> Result<String, String> {
-        if self.is_success() {
-            Ok(self.text)
-        } else if !self.error.is_empty() {
-            Err(self.error)
-        } else {
-            Err(NO_SPEECH_ERROR_MSG.to_string())
-        }
-    }
-
-    pub fn to_voice_result_payload(&self, req_id: &str, refine_err: &str) -> Value {
-        let effective_refine_err = if refine_err.is_empty() {
-            self.refine_err.as_str()
-        } else {
-            refine_err
-        };
-        let effective_refine_code = if refine_err.is_empty() {
-            self.refine_error_code
-        } else {
-            None
-        };
-        let effective_refine_applied = self.refine_applied && effective_refine_err.is_empty();
-        voice_error::build_voice_result_payload(
-            req_id,
-            &self.text,
-            &self.error,
-            self.error_code,
-            self.no_speech,
-            &self.cache_path,
-            effective_refine_err,
-            effective_refine_code,
-            effective_refine_applied,
-            self.failed_chunks.as_deref(),
-        )
-    }
-
-    pub fn to_transcribe_cache_payload(&self) -> Value {
-        voice_error::build_voice_cache_outcome_payload(
-            &self.text,
-            &self.error,
-            self.error_code,
-            self.no_speech,
-            &self.cache_path,
-            self.failed_chunks.as_deref(),
-        )
-    }
-}
-
-/// Writes a 44-byte RIFF/WAVE PCM header into `out` using saturating arithmetic.
-fn write_wav_header(
-    out: &mut Vec<u8>,
-    sample_rate: u32,
-    channels: u16,
-    bits_per_sample: u16,
-    block_align: u16,
-    data_bytes: u32,
-) {
-    let byte_rate = sample_rate
-        .saturating_mul(channels as u32)
-        .saturating_mul((bits_per_sample / 8) as u32);
-    let riff_len = 36u32.saturating_add(data_bytes);
-
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&riff_len.to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM format = 1
-    out.extend_from_slice(&channels.to_le_bytes());
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&block_align.to_le_bytes());
-    out.extend_from_slice(&bits_per_sample.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-}
 
 /// Encodes mono 16kHz `i16` PCM samples into a 44-byte-header RIFF/WAVE file in pure Rust.
 pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
@@ -1772,14 +1614,6 @@ pub fn resolve_confined_voice_cache_path(
     )
 }
 
-pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
-    shared_keep_voice_cache(
-        data_dir,
-        cache_path,
-        Some(&crate::dialogs::validate_local_path),
-    )
-}
-
 pub fn keep_voice_cache_to_note_dir(
     data_dir: &Path,
     cache_path: &Path,
@@ -2384,13 +2218,6 @@ pub fn apply_cloud_refinement_for_config_json(
     apply_cloud_refinement_to_outcome(data_dir, &cfg, outcome);
 }
 
-const CLOUD_WAV_CHUNK_MAX_BYTES: usize = 8 * 1024 * 1024;
-const CLOUD_COMPRESSED_CHUNK_TRIGGER_BYTES: usize = 1_500_000;
-
-fn is_wav_bytes(bytes: &[u8]) -> bool {
-    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
-}
-
 fn transcode_compressed_to_wav_16k(
     data_dir: &Path,
     audio_bytes: &[u8],
@@ -2401,71 +2228,6 @@ fn transcode_compressed_to_wav_16k(
     let (wav_path, wav_guard) = ensure_wav_input_if_needed(src_guard.path(), timeout);
     let _wav_guard = wav_guard?;
     std::fs::read(&wav_path).ok()
-}
-
-/// Splits a PCM WAV buffer into valid smaller WAV chunks on `block_align` boundaries.
-/// Returns `None` if the input is not PCM WAV or already fits within `max_data_bytes`.
-fn split_wav_pcm_chunks(bytes: &[u8], max_data_bytes: usize) -> Option<Vec<Vec<u8>>> {
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return None;
-    }
-    let mut pos = 12usize;
-    let mut fmt_info: Option<(u16, u32, u16, u16)> = None;
-    let mut data_slice: Option<&[u8]> = None;
-
-    while pos + 8 <= bytes.len() {
-        let id = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
-        let body_start = pos + 8;
-        let body_end = body_start.saturating_add(size).min(bytes.len());
-        if id == b"fmt " && body_end - body_start >= 16 {
-            let b = &bytes[body_start..body_end];
-            let audio_format = u16::from_le_bytes([b[0], b[1]]);
-            let channels = u16::from_le_bytes([b[2], b[3]]);
-            let sample_rate = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
-            let block_align = u16::from_le_bytes([b[12], b[13]]);
-            let bits_per_sample = u16::from_le_bytes([b[14], b[15]]);
-            if audio_format != 1
-                || channels == 0
-                || sample_rate == 0
-                || block_align == 0
-                || bits_per_sample == 0
-            {
-                return None;
-            }
-            fmt_info = Some((channels, sample_rate, bits_per_sample, block_align));
-        } else if id == b"data" {
-            data_slice = Some(&bytes[body_start..body_end]);
-        }
-        // RIFF chunks are word-aligned (padded to even byte count).
-        let padded = size.saturating_add(size & 1);
-        pos = body_start.saturating_add(padded);
-    }
-
-    let (channels, sample_rate, bits_per_sample, block_align) = fmt_info?;
-    let data = data_slice?;
-    if data.is_empty() || data.len() <= max_data_bytes {
-        return None;
-    }
-
-    let align = block_align as usize;
-    let step = (max_data_bytes / align).max(1) * align;
-    let mut chunks = Vec::with_capacity(data.len().div_ceil(step));
-    for slice in data.chunks(step) {
-        let data_len = u32::try_from(slice.len()).unwrap_or(u32::MAX);
-        let mut out = Vec::with_capacity(44usize.saturating_add(slice.len()));
-        write_wav_header(
-            &mut out,
-            sample_rate,
-            channels,
-            bits_per_sample,
-            block_align,
-            data_len,
-        );
-        out.extend_from_slice(slice);
-        chunks.push(out);
-    }
-    Some(chunks)
 }
 
 fn transcribe_cloud(
@@ -2491,134 +2253,6 @@ fn transcribe_cloud(
         }
     };
     transcribe_cloud_bytes(data_dir, &bytes, mime_type, cfg)
-}
-
-const CLOUD_CHUNK_MAX_CONCURRENCY: usize = 4;
-
-fn transcribe_cloud_chunks_parallel<F>(
-    chunks: Vec<Vec<u8>>,
-    transcribe_fn: F,
-) -> TranscriptionOutcome
-where
-    F: Fn(&[u8]) -> Result<String, String> + Sync,
-{
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    if chunks.is_empty() {
-        return TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG);
-    }
-    if chunks.len() == 1 {
-        return match transcribe_fn(&chunks[0]) {
-            Ok(t) => {
-                let trimmed = t.trim();
-                if trimmed.is_empty() {
-                    TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
-                } else {
-                    TranscriptionOutcome::success(trimmed)
-                }
-            }
-            Err(e) if is_no_speech_error(&e) => {
-                TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
-            }
-            Err(e) => TranscriptionOutcome::partial("", e, vec![0]),
-        };
-    }
-
-    let workers = CLOUD_CHUNK_MAX_CONCURRENCY.min(chunks.len());
-    let next_idx = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Result<String, String>>>> =
-        (0..chunks.len()).map(|_| Mutex::new(None)).collect();
-
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                if idx >= chunks.len() {
-                    break;
-                }
-                let res = transcribe_fn(&chunks[idx]);
-                *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
-            });
-        }
-    });
-
-    let mut parts = Vec::with_capacity(chunks.len());
-    let mut failed_chunks = Vec::new();
-    let mut first_err: Option<String> = None;
-    for (idx, slot) in slots.into_iter().enumerate() {
-        let Some(res) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) else {
-            continue;
-        };
-        match res {
-            Ok(t) => {
-                let trimmed = t.trim();
-                if !trimmed.is_empty() {
-                    parts.push(trimmed.to_string());
-                }
-            }
-            Err(e) if is_no_speech_error(&e) => continue,
-            Err(e) => {
-                failed_chunks.push(idx);
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
-            }
-        }
-    }
-    if let Some(err) = first_err {
-        return TranscriptionOutcome::partial(parts.join("\n"), err, failed_chunks);
-    }
-    if parts.is_empty() {
-        return TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG);
-    }
-    TranscriptionOutcome::success(parts.join("\n"))
-}
-
-fn outcome_from_single_cloud_result(res: Result<String, String>) -> TranscriptionOutcome {
-    match res {
-        Ok(t) => {
-            let trimmed = t.trim();
-            if trimmed.is_empty() {
-                TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
-            } else {
-                TranscriptionOutcome::success(trimmed)
-            }
-        }
-        Err(e) if is_no_speech_error(&e) => TranscriptionOutcome::no_speech(e),
-        Err(e) => TranscriptionOutcome::failure(e),
-    }
-}
-
-fn transcribe_cloud_bytes_with<FTranscode, FSingle>(
-    audio_bytes: &[u8],
-    mime_type: &str,
-    transcode_fn: FTranscode,
-    single_fn: FSingle,
-) -> TranscriptionOutcome
-where
-    FTranscode: FnOnce(&[u8], &str) -> Option<Vec<u8>>,
-    FSingle: Fn(&[u8], &str) -> Result<String, String> + Sync,
-{
-    if audio_bytes.is_empty() {
-        return TranscriptionOutcome::failure("empty audio data");
-    }
-    if audio_bytes.len() > CLOUD_WAV_CHUNK_MAX_BYTES {
-        if let Some(chunks) = split_wav_pcm_chunks(audio_bytes, CLOUD_WAV_CHUNK_MAX_BYTES) {
-            return transcribe_cloud_chunks_parallel(chunks, |chunk| single_fn(chunk, "audio/wav"));
-        }
-    }
-    if !is_wav_bytes(audio_bytes) && audio_bytes.len() > CLOUD_COMPRESSED_CHUNK_TRIGGER_BYTES {
-        if let Some(wav_bytes) = transcode_fn(audio_bytes, mime_type) {
-            if wav_bytes.len() > CLOUD_WAV_CHUNK_MAX_BYTES {
-                if let Some(chunks) = split_wav_pcm_chunks(&wav_bytes, CLOUD_WAV_CHUNK_MAX_BYTES) {
-                    return transcribe_cloud_chunks_parallel(chunks, |chunk| {
-                        single_fn(chunk, "audio/wav")
-                    });
-                }
-            }
-        }
-    }
-    outcome_from_single_cloud_result(single_fn(audio_bytes, mime_type))
 }
 
 fn transcribe_cloud_bytes(
@@ -3017,7 +2651,7 @@ mod tests {
         let p = save_audio_to_cache(&dir, &b64, "audio/wav").unwrap();
         assert!(p.is_file());
 
-        keep_voice_cache(&dir, &p).unwrap();
+        keep_voice_cache_to_note_dir(&dir, &p, None, &[]).unwrap();
         let list = list_voice_caches(&dir);
         assert_eq!(list.len(), 1);
         assert!(list[0].kept);
@@ -4056,7 +3690,7 @@ mod tests {
 
         let outside_keep = work_dir.join("outside-keep-canary.txt");
         std::fs::write(&outside_keep, b"inert-keep-canary").unwrap();
-        assert!(keep_voice_cache(&data_dir, &outside_keep).is_err());
+        assert!(keep_voice_cache_to_note_dir(&data_dir, &outside_keep, None, &[]).is_err());
         assert!(!outside_keep.with_extension("kept").exists());
 
         assert!(transcribe_cached_file_with_config(
@@ -4072,12 +3706,12 @@ mod tests {
         assert!(discard_voice_cache(&data_dir, &missing_outside).is_err());
         let traversal = cache_dir.join("..").join("outside-discard-canary.txt");
         assert!(discard_voice_cache(&data_dir, &traversal).is_err());
-        assert!(keep_voice_cache(&data_dir, &traversal).is_err());
+        assert!(keep_voice_cache_to_note_dir(&data_dir, &traversal, None, &[]).is_err());
 
         // Valid files in voice-cache and voice-cache/meetings must succeed.
         let in_cache = cache_dir.join("voice-20260101-120000.wav");
         std::fs::write(&in_cache, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
-        keep_voice_cache(&data_dir, &in_cache).unwrap();
+        keep_voice_cache_to_note_dir(&data_dir, &in_cache, None, &[]).unwrap();
         assert!(in_cache.with_extension("kept").is_file());
         discard_voice_cache(&data_dir, &in_cache).unwrap();
         assert!(!in_cache.exists());
@@ -4088,7 +3722,7 @@ mod tests {
 
         let meeting_file = meetings_dir.join("meeting-20260101-120000.wav");
         std::fs::write(&meeting_file, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
-        keep_voice_cache(&data_dir, &meeting_file).unwrap();
+        keep_voice_cache_to_note_dir(&data_dir, &meeting_file, None, &[]).unwrap();
         assert!(meeting_file.with_extension("kept").is_file());
         // Transcribe passes confinement check and fails only because local engine is not installed.
         let transcribe_err = transcribe_cached_file_with_config(

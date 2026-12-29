@@ -575,7 +575,7 @@
       setVal('cfg-text-max-output', (config.text && config.text.maxOutputChars > 0) ? config.text.maxOutputChars : '');
       setVal('cfg-fast-max-input', (config.text && config.text.fastMaxInputChars > 0) ? config.text.fastMaxInputChars : '');
       setChecked('cfg-cascade-enabled', !!(config.cascade && config.cascade.enabled));
-      setVal('cfg-cascade-strong-model', (config.cascade && config.cascade.strongModel) || 'syki-lite-v8.2');
+      setVal('cfg-cascade-strong-model', (config.cascade && config.cascade.strongModel) || 'syki-lite-v8.4');
       setVal('cfg-force-thinking-input', (config.text && config.text.forceThinkingInputChars > 0) ? config.text.forceThinkingInputChars : '');
       const tf = config.textFast || {};
       setVal('cfg-fast-url', tf.baseUrl || '');
@@ -1225,11 +1225,12 @@
     },
     'syki-lite': {
       baseUrl: 'syki-lite://local',
-      defaultModel: 'syki-lite-v8.2',
+      defaultModel: 'syki-lite-v8.4',
       fastModel: 'syki-lite-v8-mini',
-      thinkingModel: 'syki-lite-v8.2',
+      thinkingModel: 'syki-lite-v8.4',
       models: [
-        { id: 'syki-lite-v8.2', label: 'syki-lite v8.2 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
+        { id: 'syki-lite-v8.4', label: 'syki-lite v8.4 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
+        { id: 'syki-lite-v8.2', label: 'syki-lite v8.2 (Qwen3.5-4B edama / Q4_K_M)' },
         { id: 'syki-small', label: 'syki-small v5 (llm-jp-4.2-8b-thinking / Q4_K_M 4.94 GB)' },
         { id: 'syki-lite-v8', label: 'syki-lite v8 (Qwen3.5-4B edama / Q4_K_M)' },
         { id: 'syki-lite-v8-mini', label: 'syki-lite v8-mini (Qwen3.5-2B edama / Q4_K_M Ultra-Light)' },
@@ -1530,23 +1531,24 @@
     const ensureModelList = () => win.ModelList ? Promise.resolve() : loadScript('js/model_list.js?v=1.0.1');
     const settingValue = (id) => { const el = doc.getElementById(id); return el ? el.value.trim() : ''; };
     const textEndpoint = () => ({ baseUrl: settingValue('cfg-base-url'), apiKey: settingValue('cfg-api-key') });
+    const borrowKey = (baseUrl, groups) => (typeof borrowedApiKey === 'function' ? borrowedApiKey(baseUrl, groups) : '');
     const visionEndpoint = () => {
       const baseUrl = settingValue('cfg-vision-base-url') || GEMINI_BASE;
-      return { baseUrl, apiKey: settingValue('cfg-vision-api-key') || borrowedApiKey(baseUrl, [textEndpoint()]) };
+      return { baseUrl, apiKey: settingValue('cfg-vision-api-key') || borrowKey(baseUrl, [textEndpoint()]) };
     };
     const imageEndpoint = () => ({
       baseUrl: GEMINI_BASE,
-      apiKey: settingValue('cfg-image-api-key') || borrowedApiKey(GEMINI_BASE, [visionEndpoint(), textEndpoint()])
+      apiKey: settingValue('cfg-image-api-key') || borrowKey(GEMINI_BASE, [visionEndpoint(), textEndpoint()])
     });
     const semanticEndpoint = () => ({ baseUrl: settingValue('cfg-semantic-base-url') || 'http://localhost:11434', apiKey: settingValue('cfg-semantic-api-key') });
-    const fastEndpoint = () => ({
-      baseUrl: settingValue('cfg-fast-url') || settingValue('cfg-base-url'),
-      apiKey: settingValue('cfg-fast-key') || settingValue('cfg-api-key')
-    });
-    const thinkingEndpoint = () => ({
-      baseUrl: settingValue('cfg-thinking-url') || settingValue('cfg-base-url'),
-      apiKey: settingValue('cfg-thinking-key') || settingValue('cfg-api-key')
-    });
+    const fastEndpoint = () => {
+      const baseUrl = settingValue('cfg-fast-url') || settingValue('cfg-base-url');
+      return { baseUrl, apiKey: settingValue('cfg-fast-key') || borrowKey(baseUrl, [textEndpoint()]) };
+    };
+    const thinkingEndpoint = () => {
+      const baseUrl = settingValue('cfg-thinking-url') || settingValue('cfg-base-url');
+      return { baseUrl, apiKey: settingValue('cfg-thinking-key') || borrowKey(baseUrl, [textEndpoint()]) };
+    };
     const syncTierPresetSuggestionsOnFocus = (providerSelectId, urlInputId, datalistId) => {
       const sel = doc.getElementById(providerSelectId);
       const urlEl = urlInputId ? doc.getElementById(urlInputId) : null;

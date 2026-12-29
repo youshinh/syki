@@ -10,7 +10,11 @@ pub mod constraint_verify;
 #[cfg(feature = "full")]
 pub(crate) mod fs_walk;
 pub mod ipc;
+pub mod llm_protocol;
+pub mod local_models;
 pub mod mime;
+#[cfg(feature = "full")]
+pub mod note_assets;
 pub mod notes;
 pub mod open_target;
 #[cfg(feature = "full")]
