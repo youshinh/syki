@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-pub(crate) use syki_core::local_models::is_small_model_id;
+#[cfg(test)]
+use syki_core::local_models::is_small_model_id;
 use syki_core::local_models::{
     build_lite_status_payload, is_diagram_model_id, model_filename_candidates,
     resolve_download_spec, resolve_hf_token, server_profile_for_model_filename, LiteModelPaths,

@@ -51,7 +51,7 @@ pub use syki_core::speech::voice_cache::{
     discard_all_voice_caches, speech_dir, KeepVoiceCacheResult, VoiceCacheEntry,
 };
 use syki_core::speech::voice_cache::{
-    discard_voice_cache as shared_discard_voice_cache, ensure_private_speech_tmp_dir,
+    discard_voice_cache as shared_discard_voice_cache,
     keep_voice_cache_to_note_dir as shared_keep_voice_cache_to_note_dir,
     list_voice_caches as shared_list_voice_caches,
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
@@ -1415,6 +1415,7 @@ pub fn transcribe_audio_async(
     });
 }
 
+#[cfg(test)]
 pub fn retry_voice_cache_async(
     data_dir: PathBuf,
     req_id: String,
@@ -2566,7 +2567,7 @@ mod tests {
         let dir = tmp_dir("nospeech-cache");
         let audio_b64 = minimal_wav_b64();
         let cached = save_audio_to_cache(&dir, &audio_b64, "audio/wav").unwrap();
-        keep_voice_cache(&dir, &cached).unwrap();
+        keep_voice_cache_to_note_dir(&dir, &cached, None, &[]).unwrap();
         let kept_sidecar = cached.with_extension("kept");
         assert!(kept_sidecar.is_file());
 
