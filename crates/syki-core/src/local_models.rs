@@ -13,6 +13,11 @@ pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/r
 pub const SMALL_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-small/resolve/main";
 pub const DIAGRAM_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-diagram/resolve/main";
 
+pub const LITE_V8_4_MODEL_FILE: &str = "syki-lite-v8.4-qwen35-4b-Q4_K_M.gguf";
+pub const LITE_V8_4_MODEL_SHA256: &str =
+    "a30ccd4547ecf2b34b51d0bbfdbac49ddcdfd97dc9791da87aa6307553944ae0";
+pub const LITE_V8_4_MODEL_SIZE: u64 = 2_741_241_792;
+
 pub const LITE_V8_2_MODEL_FILE: &str = "syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf";
 pub const LITE_V8_2_MODEL_SHA256: &str =
     "a6c92c34341c137a897e6726d2a36525e797b77f378a3dcab536fd0478d8e3a1";
@@ -80,6 +85,7 @@ pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
 /// and checked when determining whether the shared `llama-server` runtime is still needed.
 /// Excludes [`DIAGRAM_MODEL_FILE`].
 pub const MANAGED_LITE_MODEL_FILES: &[&str] = &[
+    LITE_V8_4_MODEL_FILE,
     LITE_V8_2_MODEL_FILE,
     LITE_V8_MODEL_FILE,
     LITE_V8_MINI_MODEL_FILE,
@@ -133,6 +139,7 @@ pub struct LiteModelPaths {
     pub v8_mini: Option<PathBuf>,
     pub v8: Option<PathBuf>,
     pub v8_2: Option<PathBuf>,
+    pub v8_4: Option<PathBuf>,
     pub small: Option<PathBuf>,
     pub diagram: Option<PathBuf>,
 }
@@ -164,6 +171,7 @@ impl LiteModelPaths {
         let v8_mini = find_exact(&mut resolver, "syki-lite-v8-mini", LITE_V8_MINI_MODEL_FILE);
         let v8 = find_exact(&mut resolver, "syki-lite-v8", LITE_V8_MODEL_FILE);
         let v8_2 = find_exact(&mut resolver, "syki-lite-v8.2", LITE_V8_2_MODEL_FILE);
+        let v8_4 = find_exact(&mut resolver, "syki-lite-v8.4", LITE_V8_4_MODEL_FILE);
         let small = find_exact(&mut resolver, "syki-small", SMALL_V5_MODEL_FILE);
         let diagram = find_exact(&mut resolver, "syki-diagram", DIAGRAM_MODEL_FILE);
         Self {
@@ -176,6 +184,7 @@ impl LiteModelPaths {
             v8_mini,
             v8,
             v8_2,
+            v8_4,
             small,
             diagram,
         }
@@ -210,12 +219,22 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
         return vec![
             LITE_V8_MINI_MODEL_FILE.to_string(),
             LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V8_4_MODEL_FILE.to_string(),
             LITE_V8_2_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v8.4") || lower.contains("v8_4") {
+        return vec![
+            LITE_V8_4_MODEL_FILE.to_string(),
+            LITE_V8_2_MODEL_FILE.to_string(),
+            LITE_V8_MODEL_FILE.to_string(),
+            LITE_V7_MODEL_FILE.to_string(),
         ];
     }
     if lower.contains("v8.2") || lower.contains("v8_2") {
         return vec![
             LITE_V8_2_MODEL_FILE.to_string(),
+            LITE_V8_4_MODEL_FILE.to_string(),
             LITE_V8_MODEL_FILE.to_string(),
             LITE_V7_MODEL_FILE.to_string(),
         ];
@@ -223,6 +242,7 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
     if lower.contains("v8") {
         return vec![
             LITE_V8_MODEL_FILE.to_string(),
+            LITE_V8_4_MODEL_FILE.to_string(),
             LITE_V8_2_MODEL_FILE.to_string(),
             LITE_V7_MODEL_FILE.to_string(),
         ];
@@ -238,6 +258,7 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
         return vec![
             LITE_V8_MINI_MODEL_FILE.to_string(),
             LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V8_4_MODEL_FILE.to_string(),
             LITE_V8_2_MODEL_FILE.to_string(),
         ];
     }
@@ -278,6 +299,7 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
         return vec!["syki-lite-v2-Q4_K_M.gguf".to_string()];
     }
     vec![
+        LITE_V8_4_MODEL_FILE.to_string(),
         LITE_V8_2_MODEL_FILE.to_string(),
         LITE_V8_MODEL_FILE.to_string(),
         LITE_V8_MINI_MODEL_FILE.to_string(),
@@ -314,6 +336,13 @@ pub fn resolve_download_spec(model: &str) -> ModelDownloadSpec {
             filename: LITE_V8_MINI_MODEL_FILE,
             sha256: LITE_V8_MINI_MODEL_SHA256,
             expected_size: LITE_V8_MINI_MODEL_SIZE,
+        }
+    } else if lower.contains("v8.4") || lower.contains("v8_4") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V8_4_MODEL_FILE,
+            sha256: LITE_V8_4_MODEL_SHA256,
+            expected_size: LITE_V8_4_MODEL_SIZE,
         }
     } else if lower.contains("v8.2") || lower.contains("v8_2") {
         ModelDownloadSpec {
@@ -381,9 +410,9 @@ pub fn resolve_download_spec(model: &str) -> ModelDownloadSpec {
     } else {
         ModelDownloadSpec {
             repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_2_MODEL_FILE,
-            sha256: LITE_V8_2_MODEL_SHA256,
-            expected_size: LITE_V8_2_MODEL_SIZE,
+            filename: LITE_V8_4_MODEL_FILE,
+            sha256: LITE_V8_4_MODEL_SHA256,
+            expected_size: LITE_V8_4_MODEL_SIZE,
         }
     }
 }
@@ -490,6 +519,7 @@ pub fn build_lite_status_payload(
     diagram_running: bool,
 ) -> Value {
     let any_model_installed = paths.small.is_some()
+        || paths.v8_4.is_some()
         || paths.v8_2.is_some()
         || paths.v8.is_some()
         || paths.v8_mini.is_some()
@@ -514,6 +544,7 @@ pub fn build_lite_status_payload(
         "v8MiniInstalled": paths.v8_mini.is_some(),
         "v8Installed": paths.v8.is_some(),
         "v8_2Installed": paths.v8_2.is_some(),
+        "v8_4Installed": paths.v8_4.is_some(),
         "smallInstalled": paths.small.is_some(),
         "diagramInstalled": paths.diagram.is_some(),
         "v3Path": path_to_string_or_empty(&paths.v3),
@@ -525,6 +556,7 @@ pub fn build_lite_status_payload(
         "v8MiniPath": path_to_string_or_empty(&paths.v8_mini),
         "v8Path": path_to_string_or_empty(&paths.v8),
         "v8_2Path": path_to_string_or_empty(&paths.v8_2),
+        "v8_4Path": path_to_string_or_empty(&paths.v8_4),
         "smallPath": path_to_string_or_empty(&paths.small),
         "diagramPath": path_to_string_or_empty(&paths.diagram),
         "installing": installing,
@@ -568,6 +600,10 @@ mod tests {
         assert_eq!(
             model_filename_candidates("syki-lite-v8-mini")[0],
             LITE_V8_MINI_MODEL_FILE
+        );
+        assert_eq!(
+            model_filename_candidates("syki-lite-v8.4")[0],
+            LITE_V8_4_MODEL_FILE
         );
         assert_eq!(
             model_filename_candidates("syki-lite-v8.2")[0],
@@ -614,7 +650,7 @@ mod tests {
             vec!["syki-lite-v2-Q4_K_M.gguf"]
         );
         let default_candidates = model_filename_candidates("syki-lite");
-        assert_eq!(default_candidates[0], LITE_V8_2_MODEL_FILE);
+        assert_eq!(default_candidates[0], LITE_V8_4_MODEL_FILE);
         assert_eq!(
             default_candidates.last().map(String::as_str),
             Some("syki-lite-Q4_K_M.gguf")
@@ -622,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_download_spec_routes_all_13_branches() {
+    fn resolve_download_spec_routes_all_14_branches() {
         let cases = [
             (
                 "syki-diagram",
@@ -644,6 +680,13 @@ mod tests {
                 LITE_V8_MINI_MODEL_FILE,
                 LITE_V8_MINI_MODEL_SHA256,
                 LITE_V8_MINI_MODEL_SIZE,
+            ),
+            (
+                "syki-lite-v8.4",
+                LITE_HF_REPO_BASE,
+                LITE_V8_4_MODEL_FILE,
+                LITE_V8_4_MODEL_SHA256,
+                LITE_V8_4_MODEL_SIZE,
             ),
             (
                 "syki-lite-v8.2",
@@ -711,9 +754,9 @@ mod tests {
             (
                 "syki-lite",
                 LITE_HF_REPO_BASE,
-                LITE_V8_2_MODEL_FILE,
-                LITE_V8_2_MODEL_SHA256,
-                LITE_V8_2_MODEL_SIZE,
+                LITE_V8_4_MODEL_FILE,
+                LITE_V8_4_MODEL_SHA256,
+                LITE_V8_4_MODEL_SIZE,
             ),
         ];
         for (model, repo_base, filename, sha256, expected_size) in cases {
@@ -812,7 +855,7 @@ mod tests {
         let empty =
             build_lite_status_payload(&LiteModelPaths::default(), false, false, false, false);
         let obj = empty.as_object().unwrap();
-        assert_eq!(obj.len(), 29);
+        assert_eq!(obj.len(), 31);
         assert!(obj.get("available").is_none());
         assert_eq!(empty["installed"], false);
         assert_eq!(empty["anyModelInstalled"], false);
@@ -838,8 +881,9 @@ mod tests {
         assert_eq!(diag_status["liteRunning"], false);
         assert_eq!(diag_status["diagramRunning"], true);
 
-        // v8.2 + runtime sets installed=true
+        // v8.4 + v8.2 + runtime sets installed=true
         let ready_paths = LiteModelPaths::resolve_with(|id| match id {
+            "syki-lite-v8.4" => Some(PathBuf::from(format!("/models/{LITE_V8_4_MODEL_FILE}"))),
             "syki-lite-v8.2" => Some(PathBuf::from(format!("/models/{LITE_V8_2_MODEL_FILE}"))),
             "syki-lite-v5" => Some(PathBuf::from(format!(
                 "/models/{LITE_V5_LEGACY_MODEL_FILE}"
@@ -849,6 +893,8 @@ mod tests {
         let ready = build_lite_status_payload(&ready_paths, true, true, true, false);
         assert_eq!(ready["installed"], true);
         assert_eq!(ready["anyModelInstalled"], true);
+        assert_eq!(ready["v8_4Installed"], true);
+        assert_eq!(ready["v8_4Path"], format!("/models/{LITE_V8_4_MODEL_FILE}"));
         assert_eq!(ready["v8_2Installed"], true);
         assert_eq!(ready["v5Installed"], true);
         assert_eq!(

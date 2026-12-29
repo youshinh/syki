@@ -28,7 +28,8 @@ pub use syki_core::local_models::{
     LITE_V5_MODEL_SHA256, LITE_V5_MODEL_SIZE, LITE_V6_MODEL_FILE, LITE_V6_MODEL_SHA256,
     LITE_V6_MODEL_SIZE, LITE_V7_MINI_MODEL_FILE, LITE_V7_MINI_MODEL_SHA256,
     LITE_V7_MINI_MODEL_SIZE, LITE_V7_MODEL_FILE, LITE_V7_MODEL_SHA256, LITE_V7_MODEL_SIZE,
-    LITE_V8_2_MODEL_FILE, LITE_V8_2_MODEL_SHA256, LITE_V8_2_MODEL_SIZE, LITE_V8_MINI_MODEL_FILE,
+    LITE_V8_2_MODEL_FILE, LITE_V8_2_MODEL_SHA256, LITE_V8_2_MODEL_SIZE, LITE_V8_4_MODEL_FILE,
+    LITE_V8_4_MODEL_SHA256, LITE_V8_4_MODEL_SIZE, LITE_V8_MINI_MODEL_FILE,
     LITE_V8_MINI_MODEL_SHA256, LITE_V8_MINI_MODEL_SIZE, LITE_V8_MODEL_FILE, LITE_V8_MODEL_SHA256,
     LITE_V8_MODEL_SIZE, MANAGED_LITE_MODEL_FILES, SMALL_DEFAULT_CTX, SMALL_HF_REPO_BASE,
     SMALL_V5_MODEL_FILE, SMALL_V5_MODEL_SHA256, SMALL_V5_MODEL_SIZE,
@@ -207,7 +208,7 @@ fn lite_server_command_options(
 pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<SidecarLease, String> {
     let model_path = resolve_lite_model_path(model, data_dir).ok_or_else(|| {
         format!(
-            "syki-lite GGUF model not found for '{}'. Place syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf (or syki-lite-v8-mini-qwen35-2b-Q4_K_M.gguf / syki-lite-v7-qwen35-4b-Q4_K_M.gguf) in <data_dir>/models or %USERPROFILE%/models.",
+            "syki-lite GGUF model not found for '{}'. Place syki-lite-v8.4-qwen35-4b-Q4_K_M.gguf (or syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf / syki-lite-v8-mini-qwen35-2b-Q4_K_M.gguf) in <data_dir>/models or %USERPROFILE%/models.",
             model.trim()
         )
     })?;
@@ -236,7 +237,7 @@ pub struct CascadeSidecarEndpoints {
 }
 
 /// Returns true when both required managed cascade models (2B `v8-mini` and the selected
-/// strong model: 4B `v8.2` or 8B `syki-small`) and the managed `llama-server` runtime are installed.
+/// strong model: 4B `v8.4` / legacy `v8.2` or 8B `syki-small`) and the managed `llama-server` runtime are installed.
 pub fn has_cascade_lite_models_for(strong_model: &str, data_dir: Option<&Path>) -> bool {
     let fast_ok = resolve_lite_model_path("syki-lite-v8-mini", data_dir)
         .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_MINI_MODEL_FILE));
@@ -244,14 +245,19 @@ pub fn has_cascade_lite_models_for(strong_model: &str, data_dir: Option<&Path>) 
     let strong_ok = if is_small_model_id(strong_trimmed) {
         resolve_lite_model_path("syki-small", data_dir)
             .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(SMALL_V5_MODEL_FILE))
-    } else {
+    } else if strong_trimmed.to_ascii_lowercase().contains("v8.2")
+        || strong_trimmed.to_ascii_lowercase().contains("v8_2")
+    {
         resolve_lite_model_path("syki-lite-v8.2", data_dir)
             .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_2_MODEL_FILE))
+    } else {
+        resolve_lite_model_path("syki-lite-v8.4", data_dir)
+            .is_some_and(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_4_MODEL_FILE))
     };
     fast_ok && strong_ok && resolve_lite_runtime_path(data_dir).is_some()
 }
 
-/// Starts both the 2B (`v8-mini`) fast sidecar and 4B (`v8.2`) strong sidecar on separate ports.
+/// Starts both the 2B (`v8-mini`) fast sidecar and 4B (`v8.4` / legacy `v8.2`) strong sidecar on separate ports.
 pub fn ensure_cascade_lite_servers(
     fast_model: &str,
     strong_model: &str,
@@ -263,7 +269,7 @@ pub fn ensure_cascade_lite_servers(
         fast_model.trim()
     };
     let strong_name = if strong_model.trim().is_empty() {
-        "syki-lite-v8.2"
+        "syki-lite-v8.4"
     } else {
         strong_model.trim()
     };
@@ -273,7 +279,7 @@ pub fn ensure_cascade_lite_servers(
         .ok_or_else(|| format!("syki-lite 4B GGUF model not found for '{strong_name}'."))?;
     if fast_path == strong_path {
         return Err(
-            "Both 2B (v8-mini) and 4B (v8.2) GGUF models are required for cascade mode."
+            "Both 2B (v8-mini) and 4B (v8.4) GGUF models are required for cascade mode."
                 .to_string(),
         );
     }
@@ -509,7 +515,9 @@ mod tests {
     #[test]
     fn model_candidates_prioritize_requested_version() {
         let def = model_filename_candidates("syki-lite");
-        assert_eq!(def[0], LITE_V8_2_MODEL_FILE);
+        assert_eq!(def[0], LITE_V8_4_MODEL_FILE);
+        let v8_4 = model_filename_candidates("syki-lite-v8.4");
+        assert_eq!(v8_4[0], LITE_V8_4_MODEL_FILE);
         let v8_2 = model_filename_candidates("syki-lite-v8.2");
         assert_eq!(v8_2[0], LITE_V8_2_MODEL_FILE);
         let v8 = model_filename_candidates("syki-lite-v8");
@@ -593,6 +601,10 @@ mod tests {
     #[test]
     fn download_filename_and_status_work() {
         assert_eq!(
+            resolve_download_spec("syki-lite-v8.4").filename,
+            LITE_V8_4_MODEL_FILE
+        );
+        assert_eq!(
             resolve_download_spec("syki-lite-v8.2").filename,
             LITE_V8_2_MODEL_FILE
         );
@@ -618,7 +630,7 @@ mod tests {
         );
         assert_eq!(
             resolve_download_spec("syki-lite").filename,
-            LITE_V8_2_MODEL_FILE
+            LITE_V8_4_MODEL_FILE
         );
         assert_eq!(
             resolve_download_spec("syki-lite-v5").filename,
@@ -661,6 +673,7 @@ mod tests {
         assert!(st.get("v8MiniInstalled").is_some());
         assert!(st.get("v8Installed").is_some());
         assert!(st.get("v8_2Installed").is_some());
+        assert!(st.get("v8_4Installed").is_some());
         assert!(st.get("smallInstalled").is_some());
         assert_eq!(
             st["installed"].as_bool(),
@@ -1508,7 +1521,7 @@ mod tests {
             Err(e) => e,
         };
         assert!(
-            err.contains("Both 2B (v8-mini) and 4B (v8.2)"),
+            err.contains("Both 2B (v8-mini) and 4B (v8.4)"),
             "unexpected error: {err}"
         );
 
