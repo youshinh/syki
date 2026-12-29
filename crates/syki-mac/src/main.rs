@@ -1295,18 +1295,41 @@ mod mac {
                     }
                 };
                 let p = Path::new(cache_path.trim());
-                match speech_mac::resolve_confined_voice_cache_path(&state.env.data_dir, p) {
-                    Err(e) => Err(e),
-                    Ok(confined) => {
-                        speech_mac::retry_voice_cache_async(
-                            state.env.data_dir.clone(),
-                            req_id,
-                            confined,
-                            voice_cfg,
-                            state.speech_emit(),
+                if let Err(e) =
+                    speech_mac::resolve_confined_voice_cache_path(&state.env.data_dir, p)
+                {
+                    Err(e)
+                } else {
+                    let data_dir = state.env.data_dir.clone();
+                    let emit = state.speech_emit();
+                    std::thread::spawn(move || {
+                        let mut outcome = speech_mac::transcribe_cached_file_outcome_with_config(
+                            &data_dir,
+                            Path::new(cache_path.trim()),
+                            &voice_cfg,
+                            true,
                         );
-                        Ok(json!(true))
-                    }
+                        if outcome.is_success() {
+                            let refined = speech_mac::apply_cloud_refinement_json(
+                                &data_dir,
+                                &voice_cfg,
+                                std::mem::take(&mut outcome.text),
+                            );
+                            outcome.text = refined.text;
+                            outcome.refine_err = refined.refine_err;
+                            outcome.refine_applied = refined.refine_applied;
+                        }
+                        if let Some(send) = emit {
+                            let payload = json!({
+                                "topic": "voice:result",
+                                "payload": outcome.to_voice_result_payload(&req_id, "")
+                            });
+                            if let Ok(js_payload) = serde_json::to_string(&payload) {
+                                send(format!("window.__sykiMacReceive && window.__sykiMacReceive({js_payload});"));
+                            }
+                        }
+                    });
+                    Ok(json!(true))
                 }
             }
             MacRpcMethod::ListVoiceCaches => {
