@@ -624,9 +624,40 @@ jobs:
             echo "Info.plist CFBundleShortVersionString mismatch: expected '${VER}', got '${PLIST_VER}'" >&2
             exit 1
           fi
+          STAGE_DIR="dist-stage-mac"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}/skills/syki" "${STAGE_DIR}/examples/plugins" "${STAGE_DIR}/config"
+          ditto dist/syki.app "${STAGE_DIR}/syki.app"
+          cp README.md README.ja.md LICENSE llms.txt "${STAGE_DIR}/"
+          cp -R frontend/resources/syki/. "${STAGE_DIR}/skills/syki/"
+          cp -R examples/plugins/. "${STAGE_DIR}/examples/plugins/"
+          cp config/perf_params.json "${STAGE_DIR}/config/"
           mkdir -p dist-release-mac
           ZIP_NAME="syki-v${VER}-macos-arm64.zip"
-          ditto -c -k --keepParent dist/syki.app "dist-release-mac/${ZIP_NAME}"
+          rm -f "dist-release-mac/${ZIP_NAME}"
+          ditto -c -k "${STAGE_DIR}" "dist-release-mac/${ZIP_NAME}"
+          ZIP_ENTRIES="$(unzip -Z1 "dist-release-mac/${ZIP_NAME}")"
+          for req in \
+            "syki.app/Contents/MacOS/syki-mac" \
+            "README.md" \
+            "README.ja.md" \
+            "LICENSE" \
+            "llms.txt" \
+            "skills/syki/SKILL.md" \
+            "skills/syki/syki-api.d.ts" \
+            "config/perf_params.json"; do
+            if ! grep -Fxq "${req}" <<< "${ZIP_ENTRIES}"; then
+              echo "macOS release ZIP checklist FAILED! Missing: ${req}" >&2
+              exit 1
+            fi
+          done
+          for pfx in "skills/syki/references/" "examples/plugins/"; do
+            if ! grep -Eq "^${pfx}.*[^/]$" <<< "${ZIP_ENTRIES}"; then
+              echo "macOS release ZIP checklist FAILED! Missing prefix: ${pfx}*" >&2
+              exit 1
+            fi
+          done
+          rm -rf "${STAGE_DIR}"
           (cd dist-release-mac && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS-macos-arm64.txt)
           cat dist-release-mac/SHA256SUMS-macos-arm64.txt
 

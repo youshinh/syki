@@ -46,7 +46,7 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 
 # 1. Core binaries & docs
-Copy-Item "target\release\syki.exe", "target\release\syki-cli.exe", "README.md", "README.ja.md", "LICENSE" -Destination $stage -Force
+Copy-Item "target\release\syki.exe", "target\release\syki-cli.exe", "README.md", "README.ja.md", "LICENSE", "llms.txt" -Destination $stage -Force
 
 # 2. skills/syki/ (from frontend/resources/syki/)
 $skillsDst = Join-Path $stage "skills\syki"
@@ -83,6 +83,7 @@ $requiredExact = @(
   "README.md",
   "README.ja.md",
   "LICENSE",
+  "llms.txt",
   "skills/syki/SKILL.md",
   "skills/syki/syki-api.d.ts",
   "config/perf_params.json"

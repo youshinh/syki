@@ -776,6 +776,7 @@ steps:
     'package_release.ps1 must compute SHA-256 of the release zip'
   );
   assert.match(pkgScript, /SHA256SUMS\.txt/, 'package_release.ps1 must write SHA256SUMS.txt');
+  assert.match(pkgScript, /"llms\.txt"/, 'package_release.ps1 must bundle and verify llms.txt');
   assert.match(
     pkgScript,
     /cargo build --locked --release -p syki-gui\b/,
