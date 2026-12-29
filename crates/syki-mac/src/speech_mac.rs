@@ -55,7 +55,7 @@ use syki_core::speech::voice_cache::{
     keep_voice_cache_to_note_dir as shared_keep_voice_cache_to_note_dir,
     list_voice_caches as shared_list_voice_caches,
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
-    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime, write_private_temp_file,
+    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
 };
 use syki_core::voice_error::{
     redact_url_secrets, SPEECH_BUSY, SPEECH_DOWNLOAD_FAILED, SPEECH_IO_FAILED,
@@ -937,30 +937,8 @@ fn build_download_curl_args(tmp_path: &Path, url: &str) -> Vec<String> {
 }
 
 fn format_curl_config_header(name: &str, value: &str) -> Result<String, String> {
-    if name.is_empty()
-        || name.chars().any(|c| c.is_control() || c == ':')
-        || value.chars().any(char::is_control)
-    {
-        return Err(
-            "invalid speech config: HTTP header contains invalid control characters".to_string(),
-        );
-    }
-    let escape = |s: &str| {
-        let mut out = String::with_capacity(s.len());
-        for ch in s.chars() {
-            match ch {
-                '\\' => out.push_str("\\\\"),
-                '"' => out.push_str("\\\""),
-                _ => out.push(ch),
-            }
-        }
-        out
-    };
-    Ok(format!(
-        "header = \"{}: {}\"\n",
-        escape(name),
-        escape(value)
-    ))
+    crate::curl_mac::format_curl_config_header(name, value)
+        .map_err(|e| format!("invalid speech config: {e}"))
 }
 
 fn build_cloud_curl_config(api_key: &str) -> Result<String, String> {
@@ -985,32 +963,12 @@ fn build_cloud_curl_args_with_timeout(
     url: &str,
     max_time_secs: u64,
 ) -> Vec<String> {
-    let proto_val = if validated_base.is_http_loopback {
-        "=http,https"
-    } else {
-        "=https"
-    };
-    let connect_timeout = max_time_secs.clamp(1, 20);
-    vec![
-        "-sS".to_string(),
-        "--proto".to_string(),
-        proto_val.to_string(),
-        "--proto-redir".to_string(),
-        proto_val.to_string(),
-        "--max-redirs".to_string(),
-        "0".to_string(),
-        "--connect-timeout".to_string(),
-        connect_timeout.to_string(),
-        "--max-time".to_string(),
-        max_time_secs.to_string(),
-        "-X".to_string(),
-        "POST".to_string(),
-        "--config".to_string(),
-        "-".to_string(),
-        "--data-binary".to_string(),
-        format!("@{}", body_path.to_string_lossy()),
-        url.to_string(),
-    ]
+    crate::curl_mac::build_post_curl_args(
+        body_path,
+        url,
+        validated_base.is_http_loopback,
+        max_time_secs,
+    )
 }
 
 fn build_refine_curl_config(
@@ -1035,41 +993,11 @@ fn build_refine_curl_config(
 }
 
 fn write_private_cloud_request_body(data_dir: &Path, body: &[u8]) -> Result<TempFileGuard, String> {
-    let tmp_dir = ensure_private_speech_tmp_dir(data_dir)?;
-    write_private_temp_file(&tmp_dir, "syki-gemini-req", "json", body)
-}
-
-fn redact_header_secret_lines(msg: &str) -> String {
-    let mut out = String::with_capacity(msg.len());
-    for (idx, line) in msg.split('\n').enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        let lower = line.to_ascii_lowercase();
-        let redacted = if let Some(pos) = lower.find("x-goog-api-key:") {
-            let prefix_end = pos + "x-goog-api-key:".len();
-            format!("{} [REDACTED]", &line[..prefix_end])
-        } else if let Some(pos) = lower.find("authorization:") {
-            let prefix_end = pos + "authorization:".len();
-            format!("{} [REDACTED]", &line[..prefix_end])
-        } else if let Some(pos) = lower.find("bearer ") {
-            let prefix_end = pos + "bearer ".len();
-            format!("{}[REDACTED]", &line[..prefix_end])
-        } else {
-            line.to_string()
-        };
-        out.push_str(&redacted);
-    }
-    out
+    crate::curl_mac::write_private_request_body(data_dir, "syki-gemini-req", body)
 }
 
 fn redact_curl_error(msg: &str, api_key: &str) -> String {
-    let mut out = redact_url_secrets(msg);
-    out = redact_header_secret_lines(&out);
-    if !api_key.is_empty() {
-        out = out.replace(api_key, "[REDACTED]");
-    }
-    out
+    crate::curl_mac::redact_curl_error(msg, &[api_key])
 }
 
 fn resolve_cloud_api_key(data_dir: &Path, base: &str, cfg: &Value) -> Result<String, String> {
