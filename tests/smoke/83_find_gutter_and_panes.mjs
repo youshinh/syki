@@ -45,11 +45,12 @@ export default {
     await s.ev("document.getElementById('btn-replace-all').click()");
     await s.waitFor("document.getElementById('editor').value === 'aXb'");
 
-    t.step('whole word finds a Japanese word that stands apart, and not the one inside a sentence');
+    t.step('whole word finds a Japanese word in prose and standing apart, and not a partial word');
     await setNote(s, JSON.stringify('これは日本語です。 a 日本語 b'));
     await s.ev("document.getElementById('btn-find-regex').click()");
     await s.ev("document.getElementById('btn-find-word').click()");
-    await searchFor(s, '日本語', '1/1');
+    await searchFor(s, '日本語', '1/2');
+    await searchFor(s, '日本', '0/0');
     await s.key('Escape');
 
     t.step('a note of 12,000 lines: the five-digit numbers fit in the gutter');

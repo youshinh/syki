@@ -17,65 +17,60 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+pub(crate) use syki_core::local_models::is_small_model_id;
+use syki_core::local_models::{
+    build_lite_status_payload, is_diagram_model_id, model_filename_candidates,
+    resolve_download_spec, resolve_hf_token, server_profile_for_model_filename, LiteModelPaths,
+    DECISION_MODEL_FILE, DECISION_MODEL_SHA256, DECISION_MODEL_SIZE, DECISION_MODEL_URL,
+    DIAGRAM_MODEL_FILE, INSTALL_BUSY_CODE, MANAGED_LITE_MODEL_FILES,
+};
+
 use crate::speech_mac::EmitJs;
-
-pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/resolve/main";
-pub const SMALL_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-small/resolve/main";
-pub const DIAGRAM_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-diagram/resolve/main";
-
-pub const DECISION_MODEL_FILE: &str = "syki-decision-v2-16l-Q4_K_M.gguf";
-pub const DECISION_MODEL_URL: &str =
-    "https://huggingface.co/youshinh/syki-decision/resolve/main/syki-decision-v2-16l-Q4_K_M.gguf";
-pub const DECISION_MODEL_SHA256: &str =
-    "0c845aa47a43c0b50f471c1c1d6d132a755cacb73931e1a42b1c74a26647ba11";
-pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
 
 static DECISION_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static DECISION_INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
 
-pub const GHOST_MODEL_ID: &str = "syki-ghost";
-pub const GHOST_MODEL_VERSION: &str = "v4.7";
-pub const GHOST_MODEL_FILE: &str = "syki-ghost-v4.7-IQ3_XXS.gguf";
-pub const GHOST_MODEL_URL: &str =
+const GHOST_MODEL_ID: &str = "syki-ghost";
+const GHOST_MODEL_VERSION: &str = "v4.7";
+const GHOST_MODEL_FILE: &str = "syki-ghost-v4.7-IQ3_XXS.gguf";
+const GHOST_MODEL_URL: &str =
     "https://huggingface.co/youshinh/syki-ghost/resolve/main/syki-ghost-v4.7-IQ3_XXS.gguf";
-pub const GHOST_MODEL_SHA256: &str =
-    "1cb9670390d97d14639b2c184c4061b06d6252c10a86ea99178dcd407ffec4dd";
-pub const GHOST_MODEL_SIZE: u64 = 186_622_784;
-pub const GHOST_PRESET_BASE_URL: &str = "syki-ghost://local";
+const GHOST_MODEL_SHA256: &str = "1cb9670390d97d14639b2c184c4061b06d6252c10a86ea99178dcd407ffec4dd";
+const GHOST_MODEL_SIZE: u64 = 186_622_784;
+const GHOST_PRESET_BASE_URL: &str = "syki-ghost://local";
 
 static GHOST_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static GHOST_INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
 
-pub const PII_MODEL_FILE: &str = "model_int8_full.onnx";
-pub const PII_MODEL_URL: &str =
+const PII_MODEL_FILE: &str = "model_int8_full.onnx";
+const PII_MODEL_URL: &str =
     "https://huggingface.co/youshinh/syki-filter/resolve/main/model_int8_full.onnx";
-pub const PII_MODEL_SHA256: &str =
-    "a5aa9e8254a8e570bd85ad684ec7f76ee55258bfdc326e1ed9a9c975426926b0";
-pub const PII_MODEL_SIZE: u64 = 133_613_962;
+const PII_MODEL_SHA256: &str = "a5aa9e8254a8e570bd85ad684ec7f76ee55258bfdc326e1ed9a9c975426926b0";
+const PII_MODEL_SIZE: u64 = 133_613_962;
 
-pub const PII_TOKENIZER_FILE: &str = "tokenizer.json";
-pub const PII_TOKENIZER_URL: &str =
+const PII_TOKENIZER_FILE: &str = "tokenizer.json";
+const PII_TOKENIZER_URL: &str =
     "https://huggingface.co/youshinh/syki-filter/resolve/main/tokenizer.json";
-pub const PII_TOKENIZER_SHA256: &str =
+const PII_TOKENIZER_SHA256: &str =
     "255aae49a5d53eb49a010007d725b0cfe5b9394b169b9996defb297aa7d63c61";
-pub const PII_TOKENIZER_SIZE: u64 = 6_724_973;
+const PII_TOKENIZER_SIZE: u64 = 6_724_973;
 
-pub const PII_MANIFEST_FILE: &str = "manifest.json";
-pub const PII_MANIFEST_URL: &str =
+const PII_MANIFEST_FILE: &str = "manifest.json";
+const PII_MANIFEST_URL: &str =
     "https://huggingface.co/youshinh/syki-filter/resolve/main/manifest.json";
-pub const PII_MANIFEST_SHA256: &str =
+const PII_MANIFEST_SHA256: &str =
     "fd035bf134478296e18dd85c09da7dcdadf15423e20b0e74f87637d27d4b0db1";
-pub const PII_MANIFEST_SIZE: u64 = 382;
+const PII_MANIFEST_SIZE: u64 = 382;
 
 #[cfg(target_arch = "aarch64")]
-pub const ORT_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
+const ORT_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
     url: "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz",
     sha256: "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856",
     size: 9_999_931,
 };
 
 #[cfg(not(target_arch = "aarch64"))]
-pub const ORT_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
+const ORT_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
     url: "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz",
     sha256: "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6",
     size: 11_676_322,
@@ -84,91 +79,22 @@ pub const ORT_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
 static PII_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static PII_INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
 
-pub const LITE_V8_2_MODEL_FILE: &str = "syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf";
-pub const LITE_V8_2_MODEL_SHA256: &str =
-    "a6c92c34341c137a897e6726d2a36525e797b77f378a3dcab536fd0478d8e3a1";
-pub const LITE_V8_2_MODEL_SIZE: u64 = 2_741_241_792;
-
-pub const LITE_V8_MODEL_FILE: &str = "syki-lite-v8-qwen35-4b-Q4_K_M.gguf";
-pub const LITE_V8_MODEL_SHA256: &str =
-    "444873f7ee2328f464ce6369c1af40a62b29760bdd7c6246d7703349a1cf68ba";
-pub const LITE_V8_MODEL_SIZE: u64 = 2_741_241_792;
-
-pub const LITE_V8_MINI_MODEL_FILE: &str = "syki-lite-v8-mini-qwen35-2b-Q4_K_M.gguf";
-pub const LITE_V8_MINI_MODEL_SHA256: &str =
-    "3f4450364e97a60a8b0fbbd88d13136abfca76b20b859ec33c9b75db1bf0606d";
-pub const LITE_V8_MINI_MODEL_SIZE: u64 = 1_285_207_744;
-
-pub const LITE_V7_MODEL_FILE: &str = "syki-lite-v7-qwen35-4b-Q4_K_M.gguf";
-pub const LITE_V7_MODEL_SHA256: &str =
-    "4ec56cb3e8cdec21d6c12617cc53a71867f0e0e7c4b5f4a378ece0eb63fd83dd";
-pub const LITE_V7_MODEL_SIZE: u64 = 2_741_241_760;
-
-pub const LITE_V7_MINI_MODEL_FILE: &str = "syki-lite-v7-mini-qwen35-2b-Q4_K_M.gguf";
-pub const LITE_V7_MINI_MODEL_SHA256: &str =
-    "0edd5845331e472f582c57e185498bc8b0d7792c8945e75351e5dfe3f012f2b2";
-pub const LITE_V7_MINI_MODEL_SIZE: u64 = 1_285_207_776;
-
-pub const LITE_V6_MODEL_FILE: &str = "syki-lite-qwen35-2b-edama-Q4_K_M.gguf";
-pub const LITE_V6_MODEL_SHA256: &str =
-    "73b03332c4c817ac259d8684b327f000e26b1468eb2bc8a0eeb1854e7901465e";
-pub const LITE_V6_MODEL_SIZE: u64 = 1_285_207_712;
-
-pub const LITE_V5_MODEL_FILE: &str = "syki-lite-v5-qwen3-Q4_K_M.gguf";
-pub const LITE_V5_MODEL_SHA256: &str =
-    "074e7a141f89ec114612fdfda5b63f42c456f23b476310331cb1a72b4b3d6ce6";
-pub const LITE_V5_MODEL_SIZE: u64 = 2_497_278_912;
-
-pub const LITE_V4_MODEL_FILE: &str = "syki-lite-v4-Q4_K_M.gguf";
-pub const LITE_V4_MODEL_SHA256: &str =
-    "9da519f12900b80da2e7db6d801da24eae112105f87440d09d184987f768ae98";
-pub const LITE_V4_MODEL_SIZE: u64 = 2_279_667_072;
-
-pub const LITE_V3_MODEL_FILE: &str = "syki-lite-v3-Q4_K_M.gguf";
-pub const LITE_V3_MODEL_SHA256: &str =
-    "ffedd2df1a0b29bc49ef17abfb353f7d0f72cbe2e50d981f2d3836566defc3f0";
-pub const LITE_V3_MODEL_SIZE: u64 = 2_279_667_072;
-
-pub const SMALL_V5_MODEL_FILE: &str = "syki-v5-v5_grpo2c_a075-Q4_K_M.gguf";
-pub const SMALL_V5_MODEL_SHA256: &str =
-    "abadfd1f63bf607b6844acbea71be5f33c7a88e84dec4f1e8882edfde792371d";
-pub const SMALL_V5_MODEL_SIZE: u64 = 5_304_886_080;
-
-pub const DIAGRAM_MODEL_FILE: &str = "syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf";
-pub const DIAGRAM_MODEL_SHA256: &str =
-    "9a39c981d56bfa6233a101c170a04290a5cef1ce7f46a321c6e5f777fa4542cc";
-pub const DIAGRAM_MODEL_SIZE: u64 = 534_701_728;
-
-pub const MANAGED_LITE_MODEL_FILES: &[&str] = &[
-    LITE_V8_2_MODEL_FILE,
-    LITE_V8_MODEL_FILE,
-    LITE_V8_MINI_MODEL_FILE,
-    LITE_V7_MODEL_FILE,
-    LITE_V7_MINI_MODEL_FILE,
-    LITE_V6_MODEL_FILE,
-    LITE_V5_MODEL_FILE,
-    "syki-lite-v5-Q4_K_M.gguf",
-    LITE_V4_MODEL_FILE,
-    LITE_V3_MODEL_FILE,
-    SMALL_V5_MODEL_FILE,
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RuntimeArchiveSpec {
-    pub url: &'static str,
-    pub sha256: &'static str,
-    pub size: u64,
+struct RuntimeArchiveSpec {
+    url: &'static str,
+    sha256: &'static str,
+    size: u64,
 }
 
 #[cfg(target_arch = "aarch64")]
-pub const LLAMA_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
+const LLAMA_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
     url: "https://github.com/ggml-org/llama.cpp/releases/download/b12818/llama-b12818-bin-macos-arm64.tar.gz",
     sha256: "b05fc72e0ed39d343f7e955d3fc67087ea56e161dc0cfb462f5f0163af372234",
     size: 16_928_757,
 };
 
 #[cfg(not(target_arch = "aarch64"))]
-pub const LLAMA_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
+const LLAMA_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
     url: "https://github.com/ggml-org/llama.cpp/releases/download/b12818/llama-b12818-bin-macos-x64.tar.gz",
     sha256: "fb387c67db69f9b40ff920a54353f235b8c112744a662350a3f129940dfaf85a",
     size: 12_657_418,
@@ -179,20 +105,14 @@ const LLAMA_RUNTIME_DIR_NAME: &str = "runtime";
 const IDLE_SLEEP_SECS: u64 = 300;
 const HEALTH_TIMEOUT_MS: u64 = 20_000;
 const DEFAULT_THREADS: usize = 8;
-const LITE_DEFAULT_CTX: usize = 2048;
-const SMALL_DEFAULT_CTX: usize = 4096;
-const DIAGRAM_DEFAULT_CTX: usize = 4096;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModelDownloadSpec {
-    pub repo_base: &'static str,
-    pub filename: &'static str,
-    pub sha256: &'static str,
-    pub expected_size: u64,
-}
 
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn llama_runtime_install_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 struct RunningSidecar {
     child: Child,
@@ -212,225 +132,12 @@ fn sidecar_slot(is_diagram: bool) -> &'static Mutex<Option<RunningSidecar>> {
     }
 }
 
-pub fn is_small_model_id(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    lower.contains("syki-small") || lower.contains("v5_grpo2c") || lower == "small"
-}
-
-fn is_diagram_model_id(model: &str) -> bool {
-    model.trim().to_ascii_lowercase().contains("diagram")
-}
-
-pub fn model_filename_candidates(model: &str) -> Vec<String> {
-    let m = model.trim();
-    let lower = m.to_ascii_lowercase();
-    if lower.ends_with(".gguf") {
-        return vec![m.to_string()];
-    }
-    if lower.contains("diagram") {
-        return vec![DIAGRAM_MODEL_FILE.to_string()];
-    }
-    if is_small_model_id(m) {
-        return vec![SMALL_V5_MODEL_FILE.to_string()];
-    }
-    if lower.contains("v8-mini") || lower.contains("v8_mini") {
-        return vec![
-            LITE_V8_MINI_MODEL_FILE.to_string(),
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V8_2_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v8.2") || lower.contains("v8_2") {
-        return vec![
-            LITE_V8_2_MODEL_FILE.to_string(),
-            LITE_V8_MODEL_FILE.to_string(),
-            LITE_V7_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v8") {
-        return vec![
-            LITE_V8_MODEL_FILE.to_string(),
-            LITE_V8_2_MODEL_FILE.to_string(),
-            LITE_V7_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v7-mini") || lower.contains("v7_mini") {
-        return vec![
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V7_MODEL_FILE.to_string(),
-            LITE_V5_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("mini") {
-        return vec![
-            LITE_V8_MINI_MODEL_FILE.to_string(),
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V8_2_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v7") {
-        return vec![
-            LITE_V7_MODEL_FILE.to_string(),
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V5_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v6") {
-        return vec![
-            LITE_V6_MODEL_FILE.to_string(),
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V5_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v5") {
-        return vec![
-            LITE_V5_MODEL_FILE.to_string(),
-            "syki-lite-v5-Q4_K_M.gguf".to_string(),
-            LITE_V4_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v4") {
-        return vec![
-            LITE_V4_MODEL_FILE.to_string(),
-            LITE_V3_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v3") {
-        return vec![
-            LITE_V3_MODEL_FILE.to_string(),
-            LITE_V4_MODEL_FILE.to_string(),
-        ];
-    }
-    vec![
-        LITE_V8_2_MODEL_FILE.to_string(),
-        LITE_V8_MODEL_FILE.to_string(),
-        LITE_V8_MINI_MODEL_FILE.to_string(),
-        LITE_V7_MODEL_FILE.to_string(),
-        LITE_V7_MINI_MODEL_FILE.to_string(),
-        LITE_V6_MODEL_FILE.to_string(),
-        LITE_V5_MODEL_FILE.to_string(),
-        LITE_V4_MODEL_FILE.to_string(),
-        LITE_V3_MODEL_FILE.to_string(),
-    ]
-}
-
-pub fn resolve_download_spec(model: &str) -> ModelDownloadSpec {
-    let lower = model.trim().to_ascii_lowercase();
-    if lower.contains("diagram") {
-        ModelDownloadSpec {
-            repo_base: DIAGRAM_HF_REPO_BASE,
-            filename: DIAGRAM_MODEL_FILE,
-            sha256: DIAGRAM_MODEL_SHA256,
-            expected_size: DIAGRAM_MODEL_SIZE,
-        }
-    } else if is_small_model_id(model) {
-        ModelDownloadSpec {
-            repo_base: SMALL_HF_REPO_BASE,
-            filename: SMALL_V5_MODEL_FILE,
-            sha256: SMALL_V5_MODEL_SHA256,
-            expected_size: SMALL_V5_MODEL_SIZE,
-        }
-    } else if lower.contains("v8-mini") || lower.contains("v8_mini") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_MINI_MODEL_FILE,
-            sha256: LITE_V8_MINI_MODEL_SHA256,
-            expected_size: LITE_V8_MINI_MODEL_SIZE,
-        }
-    } else if lower.contains("v8.2") || lower.contains("v8_2") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_2_MODEL_FILE,
-            sha256: LITE_V8_2_MODEL_SHA256,
-            expected_size: LITE_V8_2_MODEL_SIZE,
-        }
-    } else if lower.contains("v8") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_MODEL_FILE,
-            sha256: LITE_V8_MODEL_SHA256,
-            expected_size: LITE_V8_MODEL_SIZE,
-        }
-    } else if lower.contains("v7-mini") || lower.contains("v7_mini") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V7_MINI_MODEL_FILE,
-            sha256: LITE_V7_MINI_MODEL_SHA256,
-            expected_size: LITE_V7_MINI_MODEL_SIZE,
-        }
-    } else if lower.contains("mini") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_MINI_MODEL_FILE,
-            sha256: LITE_V8_MINI_MODEL_SHA256,
-            expected_size: LITE_V8_MINI_MODEL_SIZE,
-        }
-    } else if lower.contains("v7") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V7_MODEL_FILE,
-            sha256: LITE_V7_MODEL_SHA256,
-            expected_size: LITE_V7_MODEL_SIZE,
-        }
-    } else if lower.contains("v6") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V6_MODEL_FILE,
-            sha256: LITE_V6_MODEL_SHA256,
-            expected_size: LITE_V6_MODEL_SIZE,
-        }
-    } else if lower.contains("v5") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V5_MODEL_FILE,
-            sha256: LITE_V5_MODEL_SHA256,
-            expected_size: LITE_V5_MODEL_SIZE,
-        }
-    } else if lower.contains("v4") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V4_MODEL_FILE,
-            sha256: LITE_V4_MODEL_SHA256,
-            expected_size: LITE_V4_MODEL_SIZE,
-        }
-    } else if lower.contains("v3") {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V3_MODEL_FILE,
-            sha256: LITE_V3_MODEL_SHA256,
-            expected_size: LITE_V3_MODEL_SIZE,
-        }
-    } else {
-        ModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_2_MODEL_FILE,
-            sha256: LITE_V8_2_MODEL_SHA256,
-            expected_size: LITE_V8_2_MODEL_SIZE,
-        }
-    }
-}
-
-pub fn build_llama_server_args(model_path: &Path, port: u16) -> Vec<String> {
+fn build_llama_server_args(model_path: &Path, port: u16) -> Vec<String> {
     let fname = model_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    let is_diagram = fname.to_ascii_lowercase().contains("syki-diagram");
-    let is_small = is_small_model_id(fname);
-    let ctx_size = if is_diagram {
-        DIAGRAM_DEFAULT_CTX
-    } else if is_small {
-        SMALL_DEFAULT_CTX
-    } else {
-        LITE_DEFAULT_CTX
-    };
-    let alias = if is_diagram {
-        "syki-diagram"
-    } else if is_small {
-        "syki-small"
-    } else {
-        "syki-lite"
-    };
+    let profile = server_profile_for_model_filename(fname);
     let ngl = if cfg!(target_arch = "aarch64") {
         "99"
     } else {
@@ -450,28 +157,30 @@ pub fn build_llama_server_args(model_path: &Path, port: u16) -> Vec<String> {
         "-np".to_string(),
         "1".to_string(),
         "-c".to_string(),
-        ctx_size.to_string(),
+        profile.ctx_size.to_string(),
     ];
-    if is_small {
-        args.push("--reasoning".to_string());
-        args.push("auto".to_string());
-        args.push("--reasoning-format".to_string());
-        args.push("deepseek".to_string());
-        args.push("--chat-template-kwargs".to_string());
-        args.push(r#"{"reasoning_effort":"low"}"#.to_string());
-    } else {
+    if profile.skip_chat_parsing {
         args.push("--skip-chat-parsing".to_string());
+    }
+    if profile.reasoning_off {
         args.push("--reasoning".to_string());
         args.push("off".to_string());
-        args.push("--chat-template-kwargs".to_string());
-        args.push(r#"{"enable_thinking":false}"#.to_string());
+    } else if profile.reasoning_auto {
+        args.push("--reasoning".to_string());
+        args.push("auto".to_string());
     }
+    if let Some(fmt) = profile.reasoning_format {
+        args.push("--reasoning-format".to_string());
+        args.push(fmt.to_string());
+    }
+    args.push("--chat-template-kwargs".to_string());
+    args.push(profile.chat_template_kwargs.to_string());
     args.push("--alias".to_string());
-    args.push(alias.to_string());
+    args.push(profile.alias.to_string());
     args
 }
 
-pub fn resolve_runtime_path(data_dir: &Path) -> Option<PathBuf> {
+fn resolve_runtime_path(data_dir: &Path) -> Option<PathBuf> {
     let managed = data_dir
         .join(LLAMA_RUNTIME_DIR_NAME)
         .join(LLAMA_RUNTIME_BIN);
@@ -490,7 +199,7 @@ pub fn resolve_runtime_path(data_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-pub fn resolve_model_path(model: &str, data_dir: &Path) -> Option<PathBuf> {
+fn resolve_model_path(model: &str, data_dir: &Path) -> Option<PathBuf> {
     let candidates = model_filename_candidates(model);
     let mut dirs = vec![data_dir.join("models"), data_dir.to_path_buf()];
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
@@ -521,75 +230,18 @@ fn slot_status(is_diagram: bool) -> bool {
     false
 }
 
-pub fn get_lite_status(data_dir: &Path) -> Value {
-    let runtime_path = resolve_runtime_path(data_dir);
-    let find = |id: &str, file: &str| {
-        resolve_model_path(id, data_dir)
-            .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(file))
-    };
-    let v3_path = find("syki-lite-v3", LITE_V3_MODEL_FILE);
-    let v4_path = find("syki-lite-v4", LITE_V4_MODEL_FILE);
-    let v5_path = resolve_model_path("syki-lite-v5", data_dir).filter(|p| {
-        matches!(
-            p.file_name().and_then(|n| n.to_str()),
-            Some(LITE_V5_MODEL_FILE | "syki-lite-v5-Q4_K_M.gguf")
-        )
-    });
-    let v6_path = find("syki-lite-v6", LITE_V6_MODEL_FILE);
-    let v7_mini_path = find("syki-lite-v7-mini", LITE_V7_MINI_MODEL_FILE);
-    let v7_path = find("syki-lite-v7", LITE_V7_MODEL_FILE);
-    let v8_mini_path = find("syki-lite-v8-mini", LITE_V8_MINI_MODEL_FILE);
-    let v8_path = find("syki-lite-v8", LITE_V8_MODEL_FILE);
-    let v8_2_path = find("syki-lite-v8.2", LITE_V8_2_MODEL_FILE);
-    let small_path = find("syki-small", SMALL_V5_MODEL_FILE);
-    let diagram_path = find("syki-diagram", DIAGRAM_MODEL_FILE);
-
+pub(crate) fn get_lite_status(data_dir: &Path) -> Value {
+    let runtime_installed = resolve_runtime_path(data_dir).is_some();
+    let paths = LiteModelPaths::resolve_with(|id| resolve_model_path(id, data_dir));
     let lite_running = slot_status(false);
     let diagram_running = slot_status(true);
-    let runtime_installed = runtime_path.is_some();
-    let any_model_installed = small_path.is_some()
-        || v8_2_path.is_some()
-        || v8_path.is_some()
-        || v8_mini_path.is_some()
-        || v7_path.is_some()
-        || v7_mini_path.is_some()
-        || v6_path.is_some()
-        || v5_path.is_some()
-        || v4_path.is_some()
-        || v3_path.is_some();
-    let installed = runtime_installed && any_model_installed;
-
-    json!({
-        "installed": installed,
-        "anyModelInstalled": any_model_installed,
-        "runtimeInstalled": runtime_installed,
-        "v3Installed": v3_path.is_some(),
-        "v4Installed": v4_path.is_some(),
-        "v5Installed": v5_path.is_some(),
-        "v6Installed": v6_path.is_some(),
-        "v7MiniInstalled": v7_mini_path.is_some(),
-        "v7Installed": v7_path.is_some(),
-        "v8MiniInstalled": v8_mini_path.is_some(),
-        "v8Installed": v8_path.is_some(),
-        "v8_2Installed": v8_2_path.is_some(),
-        "smallInstalled": small_path.is_some(),
-        "diagramInstalled": diagram_path.is_some(),
-        "v3Path": v3_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v4Path": v4_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v5Path": v5_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v6Path": v6_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v7MiniPath": v7_mini_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v7Path": v7_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v8MiniPath": v8_mini_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v8Path": v8_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v8_2Path": v8_2_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "smallPath": small_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "diagramPath": diagram_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "installing": INSTALL_IN_PROGRESS.load(Ordering::Acquire),
-        "running": lite_running || diagram_running,
-        "liteRunning": lite_running,
-        "diagramRunning": diagram_running,
-    })
+    build_lite_status_payload(
+        &paths,
+        runtime_installed,
+        INSTALL_IN_PROGRESS.load(Ordering::Acquire),
+        lite_running,
+        diagram_running,
+    )
 }
 
 struct InstallProgress<'a> {
@@ -601,26 +253,31 @@ struct InstallProgress<'a> {
     cancel: &'a AtomicBool,
 }
 
-fn emit_topic_event(
+fn emit_topic_event_with_code(
     progress: &InstallProgress<'_>,
     state: &str,
     done: u64,
     total: u64,
     message: &str,
+    code: Option<&str>,
 ) {
     let Some(cb) = progress.emit else {
         return;
     };
+    let mut payload = json!({
+        "reqId": progress.req_id,
+        "stage": progress.stage,
+        "state": state,
+        "done": done,
+        "total": total,
+        "message": message,
+    });
+    if let Some(c) = code {
+        payload["code"] = json!(c);
+    }
     let msg = json!({
         "topic": progress.topic,
-        "payload": {
-            "reqId": progress.req_id,
-            "stage": progress.stage,
-            "state": state,
-            "done": done,
-            "total": total,
-            "message": message,
-        }
+        "payload": payload,
     });
     if let Ok(raw) = serde_json::to_string(&msg) {
         cb(format!(
@@ -629,29 +286,87 @@ fn emit_topic_event(
     }
 }
 
-fn emit_install_event(
-    emit: &Option<EmitJs>,
-    req_id: &str,
-    stage: &str,
+fn emit_topic_event(
+    progress: &InstallProgress<'_>,
     state: &str,
     done: u64,
     total: u64,
     message: &str,
 ) {
-    emit_topic_event(
-        &InstallProgress {
-            topic: "lite:install",
-            emit,
-            req_id,
-            stage,
-            label: message,
-            cancel: &INSTALL_CANCEL,
-        },
-        state,
-        done,
-        total,
-        message,
-    );
+    emit_topic_event_with_code(progress, state, done, total, message, None);
+}
+
+fn build_download_curl_args(dest_part: &Path, url: &str, use_stdin_config: bool) -> Vec<String> {
+    let mut args = vec![
+        "-fSL".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
+        "--proto-redir".to_string(),
+        "=https".to_string(),
+        "--retry".to_string(),
+        "2".to_string(),
+        "--connect-timeout".to_string(),
+        "20".to_string(),
+        "-o".to_string(),
+        dest_part.to_string_lossy().into_owned(),
+    ];
+    if use_stdin_config {
+        args.push("-K".to_string());
+        args.push("-".to_string());
+    }
+    args.push("--".to_string());
+    args.push(url.to_string());
+    args
+}
+
+fn format_curl_config_header(name: &str, value: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.chars().any(|c| c.is_control() || c == ':')
+        || value.chars().any(char::is_control)
+    {
+        return Err("invalid HTTP header: contains invalid control characters".to_string());
+    }
+    let escape = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                _ => out.push(ch),
+            }
+        }
+        out
+    };
+    Ok(format!(
+        "header = \"{}: {}\"\n",
+        escape(name),
+        escape(value)
+    ))
+}
+
+fn build_hf_auth_curl_config(hf_token: Option<&str>) -> Result<Option<String>, String> {
+    let Some(tok) = hf_token else {
+        return Ok(None);
+    };
+    if tok.chars().any(char::is_control) {
+        return Err("invalid HuggingFace token: contains control characters".to_string());
+    }
+    let t = tok.trim();
+    if t.is_empty() || !t.starts_with("hf_") {
+        return Ok(None);
+    }
+    format_curl_config_header("Authorization", &format!("Bearer {t}")).map(Some)
+}
+
+fn redact_download_error(stderr: &str, hf_token: Option<&str>) -> String {
+    let mut out = stderr.to_string();
+    if let Some(tok) = hf_token {
+        let t = tok.trim();
+        if !t.is_empty() {
+            out = out.replace(t, "[REDACTED]");
+        }
+    }
+    out
 }
 
 fn download_with_curl(
@@ -661,23 +376,37 @@ fn download_with_curl(
     hf_token: Option<&str>,
     progress: &InstallProgress<'_>,
 ) -> Result<(), String> {
+    let curl_config = build_hf_auth_curl_config(hf_token)?;
     if let Some(parent) = dest_part.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let _ = std::fs::remove_file(dest_part);
+    let args = build_download_curl_args(dest_part, url, curl_config.is_some());
     let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args(["-fSL", "--retry", "2", "-o"])
-        .arg(dest_part)
+    cmd.args(&args)
+        .stdin(if curl_config.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    if let Some(tok) = hf_token {
-        let t = tok.trim();
-        if !t.is_empty() && t.starts_with("hf_") {
-            cmd.arg("-H").arg(format!("Authorization: Bearer {t}"));
+    let mut child = cmd.spawn().map_err(|e| format!("curl spawn failed: {e}"))?;
+    if let Some(cfg) = curl_config {
+        let write_res = match child.stdin.take() {
+            Some(mut stdin) => stdin.write_all(cfg.as_bytes()),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "curl stdin unavailable",
+            )),
+        };
+        if let Err(e) = write_res {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(dest_part);
+            return Err(format!("curl stdin write failed: {e}"));
         }
     }
-    cmd.arg(url);
-    let mut child = cmd.spawn().map_err(|e| format!("curl spawn failed: {e}"))?;
     let mut last_emit = Instant::now();
     loop {
         if progress.cancel.load(Ordering::Acquire) {
@@ -696,7 +425,8 @@ fn download_with_curl(
                     let _ = stderr.read_to_string(&mut err_buf);
                 }
                 let _ = std::fs::remove_file(dest_part);
-                return Err(format!("download failed ({status}): {}", err_buf.trim()));
+                let safe_err = redact_download_error(err_buf.trim(), hf_token);
+                return Err(format!("download failed ({status}): {safe_err}"));
             }
             Ok(None) => {
                 if last_emit.elapsed() >= Duration::from_millis(350) {
@@ -708,6 +438,7 @@ fn download_with_curl(
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 let _ = std::fs::remove_file(dest_part);
                 return Err(e.to_string());
             }
@@ -804,210 +535,234 @@ fn extract_llama_runtime(archive_path: &Path, runtime_dir: &Path) -> Result<(), 
     Ok(())
 }
 
-pub fn cancel_lite_install() {
-    INSTALL_CANCEL.store(true, Ordering::Release);
+fn ensure_llama_runtime_installed(
+    data_dir: &Path,
+    runtime_prog: &InstallProgress<'_>,
+    progress_total: u64,
+) -> bool {
+    let _lock = llama_runtime_install_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if runtime_prog.cancel.load(Ordering::Acquire) {
+        emit_topic_event(runtime_prog, "canceled", 0, progress_total, "canceled");
+        return false;
+    }
+    if resolve_runtime_path(data_dir).is_some() {
+        return true;
+    }
+    let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
+    let archive_part = runtime_dir.join("llama-runtime.tar.gz.part");
+    emit_topic_event(runtime_prog, "progress", 0, progress_total, "llama-server");
+    if let Err(e) = download_with_curl(
+        LLAMA_MACOS_RUNTIME.url,
+        &archive_part,
+        progress_total,
+        None,
+        runtime_prog,
+    ) {
+        let (state, msg) = if e == "__CANCELED__" {
+            ("canceled", "canceled".to_string())
+        } else {
+            ("error", format!("llama-server 取得失敗: {e}"))
+        };
+        emit_topic_event(runtime_prog, state, 0, progress_total, &msg);
+        return false;
+    }
+    if let Err(e) = verify_sha256_file(
+        &archive_part,
+        LLAMA_MACOS_RUNTIME.sha256,
+        LLAMA_MACOS_RUNTIME.size,
+    ) {
+        let _ = std::fs::remove_file(&archive_part);
+        emit_topic_event(
+            runtime_prog,
+            "error",
+            0,
+            progress_total,
+            &format!("llama-server 検証失敗: {e}"),
+        );
+        return false;
+    }
+    let extract_res = extract_llama_runtime(&archive_part, &runtime_dir);
+    let _ = std::fs::remove_file(&archive_part);
+    if let Err(e) = extract_res {
+        emit_topic_event(
+            runtime_prog,
+            "error",
+            0,
+            progress_total,
+            &format!("llama-server 展開失敗: {e}"),
+        );
+        return false;
+    }
+    true
 }
 
-pub fn install_lite_async(
-    data_dir: PathBuf,
-    model: String,
+struct ManagedGgufInstall {
+    topic: &'static str,
+    in_progress: &'static AtomicBool,
+    cancel: &'static AtomicBool,
+    url: String,
+    filename: &'static str,
+    sha256: &'static str,
+    expected_size: u64,
     hf_token: String,
+}
+
+fn install_managed_gguf_async(
+    data_dir: PathBuf,
     req_id: String,
     emit: Option<EmitJs>,
+    cfg: ManagedGgufInstall,
 ) {
-    if INSTALL_IN_PROGRESS
+    if cfg
+        .in_progress
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        emit_install_event(
-            &emit,
-            &req_id,
-            "model",
+        let init_prog = InstallProgress {
+            topic: cfg.topic,
+            emit: &emit,
+            req_id: &req_id,
+            stage: "init",
+            label: INSTALL_BUSY_CODE,
+            cancel: cfg.cancel,
+        };
+        emit_topic_event_with_code(
+            &init_prog,
             "error",
             0,
             0,
-            "既にダウンロードが進行中です",
+            INSTALL_BUSY_CODE,
+            Some(INSTALL_BUSY_CODE),
         );
         return;
     }
-    INSTALL_CANCEL.store(false, Ordering::Release);
+    cfg.cancel.store(false, Ordering::Release);
 
     std::thread::spawn(move || {
-        struct Guard;
+        struct Guard(&'static AtomicBool);
         impl Drop for Guard {
             fn drop(&mut self) {
-                INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+                self.0.store(false, Ordering::Release);
             }
         }
-        let _guard = Guard;
+        let _guard = Guard(cfg.in_progress);
 
-        // 1. Ensure macOS llama-server runtime
+        // 1. Ensure shared macOS llama-server runtime
         if resolve_runtime_path(&data_dir).is_none() {
-            let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
-            let archive_part = runtime_dir.join("llama-runtime.tar.gz.part");
-            emit_install_event(
-                &emit,
-                &req_id,
-                "runtime",
-                "progress",
-                0,
-                LLAMA_MACOS_RUNTIME.size,
-                "llama-server",
-            );
-            if let Err(e) = download_with_curl(
-                LLAMA_MACOS_RUNTIME.url,
-                &archive_part,
-                LLAMA_MACOS_RUNTIME.size,
-                None,
-                &InstallProgress {
-                    topic: "lite:install",
-                    emit: &emit,
-                    req_id: &req_id,
-                    stage: "runtime",
-                    label: "llama-server",
-                    cancel: &INSTALL_CANCEL,
-                },
-            ) {
-                let state = if e == "__CANCELED__" {
-                    "canceled"
-                } else {
-                    "error"
-                };
-                let msg = if e == "__CANCELED__" {
-                    "canceled".to_string()
-                } else {
-                    format!("llama-server 取得失敗: {e}")
-                };
-                emit_install_event(
-                    &emit,
-                    &req_id,
-                    "runtime",
-                    state,
-                    0,
-                    LLAMA_MACOS_RUNTIME.size,
-                    &msg,
-                );
-                return;
-            }
-            if let Err(e) = verify_sha256_file(
-                &archive_part,
-                LLAMA_MACOS_RUNTIME.sha256,
-                LLAMA_MACOS_RUNTIME.size,
-            ) {
-                let _ = std::fs::remove_file(&archive_part);
-                emit_install_event(
-                    &emit,
-                    &req_id,
-                    "runtime",
-                    "error",
-                    0,
-                    LLAMA_MACOS_RUNTIME.size,
-                    &format!("llama-server 検証失敗: {e}"),
-                );
-                return;
-            }
-            let extract_res = extract_llama_runtime(&archive_part, &runtime_dir);
-            let _ = std::fs::remove_file(&archive_part);
-            if let Err(e) = extract_res {
-                emit_install_event(
-                    &emit,
-                    &req_id,
-                    "runtime",
-                    "error",
-                    0,
-                    LLAMA_MACOS_RUNTIME.size,
-                    &format!("llama-server 展開失敗: {e}"),
-                );
+            let runtime_prog = InstallProgress {
+                topic: cfg.topic,
+                emit: &emit,
+                req_id: &req_id,
+                stage: "runtime",
+                label: "llama-server",
+                cancel: cfg.cancel,
+            };
+            if !ensure_llama_runtime_installed(&data_dir, &runtime_prog, LLAMA_MACOS_RUNTIME.size) {
                 return;
             }
         }
 
         // 2. Download & verify target GGUF model
-        let spec = resolve_download_spec(&model);
+        let model_prog = InstallProgress {
+            topic: cfg.topic,
+            emit: &emit,
+            req_id: &req_id,
+            stage: "model",
+            label: cfg.filename,
+            cancel: cfg.cancel,
+        };
         let models_dir = data_dir.join("models");
-        let dest = models_dir.join(spec.filename);
+        let dest = models_dir.join(cfg.filename);
         if !dest.is_file() {
-            let part = models_dir.join(format!("{}.part", spec.filename));
-            let url = format!("{}/{}", spec.repo_base, spec.filename);
-            let token_opt = if hf_token.trim().is_empty() {
-                None
-            } else {
-                Some(hf_token.as_str())
-            };
-            emit_install_event(
-                &emit,
-                &req_id,
-                "model",
-                "progress",
-                0,
-                spec.expected_size,
-                spec.filename,
-            );
+            let part = models_dir.join(format!("{}.part", cfg.filename));
+            let token = resolve_hf_token(&cfg.hf_token);
+            emit_topic_event(&model_prog, "progress", 0, cfg.expected_size, cfg.filename);
             if let Err(e) = download_with_curl(
-                &url,
+                &cfg.url,
                 &part,
-                spec.expected_size,
-                token_opt,
-                &InstallProgress {
-                    topic: "lite:install",
-                    emit: &emit,
-                    req_id: &req_id,
-                    stage: "model",
-                    label: spec.filename,
-                    cancel: &INSTALL_CANCEL,
-                },
+                cfg.expected_size,
+                token.as_deref(),
+                &model_prog,
             ) {
-                let state = if e == "__CANCELED__" {
-                    "canceled"
+                let (state, msg) = if e == "__CANCELED__" {
+                    ("canceled", "canceled".to_string())
                 } else {
-                    "error"
+                    ("error", e)
                 };
-                let msg = if e == "__CANCELED__" {
-                    "canceled".to_string()
-                } else {
-                    e
-                };
-                emit_install_event(&emit, &req_id, "model", state, 0, spec.expected_size, &msg);
+                emit_topic_event(&model_prog, state, 0, cfg.expected_size, &msg);
                 return;
             }
-            if let Err(e) = verify_sha256_file(&part, spec.sha256, spec.expected_size) {
+            if let Err(e) = verify_sha256_file(&part, cfg.sha256, cfg.expected_size) {
                 let _ = std::fs::remove_file(&part);
-                emit_install_event(
-                    &emit,
-                    &req_id,
-                    "model",
+                emit_topic_event(
+                    &model_prog,
                     "error",
                     0,
-                    spec.expected_size,
+                    cfg.expected_size,
                     &format!("モデル検証失敗: {e}"),
                 );
                 return;
             }
             if let Err(e) = std::fs::rename(&part, &dest) {
                 let _ = std::fs::remove_file(&part);
-                emit_install_event(
-                    &emit,
-                    &req_id,
-                    "model",
+                emit_topic_event(
+                    &model_prog,
                     "error",
                     0,
-                    spec.expected_size,
+                    cfg.expected_size,
                     &format!("モデル配置失敗: {e}"),
                 );
                 return;
             }
         }
 
-        emit_install_event(
-            &emit,
-            &req_id,
-            "model",
+        let done_prog = InstallProgress {
+            topic: cfg.topic,
+            emit: &emit,
+            req_id: &req_id,
+            stage: "done",
+            label: cfg.filename,
+            cancel: cfg.cancel,
+        };
+        emit_topic_event(
+            &done_prog,
             "completed",
-            spec.expected_size,
-            spec.expected_size,
-            spec.filename,
+            cfg.expected_size,
+            cfg.expected_size,
+            cfg.filename,
         );
     });
+}
+
+pub(crate) fn cancel_lite_install() {
+    INSTALL_CANCEL.store(true, Ordering::Release);
+}
+
+pub(crate) fn install_lite_async(
+    data_dir: PathBuf,
+    model: String,
+    hf_token: String,
+    req_id: String,
+    emit: Option<EmitJs>,
+) {
+    let spec = resolve_download_spec(&model);
+    install_managed_gguf_async(
+        data_dir,
+        req_id,
+        emit,
+        ManagedGgufInstall {
+            topic: "lite:install",
+            in_progress: &INSTALL_IN_PROGRESS,
+            cancel: &INSTALL_CANCEL,
+            url: format!("{}/{}", spec.repo_base, spec.filename),
+            filename: spec.filename,
+            sha256: spec.sha256,
+            expected_size: spec.expected_size,
+            hf_token,
+        },
+    );
 }
 
 fn check_health(port: u16) -> bool {
@@ -1041,7 +796,7 @@ fn pick_ephemeral_port() -> Result<u16, String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn ensure_lite_server(model: &str, data_dir: &Path) -> Result<String, String> {
+pub(crate) fn ensure_lite_server(model: &str, data_dir: &Path) -> Result<String, String> {
     let model_path = resolve_model_path(model, data_dir).ok_or_else(|| {
         format!(
             "Local GGUF model not found for '{}'. Download it from Settings -> AI Models.",
@@ -1138,12 +893,52 @@ fn stop_slot(is_diagram: bool) {
     }
 }
 
-pub fn stop_all_sidecars() {
+pub(crate) fn stop_all_sidecars() {
     stop_slot(false);
     stop_slot(true);
 }
 
-pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
+fn has_any_managed_local_model(data_dir: &Path) -> bool {
+    let models_dir = data_dir.join("models");
+    if MANAGED_LITE_MODEL_FILES
+        .iter()
+        .copied()
+        .chain(std::iter::once(DIAGRAM_MODEL_FILE))
+        .any(|f| models_dir.join(f).is_file() || data_dir.join(f).is_file())
+    {
+        return true;
+    }
+    if data_dir
+        .join("decision")
+        .join(DECISION_MODEL_FILE)
+        .is_file()
+        || models_dir.join(DECISION_MODEL_FILE).is_file()
+        || data_dir.join(DECISION_MODEL_FILE).is_file()
+    {
+        return true;
+    }
+    if ghost_dir(data_dir).join(GHOST_MODEL_FILE).is_file()
+        || models_dir.join(GHOST_MODEL_FILE).is_file()
+    {
+        return true;
+    }
+    false
+}
+
+fn cleanup_runtime_if_unused(data_dir: &Path) -> Result<(), String> {
+    let _lock = llama_runtime_install_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !has_any_managed_local_model(data_dir) {
+        let rt_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
+        if rt_dir.exists() {
+            std::fs::remove_dir_all(&rt_dir).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_lite(data_dir: &Path) -> Result<(), String> {
     stop_slot(false);
     let models_dir = data_dir.join("models");
     for filename in MANAGED_LITE_MODEL_FILES {
@@ -1153,6 +948,7 @@ pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
             }
         }
     }
+    cleanup_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
@@ -1165,7 +961,7 @@ fn resolve_decision_model_path(data_dir: &Path) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-pub fn get_decision_status(data_dir: &Path) -> Value {
+pub(crate) fn get_decision_status(data_dir: &Path) -> Value {
     let runtime_path = resolve_runtime_path(data_dir);
     let model_path = resolve_decision_model_path(data_dir);
     let runtime_installed = runtime_path.is_some();
@@ -1180,11 +976,11 @@ pub fn get_decision_status(data_dir: &Path) -> Value {
     })
 }
 
-pub fn cancel_decision_install() {
+pub(crate) fn cancel_decision_install() {
     DECISION_INSTALL_CANCEL.store(true, Ordering::Release);
 }
 
-pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
+pub(crate) fn remove_decision(data_dir: &Path) -> Result<(), String> {
     for candidate in [
         data_dir.join("models").join(DECISION_MODEL_FILE),
         data_dir.join(DECISION_MODEL_FILE),
@@ -1193,170 +989,26 @@ pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
             std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
         }
     }
+    cleanup_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
-pub fn install_decision_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
-    let runtime_progress = InstallProgress {
-        topic: "decision:install",
-        emit: &emit,
-        req_id: &req_id,
-        stage: "runtime",
-        label: "llama-server",
-        cancel: &DECISION_INSTALL_CANCEL,
-    };
-    if DECISION_INSTALL_IN_PROGRESS
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        emit_topic_event(
-            &runtime_progress,
-            "error",
-            0,
-            0,
-            "既にダウンロードが進行中です",
-        );
-        return;
-    }
-    DECISION_INSTALL_CANCEL.store(false, Ordering::Release);
-
-    std::thread::spawn(move || {
-        struct Guard;
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                DECISION_INSTALL_IN_PROGRESS.store(false, Ordering::Release);
-            }
-        }
-        let _guard = Guard;
-
-        let runtime_prog = InstallProgress {
+pub(crate) fn install_decision_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
+    install_managed_gguf_async(
+        data_dir,
+        req_id,
+        emit,
+        ManagedGgufInstall {
             topic: "decision:install",
-            emit: &emit,
-            req_id: &req_id,
-            stage: "runtime",
-            label: "llama-server",
+            in_progress: &DECISION_INSTALL_IN_PROGRESS,
             cancel: &DECISION_INSTALL_CANCEL,
-        };
-        if resolve_runtime_path(&data_dir).is_none() {
-            let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
-            let archive_part = runtime_dir.join("llama-runtime.tar.gz.part");
-            emit_topic_event(
-                &runtime_prog,
-                "progress",
-                0,
-                LLAMA_MACOS_RUNTIME.size,
-                "llama-server",
-            );
-            if let Err(e) = download_with_curl(
-                LLAMA_MACOS_RUNTIME.url,
-                &archive_part,
-                LLAMA_MACOS_RUNTIME.size,
-                None,
-                &runtime_prog,
-            ) {
-                let (state, msg) = if e == "__CANCELED__" {
-                    ("canceled", "canceled".to_string())
-                } else {
-                    ("error", format!("llama-server 取得失敗: {e}"))
-                };
-                emit_topic_event(&runtime_prog, state, 0, LLAMA_MACOS_RUNTIME.size, &msg);
-                return;
-            }
-            if let Err(e) = verify_sha256_file(
-                &archive_part,
-                LLAMA_MACOS_RUNTIME.sha256,
-                LLAMA_MACOS_RUNTIME.size,
-            ) {
-                let _ = std::fs::remove_file(&archive_part);
-                emit_topic_event(
-                    &runtime_prog,
-                    "error",
-                    0,
-                    LLAMA_MACOS_RUNTIME.size,
-                    &format!("llama-server 検証失敗: {e}"),
-                );
-                return;
-            }
-            let extract_res = extract_llama_runtime(&archive_part, &runtime_dir);
-            let _ = std::fs::remove_file(&archive_part);
-            if let Err(e) = extract_res {
-                emit_topic_event(
-                    &runtime_prog,
-                    "error",
-                    0,
-                    LLAMA_MACOS_RUNTIME.size,
-                    &format!("llama-server 展開失敗: {e}"),
-                );
-                return;
-            }
-        }
-
-        let model_prog = InstallProgress {
-            topic: "decision:install",
-            emit: &emit,
-            req_id: &req_id,
-            stage: "model",
-            label: DECISION_MODEL_FILE,
-            cancel: &DECISION_INSTALL_CANCEL,
-        };
-        let models_dir = data_dir.join("models");
-        let dest = models_dir.join(DECISION_MODEL_FILE);
-        if !dest.is_file() {
-            let part = models_dir.join(format!("{DECISION_MODEL_FILE}.part"));
-            emit_topic_event(
-                &model_prog,
-                "progress",
-                0,
-                DECISION_MODEL_SIZE,
-                DECISION_MODEL_FILE,
-            );
-            if let Err(e) = download_with_curl(
-                DECISION_MODEL_URL,
-                &part,
-                DECISION_MODEL_SIZE,
-                None,
-                &model_prog,
-            ) {
-                let (state, msg) = if e == "__CANCELED__" {
-                    ("canceled", "canceled".to_string())
-                } else {
-                    ("error", e)
-                };
-                emit_topic_event(&model_prog, state, 0, DECISION_MODEL_SIZE, &msg);
-                return;
-            }
-            if let Err(e) = verify_sha256_file(&part, DECISION_MODEL_SHA256, DECISION_MODEL_SIZE) {
-                let _ = std::fs::remove_file(&part);
-                emit_topic_event(
-                    &model_prog,
-                    "error",
-                    0,
-                    DECISION_MODEL_SIZE,
-                    &format!("モデル検証失敗: {e}"),
-                );
-                return;
-            }
-            if let Err(e) = std::fs::rename(&part, &dest) {
-                let _ = std::fs::remove_file(&part);
-                emit_topic_event(
-                    &model_prog,
-                    "error",
-                    0,
-                    DECISION_MODEL_SIZE,
-                    &format!("モデル配置失敗: {e}"),
-                );
-                return;
-            }
-        }
-
-        emit_topic_event(
-            &model_prog,
-            "done",
-            DECISION_MODEL_SIZE,
-            DECISION_MODEL_SIZE,
-            DECISION_MODEL_FILE,
-        );
-    });
+            url: DECISION_MODEL_URL.to_string(),
+            filename: DECISION_MODEL_FILE,
+            sha256: DECISION_MODEL_SHA256,
+            expected_size: DECISION_MODEL_SIZE,
+            hf_token: String::new(),
+        },
+    );
 }
 
 fn ghost_dir(data_dir: &Path) -> PathBuf {
@@ -1372,7 +1024,7 @@ fn resolve_ghost_model_path(data_dir: &Path) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-pub fn get_ghost_status(data_dir: &Path) -> Value {
+pub(crate) fn get_ghost_status(data_dir: &Path) -> Value {
     let dir = ghost_dir(data_dir);
     let runtime_installed = resolve_runtime_path(data_dir).is_some();
     let model_path = resolve_ghost_model_path(data_dir);
@@ -1401,11 +1053,11 @@ pub fn get_ghost_status(data_dir: &Path) -> Value {
     })
 }
 
-pub fn cancel_ghost_install() {
+pub(crate) fn cancel_ghost_install() {
     GHOST_INSTALL_CANCEL.store(true, Ordering::Release);
 }
 
-pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
+pub(crate) fn remove_ghost(data_dir: &Path) -> Result<(), String> {
     if GHOST_INSTALL_IN_PROGRESS.load(Ordering::Acquire) {
         return Err("ダウンロード進行中は削除できません".to_string());
     }
@@ -1417,28 +1069,30 @@ pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
             std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
         }
     }
+    cleanup_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
-pub fn install_ghost_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
-    let runtime_progress = InstallProgress {
-        topic: "ghost:install",
-        emit: &emit,
-        req_id: &req_id,
-        stage: "runtime",
-        label: "llama-server",
-        cancel: &GHOST_INSTALL_CANCEL,
-    };
+pub(crate) fn install_ghost_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
     if GHOST_INSTALL_IN_PROGRESS
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        emit_topic_event(
-            &runtime_progress,
+        let init_prog = InstallProgress {
+            topic: "ghost:install",
+            emit: &emit,
+            req_id: &req_id,
+            stage: "init",
+            label: INSTALL_BUSY_CODE,
+            cancel: &GHOST_INSTALL_CANCEL,
+        };
+        emit_topic_event_with_code(
+            &init_prog,
             "error",
             0,
             0,
-            "既にダウンロードが進行中です",
+            INSTALL_BUSY_CODE,
+            Some(INSTALL_BUSY_CODE),
         );
         return;
     }
@@ -1471,52 +1125,8 @@ pub fn install_ghost_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJ
             0
         }) + (if need_model { GHOST_MODEL_SIZE } else { 0 });
 
-        if need_runtime {
-            let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
-            let archive_part = runtime_dir.join("llama-runtime.tar.gz.part");
-            emit_topic_event(&runtime_prog, "progress", 0, grand_total, "llama-server");
-            if let Err(e) = download_with_curl(
-                LLAMA_MACOS_RUNTIME.url,
-                &archive_part,
-                grand_total,
-                None,
-                &runtime_prog,
-            ) {
-                let (state, msg) = if e == "__CANCELED__" {
-                    ("canceled", "canceled".to_string())
-                } else {
-                    ("error", format!("llama-server 取得失敗: {e}"))
-                };
-                emit_topic_event(&runtime_prog, state, 0, grand_total, &msg);
-                return;
-            }
-            if let Err(e) = verify_sha256_file(
-                &archive_part,
-                LLAMA_MACOS_RUNTIME.sha256,
-                LLAMA_MACOS_RUNTIME.size,
-            ) {
-                let _ = std::fs::remove_file(&archive_part);
-                emit_topic_event(
-                    &runtime_prog,
-                    "error",
-                    0,
-                    grand_total,
-                    &format!("llama-server 検証失敗: {e}"),
-                );
-                return;
-            }
-            let extract_res = extract_llama_runtime(&archive_part, &runtime_dir);
-            let _ = std::fs::remove_file(&archive_part);
-            if let Err(e) = extract_res {
-                emit_topic_event(
-                    &runtime_prog,
-                    "error",
-                    0,
-                    grand_total,
-                    &format!("llama-server 展開失敗: {e}"),
-                );
-                return;
-            }
+        if need_runtime && !ensure_llama_runtime_installed(&data_dir, &runtime_prog, grand_total) {
+            return;
         }
 
         let model_prog = InstallProgress {
@@ -1669,7 +1279,7 @@ fn extract_ort_runtime(archive_path: &Path, pii_dir: &Path) -> Result<(), String
     Ok(())
 }
 
-pub fn get_pii_model_status(data_dir: &Path) -> Value {
+pub(crate) fn get_pii_model_status(data_dir: &Path) -> Value {
     let dir = pii_dir(data_dir);
     let model_path = dir.join(PII_MODEL_FILE);
     let tokenizer_path = dir.join(PII_TOKENIZER_FILE);
@@ -1701,11 +1311,11 @@ pub fn get_pii_model_status(data_dir: &Path) -> Value {
     })
 }
 
-pub fn cancel_pii_filter_install() {
+pub(crate) fn cancel_pii_filter_install() {
     PII_INSTALL_CANCEL.store(true, Ordering::Release);
 }
 
-pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
+pub(crate) fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
     if PII_INSTALL_IN_PROGRESS.load(Ordering::Acquire) {
         return Err("ダウンロード進行中は削除できません".to_string());
     }
@@ -1719,7 +1329,7 @@ pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn install_pii_filter_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
+pub(crate) fn install_pii_filter_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
     let runtime_progress = InstallProgress {
         topic: "pii:install",
         emit: &emit,
@@ -1915,6 +1525,11 @@ pub fn install_pii_filter_async(data_dir: PathBuf, req_id: String, emit: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use syki_core::local_models::{
+        LITE_V8_2_MODEL_FILE, SMALL_HF_REPO_BASE, SMALL_V5_MODEL_FILE, SMALL_V5_MODEL_SHA256,
+        SMALL_V5_MODEL_SIZE,
+    };
 
     #[test]
     fn resolves_syki_small_spec_and_candidates() {
@@ -2081,5 +1696,164 @@ mod tests {
         assert_eq!(pii_after["installed"].as_bool(), Some(false));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_lite_and_decision_clean_up_runtime_only_when_no_managed_models_remain() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-mac-runtime-cleanup-{nanos}"));
+        let data_dir = root.join("data");
+        let models_dir = data_dir.join("models");
+        let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        std::fs::write(runtime_dir.join(LLAMA_RUNTIME_BIN), b"bin").unwrap();
+        std::fs::write(models_dir.join(LITE_V8_2_MODEL_FILE), b"lite").unwrap();
+        std::fs::write(models_dir.join(DECISION_MODEL_FILE), b"decision").unwrap();
+
+        // Removing lite while decision still exists must keep <data_dir>/runtime
+        remove_lite(&data_dir).unwrap();
+        assert!(runtime_dir.join(LLAMA_RUNTIME_BIN).is_file());
+
+        // Removing the last managed model (decision) must delete <data_dir>/runtime
+        remove_decision(&data_dir).unwrap();
+        assert!(!runtime_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn duplicate_install_emits_model_install_busy_and_already_installed_emits_done_completed() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-mac-installer-events-{nanos}"));
+        let data_dir = root.join("data");
+        let models_dir = data_dir.join("models");
+        let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        std::fs::write(runtime_dir.join(LLAMA_RUNTIME_BIN), b"bin").unwrap();
+        std::fs::write(models_dir.join(DECISION_MODEL_FILE), b"decision").unwrap();
+
+        // 1. Busy rejection emits MODEL_INSTALL_BUSY code & message
+        let busy_events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let busy_capture = Arc::clone(&busy_events);
+        let busy_emit: EmitJs = Arc::new(move |js| {
+            busy_capture.lock().unwrap().push(js);
+        });
+        DECISION_INSTALL_IN_PROGRESS.store(true, Ordering::Release);
+        install_decision_async(data_dir.clone(), "req-busy".to_string(), Some(busy_emit));
+        DECISION_INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+        let captured_busy = busy_events.lock().unwrap();
+        assert_eq!(captured_busy.len(), 1);
+        assert!(captured_busy[0].contains(r#""code":"MODEL_INSTALL_BUSY""#));
+        assert!(captured_busy[0].contains(r#""stage":"init""#));
+        assert!(captured_busy[0].contains(r#""state":"error""#));
+
+        // 2. When runtime & model already exist, installer completes with stage=done, state=completed
+        let done_events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let done_capture = Arc::clone(&done_events);
+        let done_emit: EmitJs = Arc::new(move |js| {
+            done_capture.lock().unwrap().push(js);
+        });
+        install_decision_async(data_dir.clone(), "req-done".to_string(), Some(done_emit));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if !done_events.lock().unwrap().is_empty()
+                && !DECISION_INSTALL_IN_PROGRESS.load(Ordering::Acquire)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let captured_done = done_events.lock().unwrap();
+        assert_eq!(captured_done.len(), 1);
+        assert!(captured_done[0].contains(r#""stage":"done""#));
+        assert!(captured_done[0].contains(r#""state":"completed""#));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn download_curl_args_pin_https_and_never_expose_auth() {
+        let dest = Path::new("/tmp/syki-model.gguf.part");
+        let url = "https://huggingface.co/youshinh/syki-lite/resolve/main/model.gguf";
+
+        for use_stdin_config in [false, true] {
+            let args = build_download_curl_args(dest, url, use_stdin_config);
+            assert!(args.windows(2).any(|w| w == ["--proto", "=https"]));
+            assert!(args.windows(2).any(|w| w == ["--proto-redir", "=https"]));
+            assert!(args.windows(2).any(|w| w == ["--connect-timeout", "20"]));
+            assert!(args
+                .windows(2)
+                .any(|w| w == ["-o", "/tmp/syki-model.gguf.part"]));
+            assert_eq!(args.get(args.len() - 2).map(String::as_str), Some("--"));
+            assert_eq!(args.last().map(String::as_str), Some(url));
+            assert_eq!(args.windows(2).any(|w| w == ["-K", "-"]), use_stdin_config);
+            for arg in &args {
+                assert_ne!(arg, "-H");
+                assert_ne!(arg, "--header");
+                assert_ne!(arg, "--location-trusted");
+                assert!(!arg.contains("Authorization"));
+                assert!(!arg.contains("hf_"));
+            }
+        }
+    }
+
+    #[test]
+    fn curl_config_header_escapes_special_chars_and_rejects_control_chars() {
+        let cfg = build_hf_auth_curl_config(Some(r#"  hf_tok"en\123  "#))
+            .unwrap()
+            .expect("valid hf_ token should produce stdin config");
+        assert_eq!(
+            cfg,
+            "header = \"Authorization: Bearer hf_tok\\\"en\\\\123\"\n"
+        );
+
+        assert_eq!(build_hf_auth_curl_config(None).unwrap(), None);
+        assert_eq!(build_hf_auth_curl_config(Some("")).unwrap(), None);
+        assert_eq!(build_hf_auth_curl_config(Some("   ")).unwrap(), None);
+        assert_eq!(
+            build_hf_auth_curl_config(Some("not_hf_token")).unwrap(),
+            None
+        );
+
+        for bad in [
+            "hf_bad\nurl = file:///etc/passwd",
+            "hf_bad\rkey",
+            "hf_bad\0key",
+            "hf_bad\n",
+        ] {
+            let err = build_hf_auth_curl_config(Some(bad)).unwrap_err();
+            assert!(!err.contains("hf_bad"), "error leaked token: {err}");
+        }
+
+        assert!(format_curl_config_header("", "val").is_err());
+        assert!(format_curl_config_header("Bad:Name", "val").is_err());
+        assert!(format_curl_config_header("X-Test\n", "val").is_err());
+        assert!(format_curl_config_header("X-Test", "bad\rval").is_err());
+        assert!(format_curl_config_header("X-Test", "bad\0val").is_err());
+    }
+
+    #[test]
+    fn redact_download_error_strips_hf_token() {
+        let tok = "hf_super_secret_token_12345";
+        let raw = format!("curl: (22) failed with token {tok} while fetching");
+        let safe = redact_download_error(&raw, Some(tok));
+        assert!(!safe.contains(tok));
+        assert!(safe.contains("[REDACTED]"));
+        assert_eq!(
+            redact_download_error("curl: (22) 404", None),
+            "curl: (22) 404"
+        );
     }
 }

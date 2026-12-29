@@ -1147,7 +1147,7 @@ mod mac {
                 let req_id = param_str(params, 0, "reqId").unwrap_or_default();
                 let model = param_str(params, 1, "model")
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "syki-lite-v8.2".to_string());
+                    .unwrap_or_else(|| "syki-lite-v8.4".to_string());
                 let hf_token = param_str(params, 2, "hfToken").unwrap_or_default();
                 lite_mac::install_lite_async(
                     state.env.data_dir.clone(),
@@ -1168,7 +1168,7 @@ mod mac {
             MacRpcMethod::EnsureLiteServer => {
                 let model = param_str(params, 0, "model")
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "syki-lite-v8.2".to_string());
+                    .unwrap_or_else(|| "syki-lite-v8.4".to_string());
                 lite_mac::ensure_lite_server(&model, &state.env.data_dir).map(|url| json!(url))
             }
 
@@ -1468,7 +1468,6 @@ mod mac {
             | "updateQuickCaptureShortcut"
             | "setIMEMode"
             | "cancelCommandFilter"
-            | "cancelGhostInstall"
             | "cancelPiiFilterInstall"
             | "printPreviewClose"
             | "abortMeetingRecording"
@@ -2274,8 +2273,6 @@ mod mac {
                 "updateQuickCaptureShortcut",
                 "setIMEMode",
                 "cancelCommandFilter",
-                "cancelGhostInstall",
-                "cancelPiiFilterInstall",
                 "printPreviewClose",
                 "abortMeetingRecording",
                 "saveQcThemeCache",
@@ -2307,7 +2304,9 @@ mod mac {
                 "openPath",
                 "revealPath",
                 "showInFileExplorer",
+                "installGhostAsync",
                 "installDecisionAsync",
+                "installPiiFilterAsync",
                 "queryLLMAsync",
                 "prefetchSpeechModel",
                 "installSpeechPartAsync",

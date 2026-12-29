@@ -293,29 +293,51 @@ def main():
                 # 1. Activate pinned tabs via #btn-pin-tabs
                 ensure_tabs_pinned(page, True)
 
-                # 2. Verify 800x540, 640x480, and 480x540 (<= 520px media query)
+                # 2. Verify 800x540, 640x480, and 480x540 (<= 520px media query collapses pinned rail to overlay)
                 for vw, vh in [(800, 540), (640, 480), (480, 540)]:
                     page.set_viewport_size({"width": vw, "height": vh})
                     page.wait_for_timeout(50)
 
                     for bar_id in ("inline-prompt-bar", "cli-filter-bar"):
                         open_bar(page, bar_id)
-                        tab_r, bar_r = assert_no_left_overlap(page, bar_id, vw, f"{vw}x{vh}")
-                        print(
-                            f"PASS [{vw}x{vh}] #{bar_id}: "
-                            f"tab.right={tab_r['right']:.1f} <= bar.left={bar_r['left']:.1f}, "
-                            f"bar.right={bar_r['right']:.1f} <= {vw}"
-                        )
+                        if vw <= 520:
+                            bar_r = get_rect(page, f"#{bar_id}")
+                            rail_pe = page.evaluate("() => getComputedStyle(document.getElementById('tab-index-left')).pointerEvents")
+                            assert rail_pe == "none", f"[{vw}x{vh}] Expected collapsed #tab-index-left pointer-events: none, got {rail_pe!r}"
+                            assert bar_r["left"] >= -0.5 and bar_r["right"] <= vw + 0.5, (
+                                f"[{vw}x{vh}] #{bar_id} overflows viewport: left={bar_r['left']:.1f}, right={bar_r['right']:.1f}, vw={vw}"
+                            )
+                            print(
+                                f"PASS [{vw}x{vh} <=520px collapsed rail] #{bar_id}: "
+                                f"bar=({bar_r['left']:.1f}..{bar_r['right']:.1f}), rail pointer-events={rail_pe}"
+                            )
+                        else:
+                            tab_r, bar_r = assert_no_left_overlap(page, bar_id, vw, f"{vw}x{vh}")
+                            print(
+                                f"PASS [{vw}x{vh}] #{bar_id}: "
+                                f"tab.right={tab_r['right']:.1f} <= bar.left={bar_r['left']:.1f}, "
+                                f"bar.right={bar_r['right']:.1f} <= {vw}"
+                            )
                         if shots_dir and (vw, vh) in ((800, 540), (640, 480)) and bar_id == "inline-prompt-bar":
                             page.screenshot(path=str(shots_dir / f"pinned_inline_prompt_{vw}x{vh}.png"))
 
                     open_bar(page, "find-replace-bar", with_replace=True)
-                    tab_r, bar_r = assert_no_left_overlap(page, "find-replace-bar", vw, f"{vw}x{vh} find+replace")
-                    print(
-                        f"PASS [{vw}x{vh}] #find-replace-bar (replace open): "
-                        f"tab.right={tab_r['right']:.1f} <= bar.left={bar_r['left']:.1f}, "
-                        f"bar.right={bar_r['right']:.1f} <= {vw}"
-                    )
+                    if vw <= 520:
+                        bar_r = get_rect(page, "#find-replace-bar")
+                        assert bar_r["left"] >= -0.5 and bar_r["right"] <= vw + 0.5, (
+                            f"[{vw}x{vh} find+replace] #find-replace-bar overflows viewport: left={bar_r['left']:.1f}, right={bar_r['right']:.1f}, vw={vw}"
+                        )
+                        print(
+                            f"PASS [{vw}x{vh} <=520px collapsed rail] #find-replace-bar (replace open): "
+                            f"bar=({bar_r['left']:.1f}..{bar_r['right']:.1f})"
+                        )
+                    else:
+                        tab_r, bar_r = assert_no_left_overlap(page, "find-replace-bar", vw, f"{vw}x{vh} find+replace")
+                        print(
+                            f"PASS [{vw}x{vh}] #find-replace-bar (replace open): "
+                            f"tab.right={tab_r['right']:.1f} <= bar.left={bar_r['left']:.1f}, "
+                            f"bar.right={bar_r['right']:.1f} <= {vw}"
+                        )
                     if shots_dir and (vw, vh) in ((800, 540), (640, 480)):
                         page.screenshot(path=str(shots_dir / f"pinned_find_replace_{vw}x{vh}.png"))
 
@@ -1340,6 +1362,261 @@ def main():
                 print(
                     f"PASS [body.tabs-top[data-view='agent']]: --ov-inset-left=0px, "
                     f"--ov-inset-right={top_agent_insets['rightPx']:.1f}px, 0 px^2 overlap on all 5 surfaces"
+                )
+
+                # 12. Agent pane overlays (.agent-launcher & .agent-mermaid-overlay) with pinned right tabs,
+                #     compact <=520px reflow, top-tab mode, and unpinned side-tab mode.
+                set_tab_bar_top_via_settings(False)
+                ensure_tabs_pinned(page, True)
+                page.set_viewport_size({"width": 1280, "height": 720})
+                page.wait_for_timeout(50)
+
+                # Open real Agent view via #btn-agent-side so .agent-launcher and Start button render
+                if page.evaluate("() => document.body.getAttribute('data-view') !== 'agent' || !document.querySelector('.agent-launcher:not(.hidden)')"):
+                    page.locator("#btn-agent-side").click(force=True)
+                page.wait_for_selector(".agent-launcher:not(.hidden) .agent-launcher-card", state="visible", timeout=10000)
+                page.wait_for_selector(".agent-launcher .agent-launcher-actions .agent-launcher-btn.primary", state="attached", timeout=5000)
+                page.evaluate(
+                    """() => {
+                        const rightStrip = document.getElementById('tab-index-right');
+                        if (rightStrip) rightStrip.hidden = false;
+                    }"""
+                )
+
+                def mount_agent_mermaid_overlay(page_obj):
+                    page_obj.evaluate(
+                        """() => {
+                            const pane = document.getElementById('secondary-agent-pane');
+                            if (!pane) return;
+                            pane.querySelectorAll('.agent-mermaid-overlay').forEach(el => el.remove());
+                            const ov = document.createElement('div');
+                            ov.className = 'agent-mermaid-overlay';
+                            ov.setAttribute('role', 'dialog');
+                            ov.setAttribute('aria-modal', 'true');
+                            ov.innerHTML =
+                                '<div class="agent-mermaid-bar">'
+                                + '<span>Mermaid Preview</span>'
+                                + '<div class="agent-mermaid-bar-actions">'
+                                + '<button type="button" class="agent-launcher-btn primary">Insert to Note</button>'
+                                + '<button type="button" class="agent-launcher-btn" aria-label="Close Mermaid preview">&times;</button>'
+                                + '</div></div>'
+                                + '<div class="agent-mermaid-body markdown-body">'
+                                + '<svg width="520" height="220" viewBox="0 0 520 220" xmlns="http://www.w3.org/2000/svg">'
+                                + '<rect x="10" y="20" width="140" height="60" rx="8" fill="none" stroke="currentColor" stroke-width="2"/>'
+                                + '<text x="80" y="55" text-anchor="middle" fill="currentColor" font-size="14">Agent Pane</text>'
+                                + '<line x1="150" y1="50" x2="230" y2="50" stroke="currentColor" stroke-width="2"/>'
+                                + '<rect x="230" y="20" width="140" height="60" rx="8" fill="none" stroke="currentColor" stroke-width="2"/>'
+                                + '<text x="300" y="55" text-anchor="middle" fill="currentColor" font-size="14">Mermaid Body</text>'
+                                + '<line x1="370" y1="50" x2="430" y2="50" stroke="currentColor" stroke-width="2"/>'
+                                + '<rect x="430" y="20" width="80" height="60" rx="8" fill="none" stroke="currentColor" stroke-width="2"/>'
+                                + '<text x="470" y="55" text-anchor="middle" fill="currentColor" font-size="14">Note</text>'
+                                + '</svg></div>';
+                            pane.appendChild(ov);
+                        }"""
+                    )
+
+                def remove_agent_mermaid_overlay(page_obj):
+                    page_obj.evaluate("() => document.querySelectorAll('.agent-mermaid-overlay').forEach(el => el.remove())")
+
+                def hit_test_point(page_obj, x, y):
+                    return page_obj.evaluate(
+                        """([px, py]) => {
+                            const el = document.elementFromPoint(px, py);
+                            if (!el) return { found: false };
+                            return {
+                                found: true,
+                                tag: el.tagName,
+                                id: el.id || '',
+                                cls: typeof el.className === 'string' ? el.className : '',
+                                inLauncher: !!el.closest('.agent-launcher'),
+                                inStartBtn: !!el.closest('.agent-launcher .agent-launcher-actions .agent-launcher-btn.primary'),
+                                inMermaid: !!el.closest('.agent-mermaid-overlay'),
+                                inRightRail: !!el.closest('#tab-index-right'),
+                            };
+                        }""",
+                        [x, y],
+                    )
+
+                start_btn_sel = ".agent-launcher .agent-launcher-actions .agent-launcher-btn.primary"
+
+                for vw, vh in [(1280, 720), (1024, 720), (800, 600)]:
+                    page.set_viewport_size({"width": vw, "height": vh})
+                    page.wait_for_timeout(60)
+                    # Scroll Start button into view if launcher scrolls vertically on shorter viewports
+                    page.evaluate(
+                        """(sel) => {
+                            const btn = document.querySelector(sel);
+                            if (btn) btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                        }""",
+                        start_btn_sel,
+                    )
+                    page.wait_for_timeout(40)
+
+                    for sel in (".agent-launcher", ".agent-launcher-card", start_btn_sel):
+                        assert_zero_rail_overlap(
+                            page,
+                            sel,
+                            vw,
+                            f"agent-pinned {vw}x{vh} {sel}",
+                            check_left=True,
+                            check_right=True,
+                        )
+                    start_r = get_rect(page, start_btn_sel)
+                    start_hit = hit_test_point(
+                        page,
+                        (start_r["left"] + start_r["right"]) / 2.0,
+                        (start_r["top"] + start_r["bottom"]) / 2.0,
+                    )
+                    assert start_hit["found"] and start_hit["inStartBtn"] and not start_hit["inRightRail"], (
+                        f"[agent-pinned {vw}x{vh}] Start button center hit-test failed: {start_hit} (rect={start_r})"
+                    )
+                    if shots_dir:
+                        page.screenshot(path=str(shots_dir / f"agent_launcher_pinned_{vw}x{vh}.png"))
+
+                    # Mount Mermaid overlay and verify 0px overlap, 10px bar padding-right, and hit-test
+                    mount_agent_mermaid_overlay(page)
+                    page.wait_for_timeout(40)
+                    for sel in (".agent-mermaid-overlay", ".agent-mermaid-body"):
+                        assert_zero_rail_overlap(
+                            page,
+                            sel,
+                            vw,
+                            f"agent-pinned {vw}x{vh} {sel}",
+                            check_left=True,
+                            check_right=True,
+                        )
+                    bar_pad_right = page.evaluate(
+                        "() => parseFloat(getComputedStyle(document.querySelector('.agent-mermaid-bar')).paddingRight) || 0"
+                    )
+                    assert abs(bar_pad_right - 10.0) <= 0.5, (
+                        f"[agent-pinned {vw}x{vh}] Expected .agent-mermaid-bar padding-right=10px (no double-offset), got {bar_pad_right:.1f}px"
+                    )
+                    body_r = get_rect(page, ".agent-mermaid-body")
+                    mermaid_hit = hit_test_point(
+                        page,
+                        body_r["right"] - 12.0,
+                        (body_r["top"] + body_r["bottom"]) / 2.0,
+                    )
+                    assert mermaid_hit["found"] and mermaid_hit["inMermaid"] and not mermaid_hit["inRightRail"], (
+                        f"[agent-pinned {vw}x{vh}] Mermaid body right-mid hit-test failed: {mermaid_hit} (rect={body_r})"
+                    )
+                    if shots_dir:
+                        page.screenshot(path=str(shots_dir / f"agent_mermaid_pinned_{vw}x{vh}.png"))
+                    remove_agent_mermaid_overlay(page)
+                    print(
+                        f"PASS [agent-pinned {vw}x{vh}]: 0px overlap on launcher/start/mermaid, "
+                        f"mermaid-bar padRight={bar_pad_right:.1f}px, hit-tests pass"
+                    )
+
+                # 12b. Compact viewport (500x720) with pinned tabs enabled: --ov-inset-right resets to 0px,
+                #      both overlays expand to full pane width and pass hit-testing without horizontal overflow.
+                page.set_viewport_size({"width": 500, "height": 720})
+                page.mouse.move(250, 360)
+                page.wait_for_function(
+                    "() => document.getElementById('tab-index-right').getBoundingClientRect().width <= 40",
+                    timeout=3000,
+                )
+                page.wait_for_timeout(40)
+                compact_inset = page.evaluate(
+                    "() => getComputedStyle(document.body).getPropertyValue('--ov-inset-right').trim()"
+                )
+                assert compact_inset == "0px", f"[agent-pinned 500x720] Expected --ov-inset-right=0px, got {compact_inset!r}"
+
+                pane_r = get_rect(page, "#secondary-agent-pane")
+                launcher_r = get_rect(page, ".agent-launcher")
+                assert abs(launcher_r["right"] - pane_r["right"]) <= 1.0, (
+                    f"[agent-pinned 500x720] Expected .agent-launcher to expand to full pane width "
+                    f"(launcher.right={launcher_r['right']:.1f}, pane.right={pane_r['right']:.1f})"
+                )
+                launcher_overflow_x = page.evaluate(
+                    "() => { const el = document.querySelector('.agent-launcher'); return el.scrollWidth - el.clientWidth; }"
+                )
+                assert launcher_overflow_x <= 1, (
+                    f"[agent-pinned 500x720] .agent-launcher overflowed horizontally by {launcher_overflow_x}px"
+                )
+                page.evaluate(
+                    """(sel) => {
+                        const btn = document.querySelector(sel);
+                        if (btn) btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                    }""",
+                    start_btn_sel,
+                )
+                page.wait_for_timeout(40)
+                compact_start_r = get_rect(page, start_btn_sel)
+                compact_start_hit = hit_test_point(
+                    page,
+                    (compact_start_r["left"] + compact_start_r["right"]) / 2.0,
+                    (compact_start_r["top"] + compact_start_r["bottom"]) / 2.0,
+                )
+                assert compact_start_hit["found"] and compact_start_hit["inStartBtn"] and not compact_start_hit["inRightRail"], (
+                    f"[agent-pinned 500x720] Start button hit-test failed: {compact_start_hit}"
+                )
+                if shots_dir:
+                    page.screenshot(path=str(shots_dir / "agent_launcher_pinned_500x720.png"))
+
+                mount_agent_mermaid_overlay(page)
+                page.wait_for_timeout(40)
+                compact_mermaid_r = get_rect(page, ".agent-mermaid-overlay")
+                assert abs(compact_mermaid_r["right"] - pane_r["right"]) <= 1.0, (
+                    f"[agent-pinned 500x720] Expected .agent-mermaid-overlay to expand to full pane width "
+                    f"(overlay.right={compact_mermaid_r['right']:.1f}, pane.right={pane_r['right']:.1f})"
+                )
+                compact_body_r = get_rect(page, ".agent-mermaid-body")
+                compact_mermaid_hit = hit_test_point(
+                    page,
+                    compact_body_r["right"] - 12.0,
+                    (compact_body_r["top"] + compact_body_r["bottom"]) / 2.0,
+                )
+                assert compact_mermaid_hit["found"] and compact_mermaid_hit["inMermaid"] and not compact_mermaid_hit["inRightRail"], (
+                    f"[agent-pinned 500x720] Mermaid body hit-test failed: {compact_mermaid_hit}"
+                )
+                if shots_dir:
+                    page.screenshot(path=str(shots_dir / "agent_mermaid_pinned_500x720.png"))
+                remove_agent_mermaid_overlay(page)
+                print("PASS [agent-pinned 500x720]: full pane width expansion, 0 horizontal overflow, hit-tests pass")
+
+                # 12c. Top-tab mode (body.tabs-top[data-view="agent"]) and unpinned side-tab mode regressions
+                page.set_viewport_size({"width": 1024, "height": 720})
+                page.mouse.move(512, 360)
+                set_tab_bar_top_via_settings(True)
+                page.wait_for_function(
+                    "() => document.getElementById('tab-index-right').getBoundingClientRect().width <= 40",
+                    timeout=3000,
+                )
+                mount_agent_mermaid_overlay(page)
+                page.wait_for_timeout(40)
+                for sel in (".agent-launcher", ".agent-mermaid-overlay"):
+                    assert_zero_rail_overlap(
+                        page,
+                        sel,
+                        1024,
+                        f"agent-tabs-top 1024x720 {sel}",
+                        check_left=False,
+                        check_right=True,
+                    )
+                top_bar_pad_right = page.evaluate(
+                    "() => parseFloat(getComputedStyle(document.querySelector('.agent-mermaid-bar')).paddingRight) || 0"
+                )
+                assert abs(top_bar_pad_right - 10.0) <= 0.5, (
+                    f"[agent-tabs-top 1024x720] Expected .agent-mermaid-bar padding-right=10px (no double-offset), got {top_bar_pad_right:.1f}px"
+                )
+                remove_agent_mermaid_overlay(page)
+
+                set_tab_bar_top_via_settings(False)
+                ensure_tabs_pinned(page, False)
+                page.wait_for_timeout(50)
+                mount_agent_mermaid_overlay(page)
+                page.wait_for_timeout(40)
+                unpinned_pad_right = page.evaluate(
+                    "() => parseFloat(getComputedStyle(document.querySelector('.agent-mermaid-bar')).paddingRight) || 0"
+                )
+                assert unpinned_pad_right >= 35.0, (
+                    f"[agent-unpinned 1024x720] Expected .agent-mermaid-bar padding-right >= 35px to clear unpinned rail, got {unpinned_pad_right:.1f}px"
+                )
+                remove_agent_mermaid_overlay(page)
+                print(
+                    f"PASS [agent top-tab & unpinned 1024x720]: top-tab barPadRight={top_bar_pad_right:.1f}px, "
+                    f"unpinned barPadRight={unpinned_pad_right:.1f}px"
                 )
 
                 context.close()

@@ -2675,5 +2675,161 @@ function makeAutoDocHarness(config, extra = {}) {
     modal.close();
   }
 
-  console.log('settings_modal_test: 39 passed');
+  // 40. fastEndpoint and thinkingEndpoint guard primary key borrowing with same-host check (fail closed)
+  {
+    const vm = require('vm');
+    const LlmError = require('./llm_error.js');
+    const llmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8').replace(/\r\n/g, '\n');
+    const fnBorrowedApiKey = extractFunctionSource(llmSrc, 'function borrowedApiKey(');
+    const borrowCtx = { window: { LlmError } };
+    vm.createContext(borrowCtx);
+    vm.runInContext(`${fnBorrowedApiKey}\nthis.borrowedApiKey = borrowedApiKey;`, borrowCtx);
+    const realBorrowedApiKey = borrowCtx.borrowedApiKey;
+
+    const runTierFocusHarness = async (borrowedApiKeyImpl) => {
+      const elements = {};
+      const getEl = (id) => {
+        if (!elements[id]) {
+          const listeners = {};
+          const el = makeEl();
+          el.id = id;
+          el.addEventListener = (type, fn) => { (listeners[type] ||= []).push(fn); };
+          el.dispatchEvent = (ev) => {
+            const type = typeof ev === 'string' ? ev : ev.type;
+            for (const fn of (listeners[type] || [])) fn(ev);
+          };
+          elements[id] = el;
+        }
+        return elements[id];
+      };
+      const refreshed = [];
+      const win = {
+        ModelList: {
+          refreshIfStale: (field) => {
+            refreshed.push({ tier: field.tier, endpoint: field.endpoint() });
+          },
+        },
+      };
+      const doc = {
+        getElementById: (id) => getEl(id),
+        createElement: () => ({ value: '', textContent: '' }),
+        querySelector: () => null,
+      };
+      const deps = {
+        document: doc,
+        window: win,
+        S: { config: { general: {}, text: {}, textFast: {}, textThinking: {} } },
+        t: (k) => k,
+        loadScript: () => Promise.resolve(),
+        ensureFeature: () => Promise.resolve(),
+        showMessage: () => {},
+        syncCloudQuickPickChips: () => {},
+        applyLanguage: () => {},
+      };
+      if (borrowedApiKeyImpl !== undefined) deps.borrowedApiKey = borrowedApiKeyImpl;
+      SykiSettingsModal.bindProviderAndModelControls(deps);
+      for (const id of [
+        'cfg-base-url', 'cfg-api-key',
+        'cfg-fast-url', 'cfg-fast-key', 'cfg-fast-model',
+        'cfg-thinking-url', 'cfg-thinking-key', 'cfg-thinking-model',
+      ]) getEl(id);
+      return { elements, refreshed, flush: () => new Promise((r) => setImmediate(r)) };
+    };
+
+    const { elements, refreshed, flush } = await runTierFocusHarness(realBorrowedApiKey);
+    const primaryKey = 'sk-dummy-primary-key-canary-0001';
+    const unrelatedBaseUrl = 'http://127.0.0.1:18080/v1';
+
+    // Different host + blank tier keys -> must NOT borrow cfg-api-key
+    elements['cfg-base-url'].value = 'https://api.openai.com/v1';
+    elements['cfg-api-key'].value = primaryKey;
+    elements['cfg-fast-url'].value = unrelatedBaseUrl;
+    elements['cfg-fast-key'].value = '';
+    elements['cfg-thinking-url'].value = unrelatedBaseUrl;
+    elements['cfg-thinking-key'].value = '';
+
+    elements['cfg-fast-model'].dispatchEvent({ type: 'focus' });
+    elements['cfg-thinking-model'].dispatchEvent({ type: 'focus' });
+    await flush();
+
+    assert.strictEqual(refreshed.length, 2, 'focus triggers refreshIfStale for fast and thinking');
+    assert.deepStrictEqual(refreshed[0], {
+      tier: 'fast',
+      endpoint: { baseUrl: unrelatedBaseUrl, apiKey: '' },
+    }, 'fastEndpoint does not leak primary key to unrelated host');
+    assert.deepStrictEqual(refreshed[1], {
+      tier: 'thinking',
+      endpoint: { baseUrl: unrelatedBaseUrl, apiKey: '' },
+    }, 'thinkingEndpoint does not leak primary key to unrelated host');
+
+    // Same-host tier URL + blank tier keys -> borrows cfg-api-key
+    refreshed.length = 0;
+    elements['cfg-fast-url'].value = 'https://api.openai.com/v1/fast-tier';
+    elements['cfg-thinking-url'].value = 'https://api.openai.com/v1/thinking-tier';
+    elements['cfg-fast-model'].dispatchEvent({ type: 'focus' });
+    elements['cfg-thinking-model'].dispatchEvent({ type: 'focus' });
+    await flush();
+
+    assert.deepStrictEqual(refreshed[0], {
+      tier: 'fast',
+      endpoint: { baseUrl: 'https://api.openai.com/v1/fast-tier', apiKey: primaryKey },
+    }, 'fastEndpoint borrows primary key for same-host tier URL');
+    assert.deepStrictEqual(refreshed[1], {
+      tier: 'thinking',
+      endpoint: { baseUrl: 'https://api.openai.com/v1/thinking-tier', apiKey: primaryKey },
+    }, 'thinkingEndpoint borrows primary key for same-host tier URL');
+
+    // Inherited tier URL (blank tier URL) + blank tier keys -> borrows cfg-api-key
+    refreshed.length = 0;
+    elements['cfg-fast-url'].value = '';
+    elements['cfg-thinking-url'].value = '';
+    elements['cfg-fast-model'].dispatchEvent({ type: 'focus' });
+    elements['cfg-thinking-model'].dispatchEvent({ type: 'focus' });
+    await flush();
+
+    assert.deepStrictEqual(refreshed[0], {
+      tier: 'fast',
+      endpoint: { baseUrl: 'https://api.openai.com/v1', apiKey: primaryKey },
+    }, 'fastEndpoint borrows primary key when tier URL inherits baseUrl');
+    assert.deepStrictEqual(refreshed[1], {
+      tier: 'thinking',
+      endpoint: { baseUrl: 'https://api.openai.com/v1', apiKey: primaryKey },
+    }, 'thinkingEndpoint borrows primary key when tier URL inherits baseUrl');
+
+    // Explicit tier keys take precedence even on a different host
+    refreshed.length = 0;
+    elements['cfg-fast-url'].value = unrelatedBaseUrl;
+    elements['cfg-fast-key'].value = 'sk-fast-explicit';
+    elements['cfg-thinking-url'].value = unrelatedBaseUrl;
+    elements['cfg-thinking-key'].value = 'sk-thinking-explicit';
+    elements['cfg-fast-model'].dispatchEvent({ type: 'focus' });
+    elements['cfg-thinking-model'].dispatchEvent({ type: 'focus' });
+    await flush();
+
+    assert.deepStrictEqual(refreshed[0], {
+      tier: 'fast',
+      endpoint: { baseUrl: unrelatedBaseUrl, apiKey: 'sk-fast-explicit' },
+    }, 'explicit fast tier key takes precedence');
+    assert.deepStrictEqual(refreshed[1], {
+      tier: 'thinking',
+      endpoint: { baseUrl: unrelatedBaseUrl, apiKey: 'sk-thinking-explicit' },
+    }, 'explicit thinking tier key takes precedence');
+
+    // Omitting borrowedApiKey fails closed to '' instead of falling back to cfg-api-key
+    const noBorrow = await runTierFocusHarness(undefined);
+    noBorrow.elements['cfg-base-url'].value = 'https://api.openai.com/v1';
+    noBorrow.elements['cfg-api-key'].value = primaryKey;
+    noBorrow.elements['cfg-fast-url'].value = unrelatedBaseUrl;
+    noBorrow.elements['cfg-fast-key'].value = '';
+    noBorrow.elements['cfg-thinking-url'].value = '';
+    noBorrow.elements['cfg-thinking-key'].value = '';
+    noBorrow.elements['cfg-fast-model'].dispatchEvent({ type: 'focus' });
+    noBorrow.elements['cfg-thinking-model'].dispatchEvent({ type: 'focus' });
+    await noBorrow.flush();
+
+    assert.strictEqual(noBorrow.refreshed[0].endpoint.apiKey, '', 'missing borrowedApiKey fails closed for fastEndpoint');
+    assert.strictEqual(noBorrow.refreshed[1].endpoint.apiKey, '', 'missing borrowedApiKey fails closed for thinkingEndpoint');
+  }
+
+  console.log('settings_modal_test: 40 passed');
 })();

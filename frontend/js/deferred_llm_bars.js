@@ -3217,7 +3217,7 @@
     const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
     if (!S.config.text) S.config.text = {};
     S.config.text.baseUrl = (preset && preset.baseUrl) || 'syki-lite://local';
-    S.config.text.model = (preset && preset.defaultModel) || 'syki-lite-v8.2';
+    S.config.text.model = (preset && preset.defaultModel) || 'syki-lite-v8.4';
     S.config.text.apiKey = '';
     if (!S.config.general) S.config.general = {};
     S.config.general.aiChoiceMade = true;
@@ -3230,7 +3230,7 @@
     S.btnAiChoiceLite.onclick = async () => {
       if (S.liteDownloading) return;
       const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-      const model = (preset && preset.defaultModel) || 'syki-lite-v8.2';
+      const model = (preset && preset.defaultModel) || 'syki-lite-v8.4';
       if (window.backend && window.backend.installLiteAsync) {
         if (!window.LocalModelController && typeof ensureFeature === 'function') await ensureFeature('settings');
         S.liteInstallReqId = 'lite_' + Date.now();

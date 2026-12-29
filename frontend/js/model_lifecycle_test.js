@@ -22,16 +22,17 @@ const fakeDoc = { createElement: (tag) => makeNode(tag) };
   // Guard: window.confirm must never be called by ModelLifecycle
   global.window.confirm = () => { throw new Error('window.confirm must not be used'); };
 
-  // 0. Public API exposes only the three DOM helpers
+  // 0. Public API exposes the DOM helpers and shared resolveA11y helper
   {
     assert.deepStrictEqual(
       Object.keys(ModelLifecycle).sort(),
-      ['clearContainer', 'renderInlineError', 'renderRemoveConfirm']
+      ['clearContainer', 'renderInlineError', 'renderRemoveConfirm', 'resolveA11y']
     );
     assert.strictEqual(typeof ModelLifecycle.clearContainer, 'function');
     assert.strictEqual(typeof ModelLifecycle.renderInlineError, 'function');
     assert.strictEqual(typeof ModelLifecycle.renderRemoveConfirm, 'function');
-    console.log('PASS: public API exports only DOM helpers');
+    assert.strictEqual(typeof ModelLifecycle.resolveA11y, 'function');
+    console.log('PASS: public API exports only DOM and A11y helpers');
   }
 
   // 1. clearContainer clears children and hides container (with and without replaceChildren)
