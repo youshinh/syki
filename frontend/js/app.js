@@ -1463,6 +1463,7 @@
       'js/terminal_pane.js?v=1.0.0',
     ],
     voice: [
+      'js/pii_masker.js?v=1.0.0',
       'js/voice_profiles.js?v=1.0.1',
       'js/blob_base64.js?v=1.0.0',
       'js/voice_input.js?v=1.0.1',

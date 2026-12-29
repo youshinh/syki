@@ -323,6 +323,111 @@
     };
   }
 
+  function resolvePiiMasker() {
+    return (global && global.PiiMasker) || (global && global.window && global.window.PiiMasker) || null;
+  }
+
+  function resolvePiiStorage() {
+    return (global && global.localStorage) || (global && global.window && global.window.localStorage) || null;
+  }
+
+  // Masks editor line + selection together for non-local refinement endpoints.
+  // Fails closed (ok: false) whenever non-empty text would leave the PC and PiiMasker is
+  // unavailable, throws, or detects PII while confirmMode !== 'auto'.
+  function maskRefineContext(cfg, line, selection) {
+    const rawLine = typeof line === 'string' ? line : '';
+    const rawSelection = typeof selection === 'string' ? selection : '';
+    if (!rawLine && !rawSelection) {
+      return { ok: true, line: '', selection: '', piiMappings: null, wasLocal: isLocalBaseUrl(cfg && cfg.baseUrl) };
+    }
+    if (isLocalBaseUrl(cfg && cfg.baseUrl)) {
+      return { ok: true, line: rawLine, selection: rawSelection, piiMappings: null, wasLocal: true };
+    }
+    const pii = resolvePiiMasker();
+    if (!pii ||
+        typeof pii.maskText !== 'function' ||
+        typeof pii.loadMaskSettings !== 'function' ||
+        typeof pii.loadDictionary !== 'function' ||
+        typeof pii.resolveEnabledCategories !== 'function') {
+      return { ok: false, reason: 'unavailable', line: '', selection: '', piiMappings: null, wasLocal: false };
+    }
+    try {
+      const storage = resolvePiiStorage();
+      const settings = pii.loadMaskSettings(storage);
+      if (settings && settings.enabled === false) {
+        return { ok: true, line: rawLine, selection: rawSelection, piiMappings: null, wasLocal: false };
+      }
+      const enabledCategories = pii.resolveEnabledCategories(settings);
+      const customEntries = pii.loadDictionary(storage);
+      let sep = '\n\uE000\uE001\uE002\n';
+      while (rawLine.includes(sep) || rawSelection.includes(sep)) {
+        sep += '\uE000';
+      }
+      const combined = rawLine + sep + rawSelection;
+      const bridge = global.SykiBridge;
+      const translatedSecret = (bridge && typeof bridge.t === 'function') ? bridge.t('piiSecretRemovedToken') : '';
+      const secretPlaceholder = (translatedSecret && translatedSecret !== 'piiSecretRemovedToken')
+        ? translatedSecret
+        : '[Secret removed]';
+      const res = pii.maskText(combined, {
+        customEntries: customEntries,
+        enabledCategories: enabledCategories,
+        secretPlaceholder: secretPlaceholder
+      });
+      if (!res || typeof res.maskedText !== 'string') {
+        return { ok: false, reason: 'error', line: '', selection: '', piiMappings: null, wasLocal: false };
+      }
+      if (res.hitCount > 0) {
+        if (!settings || settings.confirmMode !== 'auto') {
+          return { ok: false, reason: 'confirm_required', line: '', selection: '', piiMappings: null, wasLocal: false };
+        }
+        const splitIdx = res.maskedText.indexOf(sep);
+        if (splitIdx === -1) {
+          return { ok: false, reason: 'error', line: '', selection: '', piiMappings: null, wasLocal: false };
+        }
+        const maskedLine = res.maskedText.slice(0, splitIdx);
+        const maskedSelection = res.maskedText.slice(splitIdx + sep.length);
+        const mappings = Array.isArray(res.mappings) && res.mappings.length > 0 ? res.mappings : null;
+        return { ok: true, line: maskedLine, selection: maskedSelection, piiMappings: mappings, wasLocal: false };
+      }
+      return { ok: true, line: rawLine, selection: rawSelection, piiMappings: null, wasLocal: false };
+    } catch (_) {
+      return { ok: false, reason: 'error', line: '', selection: '', piiMappings: null, wasLocal: false };
+    }
+  }
+
+  function prepareJobForRequest(cfg, job) {
+    if (!job || !job.refine) return job;
+    if (job.omitRefineContext) return job;
+    const isLocalNow = isLocalBaseUrl(cfg && cfg.baseUrl);
+    if (job.contextMasked && (!job.maskedWasLocal || isLocalNow)) {
+      return job;
+    }
+    const rawOriginal = typeof job.original === 'string' ? job.original : (job.selection || '');
+    const masked = maskRefineContext(cfg, job.line, job.selection);
+    if (!masked.ok) {
+      return Object.assign({}, job, {
+        refine: false,
+        line: '',
+        selection: '',
+        original: rawOriginal,
+        piiMappings: null,
+        omitRefineContext: true,
+        contextMasked: true,
+        maskedWasLocal: false
+      });
+    }
+    return Object.assign({}, job, {
+      line: masked.line,
+      selection: masked.selection,
+      original: rawOriginal,
+      piiMappings: masked.piiMappings,
+      omitRefineContext: false,
+      contextMasked: true,
+      maskedWasLocal: masked.wasLocal
+    });
+  }
+
   // job (PC dictation only): { refine, line, selection } - whether this request goes through the
   // second stage and what the editor looked like. Without one (Mobile Drop, ...) the request carries
   // no refine block at all and the backend transcribes as before.
@@ -334,8 +439,11 @@
       engine: cfg.engine, whisper: cfg.whisper
     };
     if (job) {
-      req.refine = { enabled: !!job.refine, model: cfg.refine.model, timeoutSec: cfg.refine.timeoutSec };
-      if (job.refine) req.refineContext = { line: job.line || '', selection: job.selection || '' };
+      const prepared = prepareJobForRequest(cfg, job);
+      req.refine = { enabled: !!prepared.refine, model: cfg.refine.model, timeoutSec: cfg.refine.timeoutSec };
+      if (prepared.refine && !prepared.omitRefineContext) {
+        req.refineContext = { line: prepared.line || '', selection: prepared.selection || '' };
+      }
     }
     return JSON.stringify(req);
   }
@@ -802,7 +910,18 @@
   // was going to replace, else nothing.
   function markerReplacement(id) {
     const job = jobs.get(id);
-    return (job && job.selection) || '';
+    if (!job) return '';
+    if (typeof job.original === 'string') return job.original;
+    return job.selection || '';
+  }
+
+  function prepareTrackedJob(id, cfg) {
+    const job = jobFor(id, cfg);
+    const prepared = prepareJobForRequest(cfg, job);
+    if (jobs.has(id) && prepared !== job) {
+      jobs.set(id, prepared);
+    }
+    return prepared;
   }
 
   // Takes a marker out of the note for good (nothing will answer it) and forgets the dictation.
@@ -876,21 +995,22 @@
     if (!shown) toast(bridge, toastKey, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
   }
 
-  function armWatchdog(id, cfg) {
+  function armWatchdog(id, cfg, preparedJob) {
     const entry = watchdogs.get(id);
     if (!entry) return;
     clearWatchdogTimer(entry);
     entry.timedOut = false;
-    entry.timer = global.setTimeout(() => giveUpWaiting(id, 'voiceTranscribeTimeout'), watchdogMs(cfg, jobFor(id, cfg)));
+    entry.timer = global.setTimeout(() => giveUpWaiting(id, 'voiceTranscribeTimeout'), watchdogMs(cfg, preparedJob || jobFor(id, cfg)));
   }
 
   // Sends one recording to the backend. A refused call (the bound function rejecting) is treated like silence.
   function sendForTranscription(id, audio, cfg) {
     const backend = global.backend;
-    armWatchdog(id, cfg);
+    const job = prepareTrackedJob(id, cfg);
+    armWatchdog(id, cfg, job);
     let result;
     try {
-      result = backend.transcribeAudioAsync('voice_' + id, audio.base64, audio.mimeType, requestConfigJSON(cfg, jobFor(id, cfg)));
+      result = backend.transcribeAudioAsync('voice_' + id, audio.base64, audio.mimeType, requestConfigJSON(cfg, job));
     } catch (e) {
       giveUpWaiting(id, 'voiceTranscribeUnavailable');
       return;
@@ -1620,7 +1740,36 @@
       const tabId = bridge.getTabIdForEditor ? bridge.getTabIdForEditor(editor) : null;
       const anchor = buildRecordingAnchor(id);
       bridge.insertTextWithUndo(anchor, editor, { transient: true });
-      rememberJob(id, { refine: refineOn, line: context.line, selection: refineOn ? context.selection : '' });
+      const cfgForMask = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
+      const rawSelection = refineOn ? context.selection : '';
+      if (refineOn) {
+        const maskedCtx = maskRefineContext(cfgForMask, context.line, rawSelection);
+        if (maskedCtx.ok) {
+          rememberJob(id, {
+            refine: true,
+            line: maskedCtx.line,
+            selection: maskedCtx.selection,
+            original: rawSelection,
+            piiMappings: maskedCtx.piiMappings,
+            omitRefineContext: false,
+            contextMasked: true,
+            maskedWasLocal: maskedCtx.wasLocal
+          });
+        } else {
+          rememberJob(id, {
+            refine: false,
+            line: '',
+            selection: '',
+            original: rawSelection,
+            piiMappings: null,
+            omitRefineContext: true,
+            contextMasked: true,
+            maskedWasLocal: false
+          });
+        }
+      } else {
+        rememberJob(id, { refine: false, line: '', selection: '', original: '' });
+      }
 
       recording = true;
       stopping = false;
@@ -2039,7 +2188,16 @@
     } else {
       // A plain dictation whose second stage failed keeps the transcript. A spoken rewrite has nothing
       // useful to insert then (the transcript is an instruction), so the selection is put back.
-      const finalText = editFailed ? original : trimmedText;
+      let outputText = trimmedText;
+      if (!editFailed && refineApplied && failedJob && Array.isArray(failedJob.piiMappings) && failedJob.piiMappings.length > 0) {
+        const pii = resolvePiiMasker();
+        if (pii && typeof pii.unmaskText === 'function') {
+          try {
+            outputText = pii.unmaskText(trimmedText, failedJob.piiMappings);
+          } catch (_) { /* keep trimmedText if unmask fails */ }
+        }
+      }
+      const finalText = editFailed ? original : outputText;
       if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
         if (editFailed) {
           bridge.replaceAnchor(tabId, waitingAnchor, finalText, undefined, { transient: true });
@@ -2116,9 +2274,10 @@
       }
       // The audio is in the backend's cache: only a watchdog entry is kept here
       rememberWatchdog(id, tabId);
-      armWatchdog(id, cfg);
+      const retryJob = prepareTrackedJob(id, cfg);
+      armWatchdog(id, cfg, retryJob);
       let result;
-      try { result = backend.retryVoiceCacheAsync('voice_' + id, cachePath, requestConfigJSON(cfg, jobFor(id, cfg))); } catch (e) { giveUpWaiting(id, 'voiceTranscribeUnavailable'); return; }
+      try { result = backend.retryVoiceCacheAsync('voice_' + id, cachePath, requestConfigJSON(cfg, retryJob)); } catch (e) { giveUpWaiting(id, 'voiceTranscribeUnavailable'); return; }
       if (result && typeof result.catch === 'function') result.catch(() => giveUpWaiting(id, 'voiceTranscribeUnavailable'));
       return;
     }
