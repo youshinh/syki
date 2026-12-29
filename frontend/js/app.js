@@ -11317,6 +11317,7 @@
         bl.register('status-overflow-menu', {
           priority: 20,
           group: 'right-popover',
+          minHeight: 72,
           getEl: () => statusOverflowMenu,
           isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
           close: closeStatusOverflow,
@@ -16603,7 +16604,7 @@
   bindSecondaryHeaderListeners();
 
   function bindStatusBarPopover(config) {
-    const { id, trigger, popover, initialFocus, onBeforeOpen } = config;
+    const { id, trigger, popover, initialFocus, onBeforeOpen, clampHeight, minHeight } = config;
     const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
     let controller = null;
 
@@ -16623,14 +16624,14 @@
       }
     };
 
-    if (bl && typeof bl.register === 'function') {
+    if (bl?.register) {
       bl.register(id, {
-        priority: 20,
-        group: 'right-popover',
-        getEl: () => popover,
+        priority: 20, group: 'right-popover', getEl: () => popover,
         isOpen: () => !popover.classList.contains('hidden'),
         close: () => close(false),
-        baseBottom: (liveBottom) => computePopoverBaseBottom(trigger, liveBottom)
+        baseBottom: (lb) => computePopoverBaseBottom(trigger, lb),
+        ...(clampHeight !== undefined ? { clampHeight } : {}),
+        ...(minHeight !== undefined ? { minHeight } : {})
       });
     }
 
@@ -16701,6 +16702,7 @@
       id: 'encoding-popover',
       trigger: statEncoding,
       popover: encodingPopover,
+      minHeight: 72,
       initialFocus: () => {
         const tab = getActiveTab();
         const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
@@ -16762,6 +16764,7 @@
       id: 'zoom-popover',
       trigger: statZoom,
       popover: zoomPopover,
+      minHeight: 72,
       initialFocus: zoomPopOut,
       onBeforeOpen: () => {
         translateDomSubtree(zoomPopover, false);
@@ -16835,14 +16838,22 @@
     const r = btnHeaderOverflow.getBoundingClientRect();
     const vw = window.innerWidth || document.documentElement.clientWidth || 320;
     const pad = 8;
-    headerOverflowMenu.style.top = `${Math.round(r.bottom + 4)}px`;
+    const topPx = Math.round(r.bottom + 4);
+    headerOverflowMenu.style.top = `${topPx}px`;
     headerOverflowMenu.style.left = 'auto';
     headerOverflowMenu.style.right = `${Math.max(pad, Math.round(vw - r.right))}px`;
     headerOverflowMenu.style.maxWidth = `${Math.max(160, vw - pad * 2)}px`;
+    if (window.ChromeOverlay?.clampTopPopoverMaxHeight) window.ChromeOverlay.clampTopPopoverMaxHeight(headerOverflowMenu, topPx);
+    else if (window.innerHeight > 0) {
+      const b = document.getElementById('status-bar');
+      const bh = b && !b.classList.contains('hidden') && b.getBoundingClientRect ? Math.round(b.getBoundingClientRect().height) || 0 : 0;
+      headerOverflowMenu.style.maxHeight = `${Math.max(0, Math.floor(window.innerHeight - topPx - bh - pad))}px`;
+    }
   }
 
   function closeHeaderOverflowMenu(refocus) {
     if (!isHeaderOverflowOpen()) return;
+    if (headerOverflowMenu.style) headerOverflowMenu.style.maxHeight = '';
     if (typeof window.MenuA11y?.closeAllMenus === 'function') {
       window.MenuA11y.closeAllMenus({ restoreFocus: !!refocus });
     } else {
@@ -17583,7 +17594,7 @@
         statusOverflowMenu.style.right = `${rightPx}px`;
       }
       statusOverflowMenu.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
-      syncFloatingToastOffset();
+      bl?.recalculate ? bl.recalculate() : syncFloatingToastOffset();
     };
     const notifyStatusOverflowOpen = () => {
       const bl = getBottomLayout();
