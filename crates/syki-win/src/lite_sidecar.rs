@@ -15,96 +15,29 @@ use crate::llama_sidecar::{
 };
 use crate::model_installer::{self, InstallState, LlamaRuntimeStep, LLAMA_RUNTIME_SIZE};
 use crate::rpc_dispatch::EventSender;
+use syki_core::local_models::{
+    build_lite_status_payload, is_diagram_model_id, resolve_hf_token,
+    server_profile_for_model_filename, LiteModelPaths,
+};
+pub use syki_core::local_models::{
+    is_small_model_id, model_filename_candidates, resolve_download_spec,
+    ModelDownloadSpec as LiteModelDownloadSpec, DIAGRAM_DEFAULT_CTX, DIAGRAM_HF_REPO_BASE,
+    DIAGRAM_MODEL_FILE, DIAGRAM_MODEL_SHA256, DIAGRAM_MODEL_SIZE, LITE_DEFAULT_CTX,
+    LITE_HF_REPO_BASE, LITE_V3_MODEL_FILE, LITE_V3_MODEL_SHA256, LITE_V3_MODEL_SIZE,
+    LITE_V4_MODEL_FILE, LITE_V4_MODEL_SHA256, LITE_V4_MODEL_SIZE, LITE_V5_MODEL_FILE,
+    LITE_V5_MODEL_SHA256, LITE_V5_MODEL_SIZE, LITE_V6_MODEL_FILE, LITE_V6_MODEL_SHA256,
+    LITE_V6_MODEL_SIZE, LITE_V7_MINI_MODEL_FILE, LITE_V7_MINI_MODEL_SHA256,
+    LITE_V7_MINI_MODEL_SIZE, LITE_V7_MODEL_FILE, LITE_V7_MODEL_SHA256, LITE_V7_MODEL_SIZE,
+    LITE_V8_2_MODEL_FILE, LITE_V8_2_MODEL_SHA256, LITE_V8_2_MODEL_SIZE, LITE_V8_MINI_MODEL_FILE,
+    LITE_V8_MINI_MODEL_SHA256, LITE_V8_MINI_MODEL_SIZE, LITE_V8_MODEL_FILE, LITE_V8_MODEL_SHA256,
+    LITE_V8_MODEL_SIZE, MANAGED_LITE_MODEL_FILES, SMALL_DEFAULT_CTX, SMALL_HF_REPO_BASE,
+    SMALL_V5_MODEL_FILE, SMALL_V5_MODEL_SHA256, SMALL_V5_MODEL_SIZE,
+};
 
 pub const LITE_PRESET_BASE_URL: &str = "syki-lite://local";
-pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/resolve/main";
-
-pub const LITE_V8_2_MODEL_FILE: &str = "syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf";
-pub const LITE_V8_2_MODEL_SHA256: &str =
-    "a6c92c34341c137a897e6726d2a36525e797b77f378a3dcab536fd0478d8e3a1";
-pub const LITE_V8_2_MODEL_SIZE: u64 = 2_741_241_792;
-
-pub const LITE_V8_MODEL_FILE: &str = "syki-lite-v8-qwen35-4b-Q4_K_M.gguf";
-pub const LITE_V8_MODEL_SHA256: &str =
-    "444873f7ee2328f464ce6369c1af40a62b29760bdd7c6246d7703349a1cf68ba";
-pub const LITE_V8_MODEL_SIZE: u64 = 2_741_241_792;
-
-pub const LITE_V8_MINI_MODEL_FILE: &str = "syki-lite-v8-mini-qwen35-2b-Q4_K_M.gguf";
-pub const LITE_V8_MINI_MODEL_SHA256: &str =
-    "3f4450364e97a60a8b0fbbd88d13136abfca76b20b859ec33c9b75db1bf0606d";
-pub const LITE_V8_MINI_MODEL_SIZE: u64 = 1_285_207_744;
-
-pub const LITE_V7_MODEL_FILE: &str = "syki-lite-v7-qwen35-4b-Q4_K_M.gguf";
-pub const LITE_V7_MODEL_SHA256: &str =
-    "4ec56cb3e8cdec21d6c12617cc53a71867f0e0e7c4b5f4a378ece0eb63fd83dd";
-pub const LITE_V7_MODEL_SIZE: u64 = 2_741_241_760;
-
-pub const LITE_V7_MINI_MODEL_FILE: &str = "syki-lite-v7-mini-qwen35-2b-Q4_K_M.gguf";
-pub const LITE_V7_MINI_MODEL_SHA256: &str =
-    "0edd5845331e472f582c57e185498bc8b0d7792c8945e75351e5dfe3f012f2b2";
-pub const LITE_V7_MINI_MODEL_SIZE: u64 = 1_285_207_776;
-
-pub const LITE_V6_MODEL_FILE: &str = "syki-lite-qwen35-2b-edama-Q4_K_M.gguf";
-pub const LITE_V6_MODEL_SHA256: &str =
-    "73b03332c4c817ac259d8684b327f000e26b1468eb2bc8a0eeb1854e7901465e";
-pub const LITE_V6_MODEL_SIZE: u64 = 1_285_207_712;
-
-pub const LITE_V5_MODEL_FILE: &str = "syki-lite-v5-qwen3-Q4_K_M.gguf";
-pub const LITE_V5_MODEL_SHA256: &str =
-    "074e7a141f89ec114612fdfda5b63f42c456f23b476310331cb1a72b4b3d6ce6";
-pub const LITE_V5_MODEL_SIZE: u64 = 2_497_278_912;
-
-pub const LITE_V4_MODEL_FILE: &str = "syki-lite-v4-Q4_K_M.gguf";
-pub const LITE_V4_MODEL_SHA256: &str =
-    "9da519f12900b80da2e7db6d801da24eae112105f87440d09d184987f768ae98";
-pub const LITE_V4_MODEL_SIZE: u64 = 2_279_667_072;
-
-pub const LITE_V3_MODEL_FILE: &str = "syki-lite-v3-Q4_K_M.gguf";
-pub const LITE_V3_MODEL_SHA256: &str =
-    "ffedd2df1a0b29bc49ef17abfb353f7d0f72cbe2e50d981f2d3836566defc3f0";
-pub const LITE_V3_MODEL_SIZE: u64 = 2_279_667_072;
-
-/// Managed local `syki-lite` GGUF filenames removed by [`remove_lite`] and checked by
-/// [`crate::model_installer::has_any_managed_local_model`]. Excludes [`DIAGRAM_MODEL_FILE`].
-pub const MANAGED_LITE_MODEL_FILES: &[&str] = &[
-    LITE_V8_2_MODEL_FILE,
-    LITE_V8_MODEL_FILE,
-    LITE_V8_MINI_MODEL_FILE,
-    LITE_V7_MODEL_FILE,
-    LITE_V7_MINI_MODEL_FILE,
-    LITE_V6_MODEL_FILE,
-    LITE_V5_MODEL_FILE,
-    "syki-lite-v5-Q4_K_M.gguf",
-    LITE_V4_MODEL_FILE,
-    LITE_V3_MODEL_FILE,
-    SMALL_V5_MODEL_FILE,
-];
-
-pub const SMALL_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-small/resolve/main";
-pub const SMALL_V5_MODEL_FILE: &str = "syki-v5-v5_grpo2c_a075-Q4_K_M.gguf";
-pub const SMALL_V5_MODEL_SHA256: &str =
-    "abadfd1f63bf607b6844acbea71be5f33c7a88e84dec4f1e8882edfde792371d";
-pub const SMALL_V5_MODEL_SIZE: u64 = 5_304_886_080;
-pub const SMALL_DEFAULT_CTX: usize = 4096;
-
 pub const DIAGRAM_PRESET_BASE_URL: &str = "syki-diagram://local";
-pub const DIAGRAM_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-diagram/resolve/main";
-pub const DIAGRAM_MODEL_FILE: &str = "syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf";
-pub const DIAGRAM_MODEL_SHA256: &str =
-    "9a39c981d56bfa6233a101c170a04290a5cef1ce7f46a321c6e5f777fa4542cc";
-pub const DIAGRAM_MODEL_SIZE: u64 = 534_701_728;
-pub const DIAGRAM_DEFAULT_CTX: usize = 4096;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LiteModelDownloadSpec {
-    pub repo_base: &'static str,
-    pub filename: &'static str,
-    pub sha256: &'static str,
-    pub expected_size: u64,
-}
 pub const LITE_IDLE_SLEEP_SECS: u64 = 300;
 pub const LITE_DEFAULT_THREADS: usize = 8;
-pub const LITE_DEFAULT_CTX: usize = 2048;
 pub const LITE_DEFAULT_PARALLEL: usize = 1;
 const HEALTH_POLL_TIMEOUT_MS: u64 = 15_000;
 
@@ -138,7 +71,7 @@ static CASCADE_FAST_SIDECAR: LlamaSidecar = LlamaSidecar::new(SidecarConfig {
 });
 
 fn is_diagram_model(model: &str, model_path: &Path) -> bool {
-    model.trim().to_ascii_lowercase().contains("diagram")
+    is_diagram_model_id(model)
         || model_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -154,115 +87,12 @@ fn sidecar_for_model(model: &str, model_path: &Path) -> &'static LlamaSidecar {
     }
 }
 
-pub fn is_small_model_id(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    lower.contains("syki-small") || lower.contains("v5_grpo2c") || lower == "small"
-}
-
 pub fn local_chat_template_kwargs(model: &str) -> Value {
     if is_small_model_id(model) {
         json!({ "reasoning_effort": "low" })
     } else {
         json!({ "enable_thinking": false })
     }
-}
-
-/// Returns candidate GGUF filenames in preference order for the requested model identifier.
-pub fn model_filename_candidates(model: &str) -> Vec<String> {
-    let m = model.trim();
-    let lower = m.to_ascii_lowercase();
-    if lower.ends_with(".gguf") {
-        return vec![m.to_string()];
-    }
-    if lower.contains("diagram") {
-        return vec![DIAGRAM_MODEL_FILE.to_string()];
-    }
-    if is_small_model_id(m) {
-        return vec![SMALL_V5_MODEL_FILE.to_string()];
-    }
-    if lower.contains("v8-mini") || lower.contains("v8_mini") {
-        return vec![
-            LITE_V8_MINI_MODEL_FILE.to_string(),
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V8_2_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v8.2") || lower.contains("v8_2") {
-        return vec![
-            LITE_V8_2_MODEL_FILE.to_string(),
-            LITE_V8_MODEL_FILE.to_string(),
-            LITE_V7_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v8") {
-        return vec![
-            LITE_V8_MODEL_FILE.to_string(),
-            LITE_V8_2_MODEL_FILE.to_string(),
-            LITE_V7_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v7-mini") || lower.contains("v7_mini") {
-        return vec![
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V7_MODEL_FILE.to_string(),
-            LITE_V5_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("mini") {
-        return vec![
-            LITE_V8_MINI_MODEL_FILE.to_string(),
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V8_2_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v7") {
-        return vec![
-            LITE_V7_MODEL_FILE.to_string(),
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V5_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v6") {
-        return vec![
-            LITE_V6_MODEL_FILE.to_string(),
-            LITE_V7_MINI_MODEL_FILE.to_string(),
-            LITE_V5_MODEL_FILE.to_string(),
-        ];
-    }
-    if lower.contains("v5") {
-        return vec![
-            "syki-lite-v5-qwen3-Q4_K_M.gguf".to_string(),
-            "syki-lite-v5-Q4_K_M.gguf".to_string(),
-            "syki-lite-v4-Q4_K_M.gguf".to_string(),
-        ];
-    }
-    if lower.contains("v4") {
-        return vec![
-            "syki-lite-v4-Q4_K_M.gguf".to_string(),
-            "syki-lite-v3-Q4_K_M.gguf".to_string(),
-        ];
-    }
-    if lower.contains("v3") {
-        return vec![
-            "syki-lite-v3-Q4_K_M.gguf".to_string(),
-            "syki-lite-v4-Q4_K_M.gguf".to_string(),
-        ];
-    }
-    if lower.contains("v2") {
-        return vec!["syki-lite-v2-Q4_K_M.gguf".to_string()];
-    }
-    vec![
-        LITE_V8_2_MODEL_FILE.to_string(),
-        LITE_V8_MODEL_FILE.to_string(),
-        LITE_V8_MINI_MODEL_FILE.to_string(),
-        LITE_V7_MODEL_FILE.to_string(),
-        LITE_V7_MINI_MODEL_FILE.to_string(),
-        LITE_V6_MODEL_FILE.to_string(),
-        LITE_V5_MODEL_FILE.to_string(),
-        "syki-lite-v4-Q4_K_M.gguf".to_string(),
-        "syki-lite-v3-Q4_K_M.gguf".to_string(),
-        "syki-lite-Q4_K_M.gguf".to_string(),
-    ]
 }
 
 fn search_dirs(data_dir: Option<&Path>, subdirs: &[&str]) -> Vec<PathBuf> {
@@ -344,23 +174,15 @@ pub fn resolve_lite_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
     model_installer::resolve_llama_runtime_path_for(data_dir, bin_name)
 }
 
-fn is_small_model_file(model_path: &Path) -> bool {
-    model_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(is_small_model_id)
-        .unwrap_or(false)
-}
-
 fn lite_server_command_options(
     model_path: &Path,
     runtime_path: &Path,
 ) -> LlamaServerCommandOptions<'static> {
-    let is_diagram = match model_path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => name.to_ascii_lowercase().contains("syki-diagram"),
-        None => false,
-    };
-    let is_small = is_small_model_file(model_path);
+    let fname = model_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let profile = server_profile_for_model_filename(fname);
     let gpu_layers = if has_vulkan_backend(runtime_path) {
         99
     } else {
@@ -368,30 +190,14 @@ fn lite_server_command_options(
     };
     LlamaServerCommandOptions {
         threads: LITE_DEFAULT_THREADS,
-        ctx_size: if is_diagram {
-            DIAGRAM_DEFAULT_CTX
-        } else if is_small {
-            SMALL_DEFAULT_CTX
-        } else {
-            LITE_DEFAULT_CTX
-        },
+        ctx_size: profile.ctx_size,
         parallel: Some(LITE_DEFAULT_PARALLEL),
-        skip_chat_parsing: !is_small,
-        alias: Some(if is_diagram {
-            "syki-diagram"
-        } else if is_small {
-            "syki-small"
-        } else {
-            "syki-lite"
-        }),
-        reasoning_off: !is_small,
-        reasoning_auto: is_small,
-        reasoning_format: if is_small { Some("deepseek") } else { None },
-        chat_template_kwargs: Some(if is_small {
-            r#"{"reasoning_effort":"low"}"#
-        } else {
-            r#"{"enable_thinking":false}"#
-        }),
+        skip_chat_parsing: profile.skip_chat_parsing,
+        alias: Some(profile.alias),
+        reasoning_off: profile.reasoning_off,
+        reasoning_auto: profile.reasoning_auto,
+        reasoning_format: profile.reasoning_format,
+        chat_template_kwargs: Some(profile.chat_template_kwargs),
         gpu_layers,
     }
 }
@@ -534,79 +340,17 @@ pub(crate) fn diagram_sidecar_for_test() -> &'static LlamaSidecar {
 
 /// Returns installation & running status for `syki-lite` and `syki-diagram` models and runtime.
 pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
-    let runtime_path = resolve_lite_runtime_path(data_dir);
-    let v3_path = resolve_lite_model_path("syki-lite-v3", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("syki-lite-v3-Q4_K_M.gguf"));
-    let v4_path = resolve_lite_model_path("syki-lite-v4", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("syki-lite-v4-Q4_K_M.gguf"));
-    let v5_path = resolve_lite_model_path("syki-lite-v5", data_dir).filter(|p| {
-        matches!(
-            p.file_name().and_then(|n| n.to_str()),
-            Some("syki-lite-v5-qwen3-Q4_K_M.gguf" | "syki-lite-v5-Q4_K_M.gguf")
-        )
-    });
-    let v6_path = resolve_lite_model_path("syki-lite-v6", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V6_MODEL_FILE));
-    let v7_mini_path = resolve_lite_model_path("syki-lite-v7-mini", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V7_MINI_MODEL_FILE));
-    let v7_path = resolve_lite_model_path("syki-lite-v7", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V7_MODEL_FILE));
-    let v8_mini_path = resolve_lite_model_path("syki-lite-v8-mini", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_MINI_MODEL_FILE));
-    let v8_path = resolve_lite_model_path("syki-lite-v8", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_MODEL_FILE));
-    let v8_2_path = resolve_lite_model_path("syki-lite-v8.2", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V8_2_MODEL_FILE));
-    let small_path = resolve_lite_model_path("syki-small", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(SMALL_V5_MODEL_FILE));
-    let diagram_path = resolve_lite_model_path("syki-diagram", data_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(DIAGRAM_MODEL_FILE));
+    let runtime_installed = resolve_lite_runtime_path(data_dir).is_some();
+    let paths = LiteModelPaths::resolve_with(|id| resolve_lite_model_path(id, data_dir));
     let (lite_running, _lite_port) = LITE_SIDECAR.status();
     let (diagram_running, _diagram_port) = DIAGRAM_SIDECAR.status();
-    let running = lite_running || diagram_running;
-    let runtime_installed = runtime_path.is_some();
-    let any_model_installed = small_path.is_some()
-        || v8_2_path.is_some()
-        || v8_path.is_some()
-        || v8_mini_path.is_some()
-        || v7_path.is_some()
-        || v7_mini_path.is_some()
-        || v6_path.is_some()
-        || v5_path.is_some()
-        || v4_path.is_some()
-        || v3_path.is_some();
-    let installed = runtime_installed && any_model_installed;
-    json!({
-        "installed": installed,
-        "anyModelInstalled": any_model_installed,
-        "runtimeInstalled": runtime_installed,
-        "v3Installed": v3_path.is_some(),
-        "v4Installed": v4_path.is_some(),
-        "v5Installed": v5_path.is_some(),
-        "v6Installed": v6_path.is_some(),
-        "v7MiniInstalled": v7_mini_path.is_some(),
-        "v7Installed": v7_path.is_some(),
-        "v8MiniInstalled": v8_mini_path.is_some(),
-        "v8Installed": v8_path.is_some(),
-        "v8_2Installed": v8_2_path.is_some(),
-        "smallInstalled": small_path.is_some(),
-        "diagramInstalled": diagram_path.is_some(),
-        "v3Path": v3_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v4Path": v4_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v5Path": v5_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v6Path": v6_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v7MiniPath": v7_mini_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v7Path": v7_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v8MiniPath": v8_mini_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v8Path": v8_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "v8_2Path": v8_2_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "smallPath": small_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "diagramPath": diagram_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-        "installing": INSTALL_STATE.is_in_progress(),
-        "running": running,
-        "liteRunning": lite_running,
-        "diagramRunning": diagram_running,
-    })
+    build_lite_status_payload(
+        &paths,
+        runtime_installed,
+        INSTALL_STATE.is_in_progress(),
+        lite_running,
+        diagram_running,
+    )
 }
 
 pub fn cancel_lite_install() {
@@ -644,134 +388,6 @@ pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
     }
     model_installer::cleanup_runtime_if_unused(data_dir)?;
     Ok(())
-}
-
-pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
-    let lower = model.trim().to_ascii_lowercase();
-    if lower.contains("diagram") {
-        LiteModelDownloadSpec {
-            repo_base: DIAGRAM_HF_REPO_BASE,
-            filename: DIAGRAM_MODEL_FILE,
-            sha256: DIAGRAM_MODEL_SHA256,
-            expected_size: DIAGRAM_MODEL_SIZE,
-        }
-    } else if is_small_model_id(model) {
-        LiteModelDownloadSpec {
-            repo_base: SMALL_HF_REPO_BASE,
-            filename: SMALL_V5_MODEL_FILE,
-            sha256: SMALL_V5_MODEL_SHA256,
-            expected_size: SMALL_V5_MODEL_SIZE,
-        }
-    } else if lower.contains("v8-mini") || lower.contains("v8_mini") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_MINI_MODEL_FILE,
-            sha256: LITE_V8_MINI_MODEL_SHA256,
-            expected_size: LITE_V8_MINI_MODEL_SIZE,
-        }
-    } else if lower.contains("v8.2") || lower.contains("v8_2") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_2_MODEL_FILE,
-            sha256: LITE_V8_2_MODEL_SHA256,
-            expected_size: LITE_V8_2_MODEL_SIZE,
-        }
-    } else if lower.contains("v8") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_MODEL_FILE,
-            sha256: LITE_V8_MODEL_SHA256,
-            expected_size: LITE_V8_MODEL_SIZE,
-        }
-    } else if lower.contains("v7-mini") || lower.contains("v7_mini") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V7_MINI_MODEL_FILE,
-            sha256: LITE_V7_MINI_MODEL_SHA256,
-            expected_size: LITE_V7_MINI_MODEL_SIZE,
-        }
-    } else if lower.contains("mini") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_MINI_MODEL_FILE,
-            sha256: LITE_V8_MINI_MODEL_SHA256,
-            expected_size: LITE_V8_MINI_MODEL_SIZE,
-        }
-    } else if lower.contains("v7") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V7_MODEL_FILE,
-            sha256: LITE_V7_MODEL_SHA256,
-            expected_size: LITE_V7_MODEL_SIZE,
-        }
-    } else if lower.contains("v6") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V6_MODEL_FILE,
-            sha256: LITE_V6_MODEL_SHA256,
-            expected_size: LITE_V6_MODEL_SIZE,
-        }
-    } else if lower.contains("v5") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V5_MODEL_FILE,
-            sha256: LITE_V5_MODEL_SHA256,
-            expected_size: LITE_V5_MODEL_SIZE,
-        }
-    } else if lower.contains("v4") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V4_MODEL_FILE,
-            sha256: LITE_V4_MODEL_SHA256,
-            expected_size: LITE_V4_MODEL_SIZE,
-        }
-    } else if lower.contains("v3") {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V3_MODEL_FILE,
-            sha256: LITE_V3_MODEL_SHA256,
-            expected_size: LITE_V3_MODEL_SIZE,
-        }
-    } else {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_2_MODEL_FILE,
-            sha256: LITE_V8_2_MODEL_SHA256,
-            expected_size: LITE_V8_2_MODEL_SIZE,
-        }
-    }
-}
-
-fn resolve_hf_token(explicit_token: &str) -> Option<String> {
-    let t = explicit_token.trim();
-    if !t.is_empty() && t.starts_with("hf_") {
-        return Some(t.to_string());
-    }
-    if let Ok(env_tok) = std::env::var("HF_TOKEN") {
-        let et = env_tok.trim();
-        if !et.is_empty() {
-            return Some(et.to_string());
-        }
-    }
-    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        let p = PathBuf::from(home)
-            .join(".cache")
-            .join("huggingface")
-            .join("token");
-        if let Ok(raw) = std::fs::read_to_string(p) {
-            let rt = raw.trim();
-            if !rt.is_empty() {
-                return Some(rt.to_string());
-            }
-        }
-    }
-    if let Some(embedded) = option_env!("SYKI_LITE_HF_TOKEN") {
-        let et = embedded.trim();
-        if !et.is_empty() {
-            return Some(et.to_string());
-        }
-    }
-    None
 }
 
 fn is_auth_status_error(err: &str) -> bool {
