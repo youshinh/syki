@@ -69,7 +69,7 @@ body.tabs-pinned:not(.tabs-top)[data-view="agent"] .secondary-agent-pane {
 
 .agent-launcher {
   position: absolute;
-  inset: var(--agent-top-inset, 66px) 0 var(--ov-inset-bottom, 24px) 0;
+  inset: var(--agent-top-inset, 66px) var(--ov-inset-right, 0px) var(--ov-inset-bottom, 24px) 0;
   z-index: 6;
   display: flex;
   align-items: flex-start;
@@ -628,7 +628,7 @@ body.tabs-pinned:not(.tabs-top) .tab-index[data-side="right"] .agent-tab-plus {
 
 .agent-mermaid-overlay {
   position: absolute;
-  inset: calc(var(--agent-top-inset, 66px) + 6px) 0 calc(var(--ov-inset-bottom, 24px) + 8px) 10px;
+  inset: calc(var(--agent-top-inset, 66px) + 6px) var(--ov-inset-right, 0px) calc(var(--ov-inset-bottom, 24px) + 8px) 10px;
   z-index: 9;
   display: flex;
   flex-direction: column;
@@ -649,13 +649,8 @@ body.tabs-pinned:not(.tabs-top) .tab-index[data-side="right"] .agent-tab-plus {
   color: var(--text-muted);
 }
 
-body:not(.tabs-pinned)[data-view="agent"] .agent-mermaid-bar,
-body.tabs-top[data-view="agent"] .agent-mermaid-bar {
+body:not(.tabs-pinned):not(.tabs-top)[data-view="agent"] .agent-mermaid-bar {
   padding-right: calc(var(--tab-fill-w, 24px) + var(--tab-strip-gap-right, 9px) + 10px);
-}
-
-body.tabs-pinned:not(.tabs-top)[data-view="agent"] .agent-mermaid-bar {
-  padding-right: calc(var(--tab-open-w, 200px) + var(--tab-strip-gap-right, 9px) + 10px);
 }
 
 @media (max-width: 520px) {
