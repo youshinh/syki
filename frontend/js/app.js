@@ -18516,6 +18516,11 @@
     if (focusKey) focusShortcutButton(focusKey);
   }
 
+  const IME_MODE_RE = /^(Zenkaku(Hankaku)?|Hankaku|KanjiMode|Eisu|KanaMode|Hiragana(Katakana)?|Katakana|Alphanumeric|Romaji|(Non)?Convert|Compose)$/;
+  const IME_CODE_RE = /^(Lang[1-5]|KanaMode|(Non)?Convert)$/;
+  const BAD_KEY_RE = /^(Process|Dead|Unidentified)$/;
+  const SPECIAL_CODE_RE = /^(Space|Enter|Tab|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|Insert|Delete|Backspace|F([1-9]|1\d|2[0-4]))$/;
+
   // Map KeyboardEvent.code to its physical un-shifted character (avoids macOS Option-composed mojibake).
   function physicalCharFromCode(code) {
     if (typeof code !== 'string') return '';
@@ -18548,6 +18553,11 @@
       const physical = physicalCharFromCode(e.code);
       if (physical) k = physical;
     }
+    if ((e.key === 'Process' || e.keyCode === 229) && (e.ctrlKey || e.metaKey || e.altKey)) {
+      const p = physicalCharFromCode(e.code) || (SPECIAL_CODE_RE.test(e.code) ? e.code : '');
+      if (p) k = p;
+    }
+    if (!k || BAD_KEY_RE.test(k) || IME_MODE_RE.test(k)) return '';
     if (k === ' ') k = 'Space';
     else if (k.length === 1) k = k.toUpperCase();
     parts.push(k);
@@ -18562,6 +18572,8 @@
         return;
       }
       if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      if (e.isComposing || IME_MODE_RE.test(e.key) || IME_CODE_RE.test(e.code)) return;
+      if (!(e.ctrlKey || e.metaKey || e.altKey) && (e.keyCode === 229 || BAD_KEY_RE.test(e.key))) return;
 
       e.preventDefault();
       e.stopPropagation();
@@ -18583,6 +18595,7 @@
       }
 
       const newCombo = comboFromKeyEvent(e);
+      if (!newCombo) return;
 
       activeRecordingAction = null;
 
