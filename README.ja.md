@@ -81,10 +81,12 @@ gh attestation verify syki-v<ver>-macos-arm64.zip --repo youshinh/syki
 | :--- | :--- | :--- | :--- | :--- |
 | **[`ghost`](https://huggingface.co/youshinh/syki-ghost)** | インライン補完 | 178 MB | [MIT](LICENSE) | — |
 | **[`decision`](https://huggingface.co/youshinh/syki-decision)** | ルーティング判定 | 172 MB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | [Live Demo](https://huggingface.co/spaces/youshinh/syki-decision-demo) |
-| **[`filter`](https://huggingface.co/youshinh/syki-filter)** | ローカル PII フィルタ | 133 MB | [MIT](LICENSE) | [Live Demo](https://huggingface.co/spaces/youshinh/syki-filter-demo) |
+| **[`filter`](https://huggingface.co/youshinh/syki-filter)** | ローカル PII フィルタ<sup>*</sup> | 133 MB | [MIT](LICENSE) | [Live Demo](https://huggingface.co/spaces/youshinh/syki-filter-demo) |
 | **[`diagram`](https://huggingface.co/youshinh/syki-diagram)** | 図解変換 | 510 MB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | — |
 | **[`lite`](https://huggingface.co/youshinh/syki-lite)** | ローカルアシスタント | — | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | — |
 | **[`small`](https://huggingface.co/youshinh/syki-small)** | ローカル推論アシスタント (8B) | 4.94 GB | [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) | — |
+
+<sub><sup>*</sup> 定型のメール・電話・API キー等はルール層（正規表現）が高速処理し、`syki-filter` は人名・組織名・住所・文脈依存 ID の抽出に専念します。</sub>
 
 <p align="center">
   <img src="img/routing-ja.svg" width="440" alt="syki ルーティング">
