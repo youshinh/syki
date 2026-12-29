@@ -45,7 +45,7 @@ pub use syki_core::speech::voice_cache::{
     discard_all_voice_caches, speech_dir, voice_cache_dir, KeepVoiceCacheResult, VoiceCacheEntry,
 };
 use syki_core::speech::voice_cache::{
-    discard_voice_cache as shared_discard_voice_cache, keep_voice_cache as shared_keep_voice_cache,
+    discard_voice_cache as shared_discard_voice_cache,
     keep_voice_cache_to_note_dir as shared_keep_voice_cache_to_note_dir,
     list_voice_caches as shared_list_voice_caches,
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
@@ -1772,14 +1772,6 @@ pub fn resolve_confined_voice_cache_path(
     )
 }
 
-pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
-    shared_keep_voice_cache(
-        data_dir,
-        cache_path,
-        Some(&crate::dialogs::validate_local_path),
-    )
-}
-
 pub fn keep_voice_cache_to_note_dir(
     data_dir: &Path,
     cache_path: &Path,
@@ -3017,7 +3009,7 @@ mod tests {
         let p = save_audio_to_cache(&dir, &b64, "audio/wav").unwrap();
         assert!(p.is_file());
 
-        keep_voice_cache(&dir, &p).unwrap();
+        keep_voice_cache_to_note_dir(&dir, &p, None, &[]).unwrap();
         let list = list_voice_caches(&dir);
         assert_eq!(list.len(), 1);
         assert!(list[0].kept);
@@ -4056,7 +4048,7 @@ mod tests {
 
         let outside_keep = work_dir.join("outside-keep-canary.txt");
         std::fs::write(&outside_keep, b"inert-keep-canary").unwrap();
-        assert!(keep_voice_cache(&data_dir, &outside_keep).is_err());
+        assert!(keep_voice_cache_to_note_dir(&data_dir, &outside_keep, None, &[]).is_err());
         assert!(!outside_keep.with_extension("kept").exists());
 
         assert!(transcribe_cached_file_with_config(
@@ -4072,12 +4064,12 @@ mod tests {
         assert!(discard_voice_cache(&data_dir, &missing_outside).is_err());
         let traversal = cache_dir.join("..").join("outside-discard-canary.txt");
         assert!(discard_voice_cache(&data_dir, &traversal).is_err());
-        assert!(keep_voice_cache(&data_dir, &traversal).is_err());
+        assert!(keep_voice_cache_to_note_dir(&data_dir, &traversal, None, &[]).is_err());
 
         // Valid files in voice-cache and voice-cache/meetings must succeed.
         let in_cache = cache_dir.join("voice-20260101-120000.wav");
         std::fs::write(&in_cache, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
-        keep_voice_cache(&data_dir, &in_cache).unwrap();
+        keep_voice_cache_to_note_dir(&data_dir, &in_cache, None, &[]).unwrap();
         assert!(in_cache.with_extension("kept").is_file());
         discard_voice_cache(&data_dir, &in_cache).unwrap();
         assert!(!in_cache.exists());
@@ -4088,7 +4080,7 @@ mod tests {
 
         let meeting_file = meetings_dir.join("meeting-20260101-120000.wav");
         std::fs::write(&meeting_file, encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1)).unwrap();
-        keep_voice_cache(&data_dir, &meeting_file).unwrap();
+        keep_voice_cache_to_note_dir(&data_dir, &meeting_file, None, &[]).unwrap();
         assert!(meeting_file.with_extension("kept").is_file());
         // Transcribe passes confinement check and fails only because local engine is not installed.
         let transcribe_err = transcribe_cached_file_with_config(

@@ -456,7 +456,7 @@
           const smallInstalled = Boolean(lastLiteStatus && lastLiteStatus.smallInstalled);
           const model = (isSmallId(thinkingModel) && !isSmallId(stdModel) && !smallInstalled)
             ? thinkingModel
-            : (stdModel || 'syki-lite-v8.2');
+            : (stdModel || 'syki-lite-v8.4');
           return {
             model,
             hfToken: (keyEl && keyEl.value.trim()) || '',
@@ -989,7 +989,7 @@
     if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = true;
     const pct = (typeof S.liteDownloadPct === 'number' && Number.isFinite(S.liteDownloadPct)) ? S.liteDownloadPct : 0;
     const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-    const model = (preset && preset.defaultModel) || 'syki-lite-v8.2';
+    const model = (preset && preset.defaultModel) || 'syki-lite-v8.4';
     const statusText = (S.inlinePromptLiteStatus && S.inlinePromptLiteStatus.textContent)
       ? undefined
       : t('aiChoiceLitePreparing', { model });
@@ -1505,9 +1505,9 @@
 
   const SYKI_LITE_PRESET = {
     baseUrl: 'syki-lite://local',
-    defaultModel: 'syki-lite-v8.2',
+    defaultModel: 'syki-lite-v8.4',
     fastModel: 'syki-lite-v8-mini',
-    thinkingModel: 'syki-lite-v8.2',
+    thinkingModel: 'syki-lite-v8.4',
   };
   const TEXT_PROVIDER_PRESETS = new Proxy({}, {
     get(_t, k) {
@@ -1990,7 +1990,7 @@
       S.config.cascade = {
         ...(S.config.cascade || {}),
         enabled: !!saveCascadeEl.checked,
-        strongModel: (saveCascadeStrongEl && saveCascadeStrongEl.value) || 'syki-lite-v8.2'
+        strongModel: (saveCascadeStrongEl && saveCascadeStrongEl.value) || 'syki-lite-v8.4'
       };
     }
 
@@ -2467,8 +2467,16 @@
         rect = { bottom: 36, right: Math.max(8, (window.innerWidth || 0) - 8) };
       }
     }
-    S.helpMenu.style.top = Math.round(rect.bottom + 6) + 'px';
+    const topPx = Math.round(rect.bottom + 6);
+    S.helpMenu.style.top = topPx + 'px';
     S.helpMenu.style.right = Math.max(8, Math.round(window.innerWidth - rect.right)) + 'px';
+    if (window.ChromeOverlay && window.ChromeOverlay.clampTopPopoverMaxHeight) {
+      window.ChromeOverlay.clampTopPopoverMaxHeight(S.helpMenu, topPx);
+    } else if (window.innerHeight > 0) {
+      const b = document.getElementById('status-bar');
+      const bh = b && !b.classList.contains('hidden') && b.getBoundingClientRect ? Math.round(b.getBoundingClientRect().height) || 0 : 0;
+      S.helpMenu.style.maxHeight = Math.max(0, Math.floor(window.innerHeight - topPx - bh - 8)) + 'px';
+    }
   }
 
   function prepareHelpMenuOpen() {
@@ -2517,6 +2525,7 @@
         trigger: btnHelp,
         popover: S.helpMenu,
         onOpen: () => prepareHelpMenuOpen(),
+        onClose: () => { S.helpMenu.style.maxHeight = ''; },
         position: positionHelpMenu,
         initialFocus: () => (updateState.status === 'newer' ? S.btnHelpMenuNotes : (S.btnHelpMenuWelcome || S.btnHelpMenuAbout)),
         restoreFocus: restoreHelpMenuFocus
@@ -2556,6 +2565,7 @@
       return;
     }
     S.helpMenu.classList.add('hidden');
+    if (S.helpMenu.style) S.helpMenu.style.maxHeight = '';
     if (btnHelp) btnHelp.setAttribute('aria-expanded', 'false');
     if (helpMenuHandlers) {
       document.removeEventListener('mousedown', helpMenuHandlers.down, true);

@@ -57,6 +57,7 @@ function setNavigator(value) {
   Object.defineProperty(global, 'navigator', { value, configurable: true, writable: true });
 }
 setNavigator({});
+global.PiiMasker = require('./pii_masker.js');
 
 const VI = require('./voice_input.js');
 
@@ -3906,6 +3907,298 @@ function rescueAnchor(id) {
       else global.SykiBlob = prevBlob;
     }
     console.log('PASS: queue-backed rescue pill handles concurrent failures, count indicator, deduplication, batch retry, mixed actions, sync, Escape/Close, and EN/JA i18n.');
+  }
+
+  // 23. Cloud voice refine PII masking, fail-closed guards, unmasking on __onVoiceResult, retry reuse, and localhost bypass.
+  {
+    const realPiiMasker = require('./pii_masker.js');
+    const prevPiiMasker = global.PiiMasker;
+    const prevReader = global.FileReader;
+    const prevBlob = global.SykiBlob;
+    const prevMediaRecorder = global.MediaRecorder;
+    const prevBlobCtor = global.Blob;
+
+    global.FileReader = class {
+      readAsDataURL() {
+        this.result = 'data:audio/webm;base64,QUJD';
+        if (this.onload) this.onload();
+      }
+    };
+    global.Blob = function MockBlob(parts, opts) { this.parts = parts; this.type = (opts && opts.type) || ''; };
+    global.MediaRecorder = ChunkWebmRecorder;
+    delete global.SykiBlob;
+
+    const recordPiiOnce = async () => {
+      await VI.start();
+      assert.strictEqual(global.VoiceInput.isRecording(), true, 'recording should start');
+      global.VoiceInput.toggle();
+      await tick();
+    };
+
+    try {
+      // 23a. Default PiiMasker settings (confirmMode: 'ask') + cloud baseUrl: fails closed, omits refineContext,
+      //      never leaks email/secret, and restores unmasked selection on editFailed.
+      {
+        global.PiiMasker = realPiiMasker;
+        global.localStorage._reset();
+        const transcribeCalls = [];
+        global.backend = {
+          transcribeAudioAsync: (reqId, base64, mimeType, configJson) => {
+            transcribeCalls.push({ reqId, base64, mimeType, configJson });
+            return Promise.resolve();
+          }
+        };
+        const { bridge, log } = makeBridge({
+          getConfig: () => ({
+            voice: {
+              baseUrl: 'https://generativelanguage.googleapis.com',
+              apiKey: 'test-key',
+              refine: { enabled: true }
+            }
+          })
+        });
+        useFakeTimers();
+        const editor = bridge.getActiveEditor();
+        const rawLine = 'Contact alice@example.com with sk-test1234567890abcd';
+        editor.value = rawLine;
+        editor.selectionStart = 0;
+        editor.selectionEnd = rawLine.length;
+
+        await recordPiiOnce();
+        assert.strictEqual(transcribeCalls.length, 1);
+        const req = JSON.parse(transcribeCalls[0].configJson);
+        const line = String((req.refineContext && req.refineContext.line) || '');
+        const selection = String((req.refineContext && req.refineContext.selection) || '');
+        assert.ok(!line.includes('alice@example.com') && !line.includes('sk-test1234567890abcd'), 'default ask mode must not leak PII in refineContext.line');
+        assert.ok(!selection.includes('alice@example.com') && !selection.includes('sk-test1234567890abcd'), 'default ask mode must not leak PII in refineContext.selection');
+        assert.strictEqual(req.refine.enabled, false, 'default ask mode disables cloud refine when PII is detected');
+        assert.ok(!('refineContext' in req), 'refineContext is omitted when failing closed in ask mode');
+
+        const id = VI.idFromReqId(transcribeCalls[0].reqId);
+        global.__onVoiceResult('voice_' + id, 'rewrite this', '', '', '', { refineApplied: false });
+        assert.deepStrictEqual(
+          log.replaced.at(-1),
+          ['tab-1', VI.buildTranscribingAnchor(id), rawLine],
+          'unmasked original selection is restored on editFailed after fail-closed ask mode'
+        );
+        restore();
+      }
+
+      // 23b. Auto-mask mode (confirmMode: 'auto') + cloud baseUrl: masks line and selection together with consistent
+      //      placeholders, reuses masked context on retry without re-reading stale editor state, and unmasks on __onVoiceResult.
+      {
+        global.PiiMasker = realPiiMasker;
+        global.localStorage._reset();
+        realPiiMasker.saveMaskSettings(global.localStorage, { enabled: true, preset: 'standard', confirmMode: 'auto' });
+        realPiiMasker.saveDictionary(global.localStorage, [{ term: 'Project Apollo', category: 'project' }]);
+        const transcribeCalls = [];
+        const retryCalls = [];
+        global.backend = {
+          transcribeAudioAsync: (reqId, base64, mimeType, configJson) => {
+            transcribeCalls.push({ reqId, base64, mimeType, configJson });
+            return Promise.resolve();
+          },
+          retryVoiceCacheAsync: (reqId, cachePath, configJson) => {
+            retryCalls.push({ reqId, cachePath, configJson });
+            return Promise.resolve();
+          }
+        };
+        const { bridge, log } = makeBridge({
+          getConfig: () => ({
+            voice: {
+              baseUrl: 'https://generativelanguage.googleapis.com',
+              apiKey: 'test-key',
+              refine: { enabled: true }
+            }
+          })
+        });
+        useFakeTimers();
+        const editor = bridge.getActiveEditor();
+        const rawLine = 'Send Project Apollo to alice@example.com using sk-test1234567890abcd';
+        const rawSel = 'alice@example.com using sk-test1234567890abcd';
+        editor.value = rawLine;
+        editor.selectionStart = rawLine.indexOf(rawSel);
+        editor.selectionEnd = editor.selectionStart + rawSel.length;
+
+        await recordPiiOnce();
+        assert.strictEqual(transcribeCalls.length, 1);
+        const req = JSON.parse(transcribeCalls[0].configJson);
+        assert.strictEqual(req.refine.enabled, true, 'auto mode keeps cloud refine enabled');
+        assert.ok(req.refineContext, 'auto mode sends masked refineContext');
+        assert.ok(!req.refineContext.line.includes('alice@example.com') && !req.refineContext.line.includes('sk-test1234567890abcd') && !req.refineContext.line.includes('Project Apollo'));
+        assert.ok(!req.refineContext.selection.includes('alice@example.com') && !req.refineContext.selection.includes('sk-test1234567890abcd'));
+        assert.ok(req.refineContext.line.includes('[[MAIL_A]]') && req.refineContext.selection.includes('[[MAIL_A]]'), 'same placeholder is shared across line and selection');
+        assert.ok(req.refineContext.line.includes('[[KEY_A]]') && req.refineContext.selection.includes('[[KEY_A]]'), 'key placeholder is shared across line and selection');
+        assert.ok(req.refineContext.line.includes('[[PRJ_A]]'), 'custom dictionary term is masked');
+
+        const id = VI.idFromReqId(transcribeCalls[0].reqId);
+        // Simulate failure with backend cache, mutate editor text, and trigger retry: must reuse masked context.
+        global.__onVoiceResult('voice_' + id, '', 'network error', 'C:/cache/pii-retry.wav', '');
+        editor.value = 'stale changed text ' + VI.buildRescueAnchor(id);
+        editor.selectionStart = editor.value.indexOf('[再試行') + 3;
+        global.VoiceInput.handleEditorClick(editor, {});
+        assert.strictEqual(retryCalls.length, 1, 'retry uses retryVoiceCacheAsync');
+        const retryReq = JSON.parse(retryCalls[0].configJson);
+        assert.deepStrictEqual(retryReq.refineContext, req.refineContext, 'retry reuses masked refineContext without re-reading stale editor state');
+
+        // Complete with refineApplied: true -> placeholders must be unmasked before insertion.
+        global.__onVoiceResult('voice_' + id, 'Email [[MAIL_A]] for [[PRJ_A]] with [[KEY_A]]', '', '', '', { refineApplied: true });
+        assert.deepStrictEqual(
+          log.replaced.at(-1),
+          ['tab-1', VI.buildTranscribingAnchor(id), 'Email alice@example.com for Project Apollo with sk-test1234567890abcd'],
+          '__onVoiceResult unmasks placeholders when refineApplied is true'
+        );
+        restore();
+      }
+
+      // 23c. Irreversible secret placeholder stripping preserves unmasked original selection on editFailed rollback.
+      {
+        global.localStorage._reset();
+        global.PiiMasker = {
+          loadMaskSettings: () => ({ enabled: true, confirmMode: 'auto', preset: 'standard', groups: {} }),
+          resolveEnabledCategories: () => ({ key: true, email: true }),
+          loadDictionary: () => [],
+          maskText: (input, opts) => ({
+            maskedText: input.replace(/sk-test1234567890abcd/g, opts.secretPlaceholder || '[Secret removed]'),
+            mappings: [],
+            hitCount: 1
+          }),
+          unmaskText: (text) => text
+        };
+        const transcribeCalls = [];
+        global.backend = {
+          transcribeAudioAsync: (reqId, base64, mimeType, configJson) => {
+            transcribeCalls.push({ reqId, base64, mimeType, configJson });
+            return Promise.resolve();
+          }
+        };
+        const { bridge, log } = makeBridge({
+          getConfig: () => ({ voice: { baseUrl: 'https://generativelanguage.googleapis.com', apiKey: 'test-key', refine: { enabled: true } } })
+        });
+        useFakeTimers();
+        const editor = bridge.getActiveEditor();
+        const rawSel = 'token=sk-test1234567890abcd';
+        editor.value = rawSel;
+        editor.selectionStart = 0;
+        editor.selectionEnd = rawSel.length;
+
+        await recordPiiOnce();
+        const req = JSON.parse(transcribeCalls[0].configJson);
+        assert.ok(!req.refineContext.selection.includes('sk-test1234567890abcd'), 'irreversible secret is stripped before cloud send');
+        const id = VI.idFromReqId(transcribeCalls[0].reqId);
+        global.__onVoiceResult('voice_' + id, 'spoken instruction', '', '', 'refine timeout', { refineApplied: false });
+        assert.deepStrictEqual(
+          log.replaced.at(-1),
+          ['tab-1', VI.buildTranscribingAnchor(id), rawSel],
+          'editFailed rollback restores original unmasked selection even after irreversible secret stripping'
+        );
+        restore();
+      }
+
+      // 23d. Fail-closed when PiiMasker is absent or throws an error on a cloud endpoint.
+      for (const mode of ['absent', 'throws']) {
+        global.localStorage._reset();
+        if (mode === 'absent') {
+          delete global.PiiMasker;
+        } else {
+          global.PiiMasker = {
+            loadMaskSettings: () => ({ enabled: true, confirmMode: 'auto' }),
+            resolveEnabledCategories: () => ({ email: true }),
+            loadDictionary: () => [],
+            maskText: () => { throw new Error('masker boom'); }
+          };
+        }
+        const transcribeCalls = [];
+        global.backend = {
+          transcribeAudioAsync: (reqId, base64, mimeType, configJson) => {
+            transcribeCalls.push({ reqId, base64, mimeType, configJson });
+            return Promise.resolve();
+          }
+        };
+        const { bridge } = makeBridge({
+          getConfig: () => ({ voice: { baseUrl: 'https://generativelanguage.googleapis.com', apiKey: 'test-key', refine: { enabled: true } } })
+        });
+        useFakeTimers();
+        const editor = bridge.getActiveEditor();
+        editor.value = 'private note alice@example.com';
+        editor.selectionStart = editor.selectionEnd = editor.value.length;
+
+        await recordPiiOnce();
+        assert.strictEqual(transcribeCalls.length, 1);
+        const req = JSON.parse(transcribeCalls[0].configJson);
+        assert.strictEqual(req.refine.enabled, false, 'cloud refine disabled when PiiMasker ' + mode);
+        assert.ok(!('refineContext' in req), 'refineContext omitted when PiiMasker ' + mode);
+        restore();
+      }
+
+      // 23e. Localhost endpoints bypass PII masking even when confirmMode is 'ask' or PiiMasker is absent;
+      //      switching to a cloud endpoint on retry masks the previously unmasked context.
+      {
+        delete global.PiiMasker;
+        global.localStorage._reset();
+        const transcribeCalls = [];
+        const retryCalls = [];
+        let activeBaseUrl = 'http://127.0.0.1:8080/v1';
+        global.backend = {
+          transcribeAudioAsync: (reqId, base64, mimeType, configJson) => {
+            transcribeCalls.push({ reqId, base64, mimeType, configJson });
+            return Promise.resolve();
+          },
+          retryVoiceCacheAsync: (reqId, cachePath, configJson) => {
+            retryCalls.push({ reqId, cachePath, configJson });
+            return Promise.resolve();
+          }
+        };
+        const { bridge } = makeBridge({
+          getConfig: () => ({
+            voice: {
+              baseUrl: activeBaseUrl,
+              apiKey: 'test-key',
+              refine: { enabled: true }
+            }
+          })
+        });
+        useFakeTimers();
+        const editor = bridge.getActiveEditor();
+        const rawLine = 'Localhost alice@example.com sk-test1234567890abcd';
+        editor.value = rawLine;
+        editor.selectionStart = 0;
+        editor.selectionEnd = rawLine.length;
+
+        await recordPiiOnce();
+        const localReq = JSON.parse(transcribeCalls[0].configJson);
+        assert.strictEqual(localReq.refine.enabled, true, 'localhost keeps refine enabled without PiiMasker');
+        assert.deepStrictEqual(
+          localReq.refineContext,
+          { line: rawLine, selection: rawLine },
+          'localhost endpoint bypasses PII masking'
+        );
+
+        // Now fail and switch to cloud baseUrl with auto-mask PiiMasker before retry: retry must mask!
+        const id = VI.idFromReqId(transcribeCalls[0].reqId);
+        global.__onVoiceResult('voice_' + id, '', 'local server down', 'C:/cache/local-to-cloud.wav', '');
+        activeBaseUrl = 'https://generativelanguage.googleapis.com';
+        global.PiiMasker = realPiiMasker;
+        realPiiMasker.saveMaskSettings(global.localStorage, { enabled: true, preset: 'standard', confirmMode: 'auto' });
+        editor.value = VI.buildRescueAnchor(id);
+        editor.selectionStart = editor.value.indexOf('[再試行') + 3;
+        global.VoiceInput.handleEditorClick(editor, {});
+        assert.strictEqual(retryCalls.length, 1);
+        const cloudRetryReq = JSON.parse(retryCalls[0].configJson);
+        assert.strictEqual(cloudRetryReq.refine.enabled, true);
+        assert.ok(!cloudRetryReq.refineContext.line.includes('alice@example.com') && !cloudRetryReq.refineContext.line.includes('sk-test1234567890abcd'), 'retry after switching from localhost to cloud masks refineContext');
+        restore();
+      }
+    } finally {
+      global.PiiMasker = prevPiiMasker;
+      global.FileReader = prevReader;
+      global.MediaRecorder = prevMediaRecorder;
+      global.Blob = prevBlobCtor;
+      if (prevBlob === undefined) delete global.SykiBlob;
+      else global.SykiBlob = prevBlob;
+      global.localStorage._reset();
+    }
+    console.log('PASS: cloud voice refine PII masking, fail-closed guards, unmasking, retry reuse, and localhost bypass.');
   }
 
   restore();
