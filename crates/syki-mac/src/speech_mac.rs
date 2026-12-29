@@ -20,6 +20,8 @@ use syki_core::speech::catalog::{
     resolve_model_part as shared_resolve_model_part, selected_model_id as shared_selected_model_id,
     shared_addons, CatalogPart, SpeechStatusParams, DEFAULT_MODEL_MACOS,
 };
+use syki_core::speech::chunking::transcribe_cloud_bytes_with;
+pub use syki_core::speech::chunking::TranscriptionOutcome;
 pub use syki_core::speech::gemini::is_no_speech_error;
 use syki_core::speech::gemini::{
     build_generate_content_transcription_body, build_generate_content_url,
@@ -776,6 +778,7 @@ pub fn transcribe_local_with_config(
     Ok(text)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn build_voice_result_payload(
     req_id: &str,
     text: &str,
@@ -783,6 +786,27 @@ pub fn build_voice_result_payload(
     cache_path: &str,
     refine_err: &str,
     refine_applied: bool,
+) -> Value {
+    build_voice_result_payload_with_failed_chunks(
+        req_id,
+        text,
+        error,
+        cache_path,
+        refine_err,
+        refine_applied,
+        None,
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn build_voice_result_payload_with_failed_chunks(
+    req_id: &str,
+    text: &str,
+    error: &str,
+    cache_path: &str,
+    refine_err: &str,
+    refine_applied: bool,
+    failed_chunks: Option<&[usize]>,
 ) -> Value {
     syki_core::voice_error::build_voice_result_payload(
         req_id,
@@ -794,7 +818,7 @@ pub fn build_voice_result_payload(
         refine_err,
         None,
         refine_applied,
-        None,
+        failed_chunks,
     )
 }
 
@@ -1152,6 +1176,61 @@ fn transcribe_cloud_via_curl(
     Ok(text)
 }
 
+fn transcode_compressed_to_wav_16k(
+    data_dir: &Path,
+    audio_bytes: &[u8],
+    mime_type: &str,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    let src_guard = save_audio_bytes_to_temp(data_dir, audio_bytes, mime_type).ok()?;
+    let (wav_path, wav_guard, wav_ready) = ensure_wav_input_if_needed(src_guard.path(), timeout);
+    if !wav_ready {
+        return None;
+    }
+    let _wav_guard = wav_guard?;
+    std::fs::read(&wav_path).ok()
+}
+
+fn transcribe_cloud_bytes(
+    data_dir: &Path,
+    audio_bytes: &[u8],
+    mime_type: &str,
+    cfg: &Value,
+) -> TranscriptionOutcome {
+    let timeout = Duration::from_secs(DEFAULT_FFMPEG_TIMEOUT_SECS);
+    transcribe_cloud_bytes_with(
+        audio_bytes,
+        mime_type,
+        |bytes, mime| transcode_compressed_to_wav_16k(data_dir, bytes, mime, timeout),
+        |bytes, mime| {
+            let b64 = encode_base64(bytes);
+            transcribe_cloud_via_curl(data_dir, &b64, mime, cfg)
+        },
+    )
+}
+
+fn transcribe_cloud(
+    data_dir: &Path,
+    audio_b64: &str,
+    mime_type: &str,
+    cfg: &Value,
+) -> TranscriptionOutcome {
+    let clean_b64 = audio_b64
+        .rsplit_once(";base64,")
+        .map_or(audio_b64, |(_, rest)| rest)
+        .trim();
+    if clean_b64.is_empty() {
+        return TranscriptionOutcome::failure("empty audio data");
+    }
+    let bytes = match decode_base64(clean_b64) {
+        Ok(b) => b,
+        Err(e) => {
+            return TranscriptionOutcome::failure(format!("failed to decode audio data: {e}"))
+        }
+    };
+    transcribe_cloud_bytes(data_dir, &bytes, mime_type, cfg)
+}
+
 fn refine_transcript_via_curl(
     data_dir: &Path,
     transcript: &str,
@@ -1260,51 +1339,72 @@ pub fn apply_cloud_refinement_json(
     apply_cloud_refinement(data_dir, &cfg, transcript)
 }
 
+pub fn transcribe_cached_file_outcome_with_config(
+    data_dir: &Path,
+    cache_path: &Path,
+    voice_config_json: &str,
+    delete_on_success: bool,
+) -> TranscriptionOutcome {
+    let confined = match resolve_confined_voice_cache_path(data_dir, cache_path) {
+        Ok(p) => p,
+        Err(e) => return TranscriptionOutcome::failure(e),
+    };
+    if !confined.is_file() {
+        return TranscriptionOutcome::failure("voice cache file not found");
+    }
+    let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
+    let is_local = is_local_speech_engine(&cfg);
+
+    let mut outcome = if is_local {
+        match transcribe_local_with_config(data_dir, &confined, &cfg) {
+            Ok(t) => TranscriptionOutcome::success(t),
+            Err(e) if should_cloud_fallback(&cfg, &e) => match std::fs::read(&confined) {
+                Ok(bytes) => {
+                    let mime = sniff_audio_mime(&bytes, Some(&confined));
+                    transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
+                }
+                Err(io) => TranscriptionOutcome::failure(io.to_string()),
+            },
+            Err(e) if is_no_speech_error(&e) => TranscriptionOutcome::no_speech(e),
+            Err(e) => TranscriptionOutcome::failure(e),
+        }
+    } else {
+        match std::fs::read(&confined) {
+            Ok(bytes) => {
+                let mime = sniff_audio_mime(&bytes, Some(&confined));
+                transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
+            }
+            Err(io) => TranscriptionOutcome::failure(io.to_string()),
+        }
+    };
+
+    if delete_on_success && (outcome.is_success() || outcome.no_speech) {
+        let _ = std::fs::remove_file(&confined);
+        let kept = confined.with_extension("kept");
+        if kept.exists() {
+            let _ = std::fs::remove_file(kept);
+        }
+        outcome.cache_path.clear();
+    } else if confined.is_file() {
+        outcome = outcome.with_cache_path(confined.to_string_lossy().into_owned());
+    }
+    outcome
+}
+
+#[allow(dead_code)]
 pub fn transcribe_cached_file_with_config(
     data_dir: &Path,
     cache_path: &Path,
     voice_config_json: &str,
     delete_on_success: bool,
 ) -> Result<String, String> {
-    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
-    if !confined.is_file() {
-        return Err("voice cache file not found".to_string());
-    }
-    let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
-    let engine = cfg
-        .get("engine")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let is_local = matches!(engine.as_str(), "whisper-local" | "speech-local" | "local");
-
-    let res = if is_local {
-        match transcribe_local_with_config(data_dir, &confined, &cfg) {
-            Ok(t) => Ok(t),
-            Err(e) if should_cloud_fallback(&cfg, &e) => {
-                let bytes = std::fs::read(&confined).map_err(|io| io.to_string())?;
-                let mime = sniff_audio_mime(&bytes, Some(&confined));
-                transcribe_cloud_via_curl(data_dir, &encode_base64(&bytes), mime, &cfg)
-            }
-            Err(e) => Err(e),
-        }
-    } else {
-        let bytes = std::fs::read(&confined).map_err(|io| io.to_string())?;
-        let mime = sniff_audio_mime(&bytes, Some(&confined));
-        transcribe_cloud_via_curl(data_dir, &encode_base64(&bytes), mime, &cfg)
-    };
-
-    if delete_on_success
-        && (res.is_ok() || res.as_ref().err().is_some_and(|e| is_no_speech_error(e)))
-    {
-        let _ = std::fs::remove_file(&confined);
-        let kept = confined.with_extension("kept");
-        if kept.exists() {
-            let _ = std::fs::remove_file(kept);
-        }
-    }
-    res
+    transcribe_cached_file_outcome_with_config(
+        data_dir,
+        cache_path,
+        voice_config_json,
+        delete_on_success,
+    )
+    .into_result()
 }
 
 pub fn transcribe_cached_file_outcome_json(
@@ -1313,51 +1413,9 @@ pub fn transcribe_cached_file_outcome_json(
     voice_config_json: &str,
 ) -> Result<Value, String> {
     let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
-    let confined_str = if confined.is_file() {
-        confined.to_string_lossy().into_owned()
-    } else {
-        String::new()
-    };
-    let payload =
-        match transcribe_cached_file_with_config(data_dir, &confined, voice_config_json, false) {
-            Ok(text) if text.trim().is_empty() => {
-                syki_core::voice_error::build_voice_cache_outcome_payload(
-                    "",
-                    NO_SPEECH_ERROR_MSG,
-                    Some(syki_core::voice_error::SPEECH_NO_SPEECH),
-                    true,
-                    &confined_str,
-                    None,
-                )
-            }
-            Ok(text) => syki_core::voice_error::build_voice_cache_outcome_payload(
-                &text,
-                "",
-                None,
-                false,
-                &confined_str,
-                None,
-            ),
-            Err(err) if is_no_speech_error(&err) => {
-                syki_core::voice_error::build_voice_cache_outcome_payload(
-                    "",
-                    &err,
-                    Some(syki_core::voice_error::SPEECH_NO_SPEECH),
-                    true,
-                    &confined_str,
-                    None,
-                )
-            }
-            Err(err) => syki_core::voice_error::build_voice_cache_outcome_payload(
-                "",
-                &err,
-                None,
-                false,
-                &confined_str,
-                None,
-            ),
-        };
-    Ok(payload)
+    let outcome =
+        transcribe_cached_file_outcome_with_config(data_dir, &confined, voice_config_json, false);
+    Ok(outcome.to_transcribe_cache_payload())
 }
 
 pub fn transcribe_audio_async(
@@ -1373,79 +1431,70 @@ pub fn transcribe_audio_async(
         let is_local = is_local_speech_engine(&cfg);
         let no_cache = cfg.get("noCache").and_then(Value::as_bool).unwrap_or(false);
 
-        let res: Result<String, (String, String)> = if is_local {
+        let mut outcome = if is_local {
             if no_cache {
-                save_audio_to_temp(&data_dir, &audio_b64, &mime_type)
-                    .and_then(|guard| {
+                match save_audio_to_temp(&data_dir, &audio_b64, &mime_type) {
+                    Ok(guard) => {
                         match transcribe_local_with_config(&data_dir, guard.path(), &cfg) {
-                            Ok(t) => Ok(t),
+                            Ok(t) => TranscriptionOutcome::success(t),
                             Err(e) if should_cloud_fallback(&cfg, &e) => {
-                                transcribe_cloud_via_curl(&data_dir, &audio_b64, &mime_type, &cfg)
+                                transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg)
                             }
-                            Err(e) => Err(e),
+                            Err(e) if is_no_speech_error(&e) => TranscriptionOutcome::no_speech(e),
+                            Err(e) => TranscriptionOutcome::failure(e),
                         }
-                    })
-                    .map_err(|e| (e, String::new()))
+                    }
+                    Err(e) => TranscriptionOutcome::failure(e),
+                }
             } else {
                 match save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
                     Ok(p) => {
                         let mut guard = TempFileGuard::new(p.clone());
-                        let r = match transcribe_local_with_config(&data_dir, &p, &cfg) {
-                            Ok(t) => Ok(t),
+                        let mut out = match transcribe_local_with_config(&data_dir, &p, &cfg) {
+                            Ok(t) => TranscriptionOutcome::success(t),
                             Err(e) if should_cloud_fallback(&cfg, &e) => {
-                                transcribe_cloud_via_curl(&data_dir, &audio_b64, &mime_type, &cfg)
+                                transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg)
                             }
-                            Err(e) => Err(e),
+                            Err(e) if is_no_speech_error(&e) => TranscriptionOutcome::no_speech(e),
+                            Err(e) => TranscriptionOutcome::failure(e),
                         };
-                        match r {
-                            Ok(t) => Ok(t),
-                            Err(e) if is_no_speech_error(&e) => Err((e, String::new())),
-                            Err(e) => {
-                                guard.disarm();
-                                Err((e, p.to_string_lossy().into_owned()))
+                        if !out.is_success() && !out.no_speech {
+                            guard.disarm();
+                            if p.is_file() {
+                                out.cache_path = p.to_string_lossy().into_owned();
                             }
                         }
+                        out
                     }
-                    Err(e) => Err((e, String::new())),
+                    Err(e) => TranscriptionOutcome::failure(e),
                 }
             }
         } else {
-            transcribe_cloud_via_curl(&data_dir, &audio_b64, &mime_type, &cfg).map_err(|e| {
-                let cp = if no_cache || is_no_speech_error(&e) {
-                    String::new()
-                } else {
-                    save_audio_to_cache(&data_dir, &audio_b64, &mime_type)
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                };
-                (e, cp)
-            })
+            let mut out = transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg);
+            if !out.is_success() && !out.no_speech && !no_cache {
+                if let Ok(p) = save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
+                    if p.is_file() {
+                        out.cache_path = p.to_string_lossy().into_owned();
+                    }
+                }
+            }
+            out
         };
 
-        let (text, error, cache_path, refine_err, refine_applied) = match res {
-            Ok(t) => {
-                let refined = apply_cloud_refinement(&data_dir, &cfg, t);
-                (
-                    refined.text,
-                    String::new(),
-                    String::new(),
-                    refined.refine_err,
-                    refined.refine_applied,
-                )
-            }
-            Err((e, cp)) => (String::new(), e, cp, String::new(), false),
-        };
+        if outcome.is_success() {
+            let refined =
+                apply_cloud_refinement(&data_dir, &cfg, std::mem::take(&mut outcome.text));
+            outcome.text = refined.text;
+            outcome.refine_err = refined.refine_err;
+            outcome.refine_applied = refined.refine_applied;
+        }
+        if no_cache || outcome.is_success() || outcome.no_speech {
+            outcome.cache_path.clear();
+        }
         emit_rpc_event(
             &emit,
             "voice:result",
-            build_voice_result_payload(
-                &req_id,
-                &text,
-                &error,
-                &cache_path,
-                &refine_err,
-                refine_applied,
-            ),
+            outcome.to_voice_result_payload(&req_id, ""),
         );
     });
 }
@@ -2218,6 +2267,199 @@ mod tests {
         assert_eq!(local_out.text, "ここを箇条書きにして");
         assert!(!local_out.refine_applied);
         assert!(local_out.refine_err.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloud_chunking_splits_oversized_wav_handles_partial_and_preserves_cache() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+        use syki_core::speech::chunking::{write_wav_header, CLOUD_WAV_CHUNK_MAX_BYTES};
+
+        // Build an oversized 16 kHz mono PCM WAV (> 8 MiB) that splits into 2 chunks.
+        // Mark chunk 0 with 0x11 and chunk 1 with 0x22 so the loopback server can tell them apart.
+        let total_pcm = CLOUD_WAV_CHUNK_MAX_BYTES + 4096;
+        let mut big_wav = Vec::with_capacity(44 + total_pcm);
+        write_wav_header(&mut big_wav, 16_000, 1, 16, 2, total_pcm as u32);
+        big_wav.resize(44 + CLOUD_WAV_CHUNK_MAX_BYTES, 0x11);
+        big_wav.resize(44 + total_pcm, 0x22);
+
+        // Helper to spawn a loopback HTTP server handling `expected_reqs` POST requests.
+        // Each request's JSON body is parsed to inspect the chunk's first PCM byte (0x11 vs 0x22).
+        let spawn_chunk_server = |expected_reqs: usize, fail_second_chunk: bool| {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().unwrap();
+            let req_count = Arc::new(AtomicUsize::new(0));
+            let req_count_srv = Arc::clone(&req_count);
+            let handle = std::thread::spawn(move || {
+                let mut workers = Vec::new();
+                for _ in 0..expected_reqs {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    let req_count_c = Arc::clone(&req_count_srv);
+                    workers.push(std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 65536];
+                        let mut header_end = None;
+                        let mut content_len = 0usize;
+                        loop {
+                            match stream.read(&mut tmp) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&tmp[..n]);
+                                    if header_end.is_none() {
+                                        if let Some(pos) =
+                                            buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                        {
+                                            let h_end = pos + 4;
+                                            let hdr_str =
+                                                String::from_utf8_lossy(&buf[..pos]).to_string();
+                                            for line in hdr_str.lines() {
+                                                if let Some((k, v)) = line.split_once(':') {
+                                                    if k.trim().eq_ignore_ascii_case("content-length")
+                                                    {
+                                                        content_len =
+                                                            v.trim().parse().unwrap_or(0);
+                                                    }
+                                                }
+                                            }
+                                            header_end = Some(h_end);
+                                        }
+                                    }
+                                    if let Some(h_end) = header_end {
+                                        if buf.len() >= h_end + content_len {
+                                            break;
+                                        }
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        req_count_c.fetch_add(1, Ordering::SeqCst);
+                        let body_bytes = header_end.map_or(&[][..], |h| &buf[h..]);
+                        let body_json: Value =
+                            serde_json::from_slice(body_bytes).unwrap_or_else(|_| json!({}));
+                        let b64 = body_json
+                            .pointer("/contents/0/parts")
+                            .and_then(Value::as_array)
+                            .and_then(|parts| {
+                                parts.iter().find_map(|p| {
+                                    p.pointer("/inline_data/data")
+                                        .or_else(|| p.pointer("/inlineData/data"))
+                                        .and_then(Value::as_str)
+                                })
+                            })
+                            .unwrap_or("");
+                        let decoded = decode_base64(b64).unwrap_or_default();
+                        let marker = decoded.get(44).copied().unwrap_or(0);
+
+                        let (status, resp_body) = if marker == 0x22 && fail_second_chunk {
+                            (
+                                "503 Service Unavailable",
+                                r#"{"error":{"code":503,"message":"chunk 1 overloaded"}}"#,
+                            )
+                        } else if marker == 0x11 {
+                            (
+                                "200 OK",
+                                r#"{"candidates":[{"content":{"parts":[{"text":"前半テキスト"}]}}]}"#,
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                r#"{"candidates":[{"content":{"parts":[{"text":"後半テキスト"}]}}]}"#,
+                            )
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }));
+                }
+                for w in workers {
+                    let _ = w.join();
+                }
+            });
+            (
+                format!("http://127.0.0.1:{}", addr.port()),
+                req_count,
+                handle,
+            )
+        };
+
+        let dir = tmp_dir("cloud-chunking");
+        let cached = save_audio_bytes_to_cache(&dir, &big_wav, "audio/wav").unwrap();
+        assert!(cached.is_file());
+
+        // 1. Partial failure on cached oversized WAV: preserves cache file, returns partial text & failedChunks.
+        let (partial_base, partial_reqs, partial_handle) = spawn_chunk_server(2, true);
+        let partial_cfg = json!({
+            "engine": "gemini",
+            "apiStyle": "generateContent",
+            "model": "gemini-2.5-flash",
+            "baseUrl": partial_base,
+        });
+        let partial_outcome = transcribe_cached_file_outcome_with_config(
+            &dir,
+            &cached,
+            &partial_cfg.to_string(),
+            true,
+        );
+        let _ = partial_handle.join();
+        assert_eq!(partial_reqs.load(Ordering::SeqCst), 2);
+        assert!(!partial_outcome.is_success());
+        assert_eq!(partial_outcome.text, "前半テキスト");
+        assert_eq!(partial_outcome.failed_chunks, Some(vec![1]));
+        assert!(
+            cached.is_file(),
+            "cached audio file must remain on disk after partial chunk failure"
+        );
+        let vr = partial_outcome.to_voice_result_payload("mac-partial", "");
+        assert_eq!(vr["text"], json!("前半テキスト"));
+        assert_eq!(vr["failedChunks"], json!([1]));
+        assert_eq!(vr["cachePath"], json!(cached.to_string_lossy().as_ref()));
+
+        // 2. transcribe_cached_file_outcome_json forwards partial=true and failedChunks=[1].
+        let (json_base, json_reqs, json_handle) = spawn_chunk_server(2, true);
+        let json_cfg = json!({
+            "engine": "gemini",
+            "apiStyle": "generateContent",
+            "model": "gemini-2.5-flash",
+            "baseUrl": json_base,
+        });
+        let cache_payload =
+            transcribe_cached_file_outcome_json(&dir, &cached, &json_cfg.to_string()).unwrap();
+        let _ = json_handle.join();
+        assert_eq!(json_reqs.load(Ordering::SeqCst), 2);
+        assert_eq!(cache_payload["text"], json!("前半テキスト"));
+        assert_eq!(cache_payload["partial"], json!(true));
+        assert_eq!(cache_payload["failedChunks"], json!([1]));
+        assert!(cached.is_file());
+
+        // 3. Full success on retry deletes the cached file when delete_on_success=true.
+        let (ok_base, ok_reqs, ok_handle) = spawn_chunk_server(2, false);
+        let ok_cfg = json!({
+            "engine": "gemini",
+            "apiStyle": "generateContent",
+            "model": "gemini-2.5-flash",
+            "baseUrl": ok_base,
+        });
+        let ok_outcome =
+            transcribe_cached_file_outcome_with_config(&dir, &cached, &ok_cfg.to_string(), true);
+        let _ = ok_handle.join();
+        assert_eq!(ok_reqs.load(Ordering::SeqCst), 2);
+        assert!(ok_outcome.is_success());
+        assert_eq!(ok_outcome.text, "前半テキスト\n後半テキスト");
+        assert!(ok_outcome.failed_chunks.is_none());
+        assert!(
+            !cached.exists(),
+            "cached audio file must be deleted after full success"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
