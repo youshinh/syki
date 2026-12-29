@@ -181,7 +181,7 @@ where
                 {
                     "syki-small".to_string()
                 } else {
-                    "syki-lite-v8.2".to_string()
+                    "syki-lite-v8.4".to_string()
                 }
             } else {
                 cfg.model.clone()

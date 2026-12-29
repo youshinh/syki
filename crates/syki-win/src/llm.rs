@@ -825,7 +825,7 @@ pub(crate) fn validate_cascade_endpoint_loopback(
 fn resolve_cascade_strong_model(cascade: &CascadeLlmConfig) -> &str {
     let trimmed = cascade.strong_model.trim();
     if trimmed.is_empty() {
-        "syki-lite-v8.2"
+        "syki-lite-v8.4"
     } else {
         trimmed
     }

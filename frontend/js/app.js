@@ -118,7 +118,7 @@
       enabled: false,
       fastEndpoint: '',
       strongEndpoint: '',
-      strongModel: 'syki-lite-v8.2'
+      strongModel: 'syki-lite-v8.4'
     },
     autocomplete: {
       enabled: false,
