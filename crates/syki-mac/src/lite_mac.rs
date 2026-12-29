@@ -654,6 +654,79 @@ fn emit_install_event(
     );
 }
 
+fn build_download_curl_args(dest_part: &Path, url: &str, use_stdin_config: bool) -> Vec<String> {
+    let mut args = vec![
+        "-fSL".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
+        "--proto-redir".to_string(),
+        "=https".to_string(),
+        "--retry".to_string(),
+        "2".to_string(),
+        "--connect-timeout".to_string(),
+        "20".to_string(),
+        "-o".to_string(),
+        dest_part.to_string_lossy().into_owned(),
+    ];
+    if use_stdin_config {
+        args.push("-K".to_string());
+        args.push("-".to_string());
+    }
+    args.push("--".to_string());
+    args.push(url.to_string());
+    args
+}
+
+fn format_curl_config_header(name: &str, value: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.chars().any(|c| c.is_control() || c == ':')
+        || value.chars().any(char::is_control)
+    {
+        return Err("invalid HTTP header: contains invalid control characters".to_string());
+    }
+    let escape = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                _ => out.push(ch),
+            }
+        }
+        out
+    };
+    Ok(format!(
+        "header = \"{}: {}\"\n",
+        escape(name),
+        escape(value)
+    ))
+}
+
+fn build_hf_auth_curl_config(hf_token: Option<&str>) -> Result<Option<String>, String> {
+    let Some(tok) = hf_token else {
+        return Ok(None);
+    };
+    if tok.chars().any(char::is_control) {
+        return Err("invalid HuggingFace token: contains control characters".to_string());
+    }
+    let t = tok.trim();
+    if t.is_empty() || !t.starts_with("hf_") {
+        return Ok(None);
+    }
+    format_curl_config_header("Authorization", &format!("Bearer {t}")).map(Some)
+}
+
+fn redact_download_error(stderr: &str, hf_token: Option<&str>) -> String {
+    let mut out = stderr.to_string();
+    if let Some(tok) = hf_token {
+        let t = tok.trim();
+        if !t.is_empty() {
+            out = out.replace(t, "[REDACTED]");
+        }
+    }
+    out
+}
+
 fn download_with_curl(
     url: &str,
     dest_part: &Path,
@@ -661,23 +734,37 @@ fn download_with_curl(
     hf_token: Option<&str>,
     progress: &InstallProgress<'_>,
 ) -> Result<(), String> {
+    let curl_config = build_hf_auth_curl_config(hf_token)?;
     if let Some(parent) = dest_part.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let _ = std::fs::remove_file(dest_part);
+    let args = build_download_curl_args(dest_part, url, curl_config.is_some());
     let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args(["-fSL", "--retry", "2", "-o"])
-        .arg(dest_part)
+    cmd.args(&args)
+        .stdin(if curl_config.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    if let Some(tok) = hf_token {
-        let t = tok.trim();
-        if !t.is_empty() && t.starts_with("hf_") {
-            cmd.arg("-H").arg(format!("Authorization: Bearer {t}"));
+    let mut child = cmd.spawn().map_err(|e| format!("curl spawn failed: {e}"))?;
+    if let Some(cfg) = curl_config {
+        let write_res = match child.stdin.take() {
+            Some(mut stdin) => stdin.write_all(cfg.as_bytes()),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "curl stdin unavailable",
+            )),
+        };
+        if let Err(e) = write_res {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(dest_part);
+            return Err(format!("curl stdin write failed: {e}"));
         }
     }
-    cmd.arg(url);
-    let mut child = cmd.spawn().map_err(|e| format!("curl spawn failed: {e}"))?;
     let mut last_emit = Instant::now();
     loop {
         if progress.cancel.load(Ordering::Acquire) {
@@ -696,7 +783,8 @@ fn download_with_curl(
                     let _ = stderr.read_to_string(&mut err_buf);
                 }
                 let _ = std::fs::remove_file(dest_part);
-                return Err(format!("download failed ({status}): {}", err_buf.trim()));
+                let safe_err = redact_download_error(err_buf.trim(), hf_token);
+                return Err(format!("download failed ({status}): {safe_err}"));
             }
             Ok(None) => {
                 if last_emit.elapsed() >= Duration::from_millis(350) {
@@ -708,6 +796,7 @@ fn download_with_curl(
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 let _ = std::fs::remove_file(dest_part);
                 return Err(e.to_string());
             }
@@ -2081,5 +2170,79 @@ mod tests {
         assert_eq!(pii_after["installed"].as_bool(), Some(false));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn download_curl_args_pin_https_and_never_expose_auth() {
+        let dest = Path::new("/tmp/syki-model.gguf.part");
+        let url = "https://huggingface.co/youshinh/syki-lite/resolve/main/model.gguf";
+
+        for use_stdin_config in [false, true] {
+            let args = build_download_curl_args(dest, url, use_stdin_config);
+            assert!(args.windows(2).any(|w| w == ["--proto", "=https"]));
+            assert!(args.windows(2).any(|w| w == ["--proto-redir", "=https"]));
+            assert!(args.windows(2).any(|w| w == ["--connect-timeout", "20"]));
+            assert!(args
+                .windows(2)
+                .any(|w| w == ["-o", "/tmp/syki-model.gguf.part"]));
+            assert_eq!(args.get(args.len() - 2).map(String::as_str), Some("--"));
+            assert_eq!(args.last().map(String::as_str), Some(url));
+            assert_eq!(args.windows(2).any(|w| w == ["-K", "-"]), use_stdin_config);
+            for arg in &args {
+                assert_ne!(arg, "-H");
+                assert_ne!(arg, "--header");
+                assert_ne!(arg, "--location-trusted");
+                assert!(!arg.contains("Authorization"));
+                assert!(!arg.contains("hf_"));
+            }
+        }
+    }
+
+    #[test]
+    fn curl_config_header_escapes_special_chars_and_rejects_control_chars() {
+        let cfg = build_hf_auth_curl_config(Some(r#"  hf_tok"en\123  "#))
+            .unwrap()
+            .expect("valid hf_ token should produce stdin config");
+        assert_eq!(
+            cfg,
+            "header = \"Authorization: Bearer hf_tok\\\"en\\\\123\"\n"
+        );
+
+        assert_eq!(build_hf_auth_curl_config(None).unwrap(), None);
+        assert_eq!(build_hf_auth_curl_config(Some("")).unwrap(), None);
+        assert_eq!(build_hf_auth_curl_config(Some("   ")).unwrap(), None);
+        assert_eq!(
+            build_hf_auth_curl_config(Some("not_hf_token")).unwrap(),
+            None
+        );
+
+        for bad in [
+            "hf_bad\nurl = file:///etc/passwd",
+            "hf_bad\rkey",
+            "hf_bad\0key",
+            "hf_bad\n",
+        ] {
+            let err = build_hf_auth_curl_config(Some(bad)).unwrap_err();
+            assert!(!err.contains("hf_bad"), "error leaked token: {err}");
+        }
+
+        assert!(format_curl_config_header("", "val").is_err());
+        assert!(format_curl_config_header("Bad:Name", "val").is_err());
+        assert!(format_curl_config_header("X-Test\n", "val").is_err());
+        assert!(format_curl_config_header("X-Test", "bad\rval").is_err());
+        assert!(format_curl_config_header("X-Test", "bad\0val").is_err());
+    }
+
+    #[test]
+    fn redact_download_error_strips_hf_token() {
+        let tok = "hf_super_secret_token_12345";
+        let raw = format!("curl: (22) failed with token {tok} while fetching");
+        let safe = redact_download_error(&raw, Some(tok));
+        assert!(!safe.contains(tok));
+        assert!(safe.contains("[REDACTED]"));
+        assert_eq!(
+            redact_download_error("curl: (22) 404", None),
+            "curl: (22) 404"
+        );
     }
 }
