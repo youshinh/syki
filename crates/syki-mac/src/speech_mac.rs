@@ -770,7 +770,7 @@ pub fn transcribe_local_with_config(
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let text = parse_speech_json_output(&stdout);
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return Err(NO_SPEECH_ERROR_MSG.to_string());
     }
     Ok(text)
@@ -1146,7 +1146,7 @@ fn transcribe_cloud_via_curl(
     }
 
     let text = extract_generate_content_text(&val);
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return Err(NO_SPEECH_ERROR_MSG.to_string());
     }
     Ok(text)
@@ -1295,9 +1295,12 @@ pub fn transcribe_cached_file_with_config(
         transcribe_cloud_via_curl(data_dir, &encode_base64(&bytes), mime, &cfg)
     };
 
-    if delete_on_success
-        && (res.is_ok() || res.as_ref().err().is_some_and(|e| is_no_speech_error(e)))
-    {
+    let res = match res {
+        Ok(t) if t.trim().is_empty() => Err(NO_SPEECH_ERROR_MSG.to_string()),
+        other => other,
+    };
+
+    if delete_on_success && res.as_ref().is_ok_and(|t| !t.trim().is_empty()) {
         let _ = std::fs::remove_file(&confined);
         let kept = confined.with_extension("kept");
         if kept.exists() {
@@ -1373,17 +1376,23 @@ pub fn transcribe_audio_async(
         let is_local = is_local_speech_engine(&cfg);
         let no_cache = cfg.get("noCache").and_then(Value::as_bool).unwrap_or(false);
 
+        let normalize_no_speech = |r: Result<String, String>| match r {
+            Ok(t) if t.trim().is_empty() => Err(NO_SPEECH_ERROR_MSG.to_string()),
+            other => other,
+        };
+
         let res: Result<String, (String, String)> = if is_local {
             if no_cache {
                 save_audio_to_temp(&data_dir, &audio_b64, &mime_type)
                     .and_then(|guard| {
-                        match transcribe_local_with_config(&data_dir, guard.path(), &cfg) {
+                        let r = match transcribe_local_with_config(&data_dir, guard.path(), &cfg) {
                             Ok(t) => Ok(t),
                             Err(e) if should_cloud_fallback(&cfg, &e) => {
                                 transcribe_cloud_via_curl(&data_dir, &audio_b64, &mime_type, &cfg)
                             }
                             Err(e) => Err(e),
-                        }
+                        };
+                        normalize_no_speech(r)
                     })
                     .map_err(|e| (e, String::new()))
             } else {
@@ -1397,12 +1406,16 @@ pub fn transcribe_audio_async(
                             }
                             Err(e) => Err(e),
                         };
-                        match r {
+                        match normalize_no_speech(r) {
                             Ok(t) => Ok(t),
-                            Err(e) if is_no_speech_error(&e) => Err((e, String::new())),
                             Err(e) => {
                                 guard.disarm();
-                                Err((e, p.to_string_lossy().into_owned()))
+                                let cp = if p.is_file() {
+                                    p.to_string_lossy().into_owned()
+                                } else {
+                                    String::new()
+                                };
+                                Err((e, cp))
                             }
                         }
                     }
@@ -1410,11 +1423,16 @@ pub fn transcribe_audio_async(
                 }
             }
         } else {
-            transcribe_cloud_via_curl(&data_dir, &audio_b64, &mime_type, &cfg).map_err(|e| {
-                let cp = if no_cache || is_no_speech_error(&e) {
+            normalize_no_speech(transcribe_cloud_via_curl(
+                &data_dir, &audio_b64, &mime_type, &cfg,
+            ))
+            .map_err(|e| {
+                let cp = if no_cache {
                     String::new()
                 } else {
                     save_audio_to_cache(&data_dir, &audio_b64, &mime_type)
+                        .ok()
+                        .filter(|p| p.is_file())
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_default()
                 };
@@ -1443,6 +1461,51 @@ pub fn transcribe_audio_async(
                 &text,
                 &error,
                 &cache_path,
+                &refine_err,
+                refine_applied,
+            ),
+        );
+    });
+}
+
+pub fn retry_voice_cache_async(
+    data_dir: PathBuf,
+    req_id: String,
+    confined: PathBuf,
+    voice_config_json: String,
+    emit: Option<EmitJs>,
+) {
+    std::thread::spawn(move || {
+        let (text, error, result_cache_path, refine_err, refine_applied) =
+            match transcribe_cached_file_with_config(&data_dir, &confined, &voice_config_json, true)
+            {
+                Ok(t) => {
+                    let refined = apply_cloud_refinement_json(&data_dir, &voice_config_json, t);
+                    (
+                        refined.text,
+                        String::new(),
+                        String::new(),
+                        refined.refine_err,
+                        refined.refine_applied,
+                    )
+                }
+                Err(e) => {
+                    let preserved = if confined.is_file() {
+                        confined.to_string_lossy().into_owned()
+                    } else {
+                        String::new()
+                    };
+                    (String::new(), e, preserved, String::new(), false)
+                }
+            };
+        emit_rpc_event(
+            &emit,
+            "voice:result",
+            build_voice_result_payload(
+                &req_id,
+                &text,
+                &error,
+                &result_cache_path,
                 &refine_err,
                 refine_applied,
             ),
@@ -2218,6 +2281,376 @@ mod tests {
         assert_eq!(local_out.text, "ここを箇条書きにして");
         assert!(!local_out.refine_applied);
         assert!(local_out.refine_err.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn spawn_one_shot_json_server(
+        status_line: &'static str,
+        body: &'static str,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 2048];
+            let mut expected_len: Option<usize> = None;
+            let mut header_end: Option<usize> = None;
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&req_buf[..pos]);
+                        for line in head.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    expected_len = v.trim().parse::<usize>().ok();
+                                }
+                            }
+                        }
+                    }
+                }
+                if let (Some(h_end), Some(cl)) = (header_end, expected_len) {
+                    if req_buf.len() >= h_end + cl {
+                        break;
+                    }
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn minimal_wav_b64() -> String {
+        let wav: &[u8] = &[
+            b'R', b'I', b'F', b'F', 36, 0, 0, 0, b'W', b'A', b'V', b'E', b'f', b'm', b't', b' ',
+            16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0x3e, 0, 0, 0x00, 0x7d, 0, 0, 2, 0, 16, 0, b'd', b'a',
+            b't', b'a', 0, 0, 0, 0,
+        ];
+        encode_base64(wav)
+    }
+
+    fn extract_emitted_voice_result(js: &str) -> Value {
+        let start = js
+            .find("window.__sykiMacReceive(")
+            .expect("missing __sykiMacReceive wrapper")
+            + "window.__sykiMacReceive(".len();
+        let end = js.rfind(");").expect("missing closing );");
+        serde_json::from_str(&js[start..end]).expect("valid emitted JSON")
+    }
+
+    #[test]
+    fn transcribe_cached_file_and_async_preserve_cache_on_no_speech_when_cache_enabled() {
+        let dir = tmp_dir("nospeech-cache");
+        let audio_b64 = minimal_wav_b64();
+        let cached = save_audio_to_cache(&dir, &audio_b64, "audio/wav").unwrap();
+        keep_voice_cache(&dir, &cached).unwrap();
+        let kept_sidecar = cached.with_extension("kept");
+        assert!(kept_sidecar.is_file());
+
+        // 1. Cached retry with empty/whitespace cloud response must preserve cache and .kept sidecar.
+        for empty_body in [
+            r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"   \n\t "}]}}]}"#,
+        ] {
+            let (base_url, handle) = spawn_one_shot_json_server("200 OK", empty_body);
+            let cfg = json!({
+                "engine": "gemini",
+                "noCache": false,
+                "baseUrl": base_url,
+                "model": "gemini-2.5-flash",
+                "apiKey": "test-key",
+                "timeout": 5
+            });
+            let res = transcribe_cached_file_with_config(&dir, &cached, &cfg.to_string(), true);
+            handle.join().unwrap();
+            let err = res.expect_err("empty/whitespace transcript must return no_speech error");
+            assert!(is_no_speech_error(&err), "unexpected error: {err}");
+            assert!(
+                cached.is_file(),
+                "cached audio must stay on disk for no-speech retry"
+            );
+            assert!(
+                kept_sidecar.is_file(),
+                ".kept sidecar must stay on disk for no-speech retry"
+            );
+        }
+
+        // 2. Cached retry with non-empty success must delete both the cache file and .kept sidecar.
+        let (ok_url, ok_handle) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":"こんにちは"}]}}]}"#,
+        );
+        let ok_cfg = json!({
+            "engine": "gemini",
+            "noCache": false,
+            "baseUrl": ok_url,
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5
+        });
+        let ok_text =
+            transcribe_cached_file_with_config(&dir, &cached, &ok_cfg.to_string(), true).unwrap();
+        ok_handle.join().unwrap();
+        assert_eq!(ok_text, "こんにちは");
+        assert!(!cached.exists(), "cached audio must be deleted on success");
+        assert!(
+            !kept_sidecar.exists(),
+            ".kept sidecar must be deleted on success"
+        );
+
+        // 3. Async cloud transcription with noCache: false creates and emits cachePath on no_speech.
+        let (cloud_url, cloud_handle) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#,
+        );
+        let cloud_cfg = json!({
+            "engine": "gemini",
+            "noCache": false,
+            "baseUrl": cloud_url,
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5
+        });
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let emit: EmitJs = Arc::new(move |js| {
+            let _ = tx.send(js);
+        });
+        transcribe_audio_async(
+            dir.clone(),
+            "req-cloud-nospeech".to_string(),
+            audio_b64.clone(),
+            "audio/wav".to_string(),
+            cloud_cfg.to_string(),
+            Some(emit),
+        );
+        let js = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive cloud voice:result");
+        cloud_handle.join().unwrap();
+        let evt = extract_emitted_voice_result(&js);
+        assert_eq!(evt["topic"], "voice:result");
+        assert_eq!(evt["payload"]["noSpeech"], json!(true));
+        let cp = evt["payload"]["cachePath"].as_str().unwrap_or("");
+        assert!(!cp.is_empty(), "expected cachePath on cloud no-speech");
+        assert!(Path::new(cp).is_file(), "expected cached file on disk");
+        let _ = std::fs::remove_file(cp);
+
+        // 4. Async cloud transcription with noCache: true does NOT write cache on no_speech.
+        let before_count = list_voice_caches(&dir).len();
+        let (nocache_url, nocache_handle) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#,
+        );
+        let nocache_cfg = json!({
+            "engine": "gemini",
+            "noCache": true,
+            "baseUrl": nocache_url,
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5
+        });
+        let (tx2, rx2) = std::sync::mpsc::channel::<String>();
+        let emit2: EmitJs = Arc::new(move |js| {
+            let _ = tx2.send(js);
+        });
+        transcribe_audio_async(
+            dir.clone(),
+            "req-cloud-nocache".to_string(),
+            audio_b64,
+            "audio/wav".to_string(),
+            nocache_cfg.to_string(),
+            Some(emit2),
+        );
+        let js2 = rx2
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive noCache voice:result");
+        nocache_handle.join().unwrap();
+        let evt2 = extract_emitted_voice_result(&js2);
+        assert_eq!(evt2["topic"], "voice:result");
+        assert_eq!(evt2["payload"]["noSpeech"], json!(true));
+        assert_eq!(evt2["payload"]["cachePath"], json!(""));
+        assert_eq!(
+            list_voice_caches(&dir).len(),
+            before_count,
+            "noCache: true must not write audio to voice cache"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcribe_audio_async_local_disarms_temp_guard_on_no_speech() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tmp_dir("local-nospeech-guard");
+        let sdir = speech_dir(&dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        let stub_speech = sdir.join("speech");
+        std::fs::write(
+            &stub_speech,
+            "#!/bin/sh\nprintf '{\"text\":\"\",\"stop\":\"complete\"}\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub_speech, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let dummy_model = sdir.join("dummy-model.gguf");
+        std::fs::write(&dummy_model, b"GGUF").unwrap();
+
+        let cfg = json!({
+            "engine": "whisper-local",
+            "noCache": false,
+            "whisper": {
+                "model": "custom-path",
+                "modelPath": dummy_model.to_string_lossy()
+            }
+        });
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let emit: EmitJs = Arc::new(move |js| {
+            let _ = tx.send(js);
+        });
+        transcribe_audio_async(
+            dir.clone(),
+            "req-local-nospeech".to_string(),
+            minimal_wav_b64(),
+            "audio/wav".to_string(),
+            cfg.to_string(),
+            Some(emit),
+        );
+        let js = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive local voice:result");
+        let evt = extract_emitted_voice_result(&js);
+        assert_eq!(evt["topic"], "voice:result");
+        assert_eq!(evt["payload"]["noSpeech"], json!(true));
+        let cp = evt["payload"]["cachePath"].as_str().unwrap_or("");
+        assert!(
+            !cp.is_empty(),
+            "expected preserved cachePath on local no-speech"
+        );
+        assert!(
+            Path::new(cp).is_file(),
+            "TempFileGuard must be disarmed so cached file stays on disk: {cp}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_voice_cache_async_emits_accurate_cache_path_on_nospeech_success_and_missing_file() {
+        let dir = tmp_dir("retry-cache-path");
+        let cached = save_audio_to_cache(&dir, &minimal_wav_b64(), "audio/wav").unwrap();
+        let confined = resolve_confined_voice_cache_path(&dir, &cached).unwrap();
+
+        // 1. no_speech preserves the cache file and emits its confined path.
+        let (ns_url, ns_handle) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#,
+        );
+        let ns_cfg = json!({
+            "engine": "gemini",
+            "noCache": false,
+            "baseUrl": ns_url,
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5
+        });
+        let (tx1, rx1) = std::sync::mpsc::channel::<String>();
+        let emit1: EmitJs = Arc::new(move |js| {
+            let _ = tx1.send(js);
+        });
+        retry_voice_cache_async(
+            dir.clone(),
+            "retry-ns".to_string(),
+            confined.clone(),
+            ns_cfg.to_string(),
+            Some(emit1),
+        );
+        let js1 = rx1
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive retry no-speech voice:result");
+        ns_handle.join().unwrap();
+        let evt1 = extract_emitted_voice_result(&js1);
+        assert_eq!(evt1["topic"], "voice:result");
+        assert_eq!(evt1["payload"]["noSpeech"], json!(true));
+        assert_eq!(
+            evt1["payload"]["cachePath"].as_str().unwrap_or(""),
+            confined.to_string_lossy()
+        );
+        assert!(confined.is_file());
+
+        // 2. Non-empty success deletes the cache file and emits an empty cachePath.
+        let (ok_url, ok_handle) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":"テスト"}]}}]}"#,
+        );
+        let ok_cfg = json!({
+            "engine": "gemini",
+            "noCache": false,
+            "baseUrl": ok_url,
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5
+        });
+        let (tx2, rx2) = std::sync::mpsc::channel::<String>();
+        let emit2: EmitJs = Arc::new(move |js| {
+            let _ = tx2.send(js);
+        });
+        retry_voice_cache_async(
+            dir.clone(),
+            "retry-ok".to_string(),
+            confined.clone(),
+            ok_cfg.to_string(),
+            Some(emit2),
+        );
+        let js2 = rx2
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive retry success voice:result");
+        ok_handle.join().unwrap();
+        let evt2 = extract_emitted_voice_result(&js2);
+        assert_eq!(evt2["topic"], "voice:result");
+        assert_eq!(evt2["payload"]["text"], json!("テスト"));
+        assert_eq!(evt2["payload"]["cachePath"], json!(""));
+        assert!(!confined.exists());
+
+        // 3. Missing / externally removed file emits an empty cachePath.
+        let (tx3, rx3) = std::sync::mpsc::channel::<String>();
+        let emit3: EmitJs = Arc::new(move |js| {
+            let _ = tx3.send(js);
+        });
+        retry_voice_cache_async(
+            dir.clone(),
+            "retry-missing".to_string(),
+            confined,
+            "{}".to_string(),
+            Some(emit3),
+        );
+        let js3 = rx3
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive retry missing voice:result");
+        let evt3 = extract_emitted_voice_result(&js3);
+        assert_eq!(evt3["topic"], "voice:result");
+        assert_eq!(evt3["payload"]["cachePath"], json!(""));
+        assert_eq!(
+            evt3["payload"]["errorCode"],
+            json!(syki_core::voice_error::SPEECH_CACHE_NOT_FOUND)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
