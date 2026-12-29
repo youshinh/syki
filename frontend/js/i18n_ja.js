@@ -964,7 +964,7 @@
     voiceModeVerbatim: "逐語",
     voiceModeHint: "スマートは整形、逐語はそのまま書き起こします。",
     voiceVocabularyLabel: "カスタム語彙:",
-    voiceVocabularyHint: "1 行に 1 語（人名・専門用語など）。100 語程度までを推奨。",
+    voiceVocabularyHint: "1 行に 1 語（人名・専門用語など、最大 100 語）。Gemini マルチモーダル・クラウド整形・ローカル Whisper モデルに反映されます（その他のローカルエンジンは非対応）。",
     voicePromptLabel: "文字起こしプロンプト:",
     voicePromptHint: "カスタム文字起こしプロンプトに対応したモデルでのみ使われます。",
     voiceSystemAudioLabel: "再生音（Zoom・動画など）も録音する",

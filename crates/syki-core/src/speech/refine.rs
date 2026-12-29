@@ -8,6 +8,9 @@
 use serde_json::{json, Value};
 
 use crate::speech::gemini::extract_generate_content_text;
+use crate::speech::vocabulary::{
+    format_custom_vocabulary_csv, parse_custom_vocabulary, sanitize_custom_vocabulary,
+};
 use crate::voice_error::{
     classify_refine_error, sanitize_error_line, DEFAULT_ERROR_MAX_CHARS, SPEECH_REFINE_FAILED,
     SPEECH_REFINE_TIMEOUT,
@@ -34,6 +37,7 @@ pub struct VoiceRefineConfig {
 pub struct VoiceRefineContext {
     pub line: String,
     pub selection: String,
+    pub custom_vocabulary: Vec<String>,
 }
 
 /// Validated refinement request ready for backend execution.
@@ -190,6 +194,7 @@ pub fn parse_voice_refine_request(cfg: &Value) -> Option<VoiceRefineRequest> {
         .and_then(Value::as_str)
         .map(|s| truncate_chars(s, MAX_REFINE_SELECTION_CHARS))
         .unwrap_or_default();
+    let custom_vocabulary = parse_custom_vocabulary(cfg);
 
     Some(VoiceRefineRequest {
         config: VoiceRefineConfig {
@@ -197,7 +202,11 @@ pub fn parse_voice_refine_request(cfg: &Value) -> Option<VoiceRefineRequest> {
             model,
             timeout_secs,
         },
-        context: VoiceRefineContext { line, selection },
+        context: VoiceRefineContext {
+            line,
+            selection,
+            custom_vocabulary,
+        },
     })
 }
 
@@ -239,6 +248,7 @@ pub fn build_refine_prompt(transcript: &str, ctx: &VoiceRefineContext) -> String
     let bounded_transcript = truncate_chars(transcript.trim(), MAX_REFINE_TRANSCRIPT_CHARS);
     let bounded_line = truncate_chars(&ctx.line, MAX_REFINE_LINE_CHARS);
     let bounded_selection = truncate_chars(&ctx.selection, MAX_REFINE_SELECTION_CHARS);
+    let vocab = sanitize_custom_vocabulary(&ctx.custom_vocabulary);
 
     if !bounded_selection.is_empty() {
         let mut prompt = String::from(
@@ -251,6 +261,13 @@ pub fn build_refine_prompt(transcript: &str, ctx: &VoiceRefineContext) -> String
         if !bounded_line.is_empty() {
             prompt.push_str("\nSurrounding line:\n");
             prompt.push_str(&bounded_line);
+            prompt.push('\n');
+        }
+        if !vocab.is_empty() {
+            prompt.push_str(
+                "\nPreferred vocabulary / exact spellings (use these exact spellings when applicable):\n",
+            );
+            prompt.push_str(&format_custom_vocabulary_csv(&vocab));
             prompt.push('\n');
         }
         prompt.push_str("\nSelected text:\n");
@@ -269,6 +286,13 @@ pub fn build_refine_prompt(transcript: &str, ctx: &VoiceRefineContext) -> String
         if !bounded_line.is_empty() {
             prompt.push_str("\nCurrent line context:\n");
             prompt.push_str(&bounded_line);
+            prompt.push('\n');
+        }
+        if !vocab.is_empty() {
+            prompt.push_str(
+                "\nPreferred vocabulary / exact spellings (use these exact spellings when applicable):\n",
+            );
+            prompt.push_str(&format_custom_vocabulary_csv(&vocab));
             prompt.push('\n');
         }
         prompt.push_str("\nSpoken transcript:\n");
@@ -398,6 +422,7 @@ mod tests {
         let ctx = VoiceRefineContext {
             line: "- 議事録の要点をまとめる。".to_string(),
             selection: "議事録の要点をまとめる。".to_string(),
+            custom_vocabulary: Vec::new(),
         };
         let prompt = build_refine_prompt("ここを箇条書きにして", &ctx);
         assert!(prompt.contains("Selected text:\n議事録の要点をまとめる。"));
@@ -410,6 +435,7 @@ mod tests {
             &VoiceRefineContext {
                 line: "Notes: ".to_string(),
                 selection: String::new(),
+                custom_vocabulary: Vec::new(),
             },
         );
         assert!(dictation_prompt.contains("Spoken transcript:\num hello world"));
@@ -427,6 +453,77 @@ mod tests {
             parsed.context.selection.chars().count(),
             MAX_REFINE_SELECTION_CHARS
         );
+    }
+
+    #[test]
+    fn refine_prompt_includes_sanitized_custom_vocabulary_and_preserves_empty_invariance() {
+        // 1. Empty / whitespace-only customVocabulary leaves prompts byte-for-byte unchanged.
+        let base_edit_ctx = VoiceRefineContext {
+            line: "- 議事録の要点をまとめる。".to_string(),
+            selection: "議事録の要点をまとめる。".to_string(),
+            custom_vocabulary: Vec::new(),
+        };
+        let whitespace_edit_ctx = VoiceRefineContext {
+            custom_vocabulary: vec!["".to_string(), "   ".to_string(), "\r\n\t".to_string()],
+            ..base_edit_ctx.clone()
+        };
+        assert_eq!(
+            build_refine_prompt("ここを箇条書きにして", &base_edit_ctx),
+            build_refine_prompt("ここを箇条書きにして", &whitespace_edit_ctx)
+        );
+
+        let base_dict_ctx = VoiceRefineContext {
+            line: "Notes: ".to_string(),
+            selection: String::new(),
+            custom_vocabulary: Vec::new(),
+        };
+        let whitespace_dict_ctx = VoiceRefineContext {
+            custom_vocabulary: vec!["   ".to_string(), "\x00".to_string()],
+            ..base_dict_ctx.clone()
+        };
+        assert_eq!(
+            build_refine_prompt("しき の ノート", &base_dict_ctx),
+            build_refine_prompt("しき の ノート", &whitespace_dict_ctx)
+        );
+
+        // 2. Parsed request carries sanitized customVocabulary into both dictation and speak-to-edit prompts.
+        let parsed_edit = parse_voice_refine_request(&json!({
+            "refine": {"enabled": true},
+            "refineContext": {"line": "メモ", "selection": "しき の設計"},
+            "customVocabulary": ["  syki  ", "syki", "BigQuery\n", "山田太郎\x00"]
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed_edit.context.custom_vocabulary,
+            vec!["syki", "BigQuery", "山田太郎"]
+        );
+        let edit_prompt = build_refine_prompt("表記を直して", &parsed_edit.context);
+        assert!(edit_prompt.contains("Preferred vocabulary / exact spellings"));
+        assert!(edit_prompt.contains("syki, BigQuery, 山田太郎"));
+        assert!(edit_prompt.contains("Selected text:\nしき の設計"));
+
+        let parsed_dict = parse_voice_refine_request(&json!({
+            "refine": {"enabled": true},
+            "refineContext": {"line": "メモ", "selection": ""},
+            "customVocabulary": ["syki", "Kubernetes"]
+        }))
+        .unwrap();
+        let dict_prompt = build_refine_prompt("しき と くばねてす", &parsed_dict.context);
+        assert!(dict_prompt.contains("Preferred vocabulary / exact spellings"));
+        assert!(dict_prompt.contains("syki, Kubernetes"));
+        assert!(dict_prompt.contains("Spoken transcript:\nしき と くばねてす"));
+
+        // 3. Both Gemini and OpenAI-compatible request bodies receive the prompt.
+        let gemini_body = build_gemini_refine_body(&dict_prompt);
+        assert!(gemini_body["contents"][0]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("syki, Kubernetes"));
+        let openai_body = build_openai_refine_body("gpt-4o-mini", &dict_prompt);
+        assert!(openai_body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("syki, Kubernetes"));
     }
 
     #[test]
