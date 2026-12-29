@@ -50,7 +50,6 @@ pub use syki_core::speech::voice_cache::{
 };
 use syki_core::speech::voice_cache::{
     discard_voice_cache as shared_discard_voice_cache, ensure_private_speech_tmp_dir,
-    keep_voice_cache as shared_keep_voice_cache,
     keep_voice_cache_to_note_dir as shared_keep_voice_cache_to_note_dir,
     list_voice_caches as shared_list_voice_caches,
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
@@ -603,11 +602,6 @@ pub fn resolve_confined_voice_cache_path(
     shared_resolve_confined_voice_cache_path(data_dir, cache_path, None)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
-    shared_keep_voice_cache(data_dir, cache_path, None)
-}
-
 pub fn keep_voice_cache_to_note_dir(
     data_dir: &Path,
     cache_path: &Path,
@@ -1054,6 +1048,22 @@ fn redact_curl_error(msg: &str, api_key: &str) -> String {
     out
 }
 
+fn resolve_cloud_api_key(data_dir: &Path, base: &str, cfg: &Value) -> Result<String, String> {
+    let mut api_key = cfg
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if api_key.is_empty() {
+        api_key = read_fallback_gemini_key(data_dir, base);
+    }
+    if api_key.is_empty() && is_google_gemini_host(base) {
+        return Err("Gemini API key is not set".to_string());
+    }
+    Ok(api_key)
+}
+
 fn transcribe_cloud_via_curl(
     data_dir: &Path,
     audio_b64: &str,
@@ -1077,18 +1087,7 @@ fn transcribe_cloud_via_curl(
         .filter(|s| !s.is_empty())
         .unwrap_or("gemini-transcribe-1");
     let model = validate_cloud_model(raw_model)?;
-    let mut api_key = cfg
-        .get("apiKey")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if api_key.is_empty() {
-        api_key = read_fallback_gemini_key(data_dir, base);
-    }
-    if api_key.is_empty() && is_google_gemini_host(base) {
-        return Err("Gemini API key is not set".to_string());
-    }
+    let api_key = resolve_cloud_api_key(data_dir, base, cfg)?;
 
     let api_style = cfg
         .get("apiStyle")
@@ -1172,18 +1171,7 @@ fn refine_transcript_via_curl(
         }
     };
 
-    let mut api_key = cfg
-        .get("apiKey")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if api_key.is_empty() {
-        api_key = read_fallback_gemini_key(data_dir, base);
-    }
-    if api_key.is_empty() && is_google_gemini_host(base) {
-        return Err("Gemini API key is not set".to_string());
-    }
+    let api_key = resolve_cloud_api_key(data_dir, base, cfg)?;
 
     let prompt = build_refine_prompt(transcript, &req.context);
     let (url, body) = match protocol {
@@ -1595,7 +1583,7 @@ mod tests {
         let dir = tmp_dir("cache");
         let p = save_audio_to_cache(&dir, "aGVsbG8=", "audio/wav").unwrap();
         assert!(p.is_file());
-        keep_voice_cache(&dir, &p).unwrap();
+        keep_voice_cache_to_note_dir(&dir, &p, None, &[]).unwrap();
         let list = list_voice_caches(&dir);
         assert_eq!(list.len(), 1);
         assert!(list[0].kept);
@@ -1605,6 +1593,27 @@ mod tests {
         assert!(outside.is_file());
         discard_voice_cache(&dir, &p).unwrap();
         assert!(list_voice_caches(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resolve_cloud_api_key_enforces_google_host_and_allows_empty_custom_host() {
+        let dir = tmp_dir("cloud-api-key");
+
+        let explicit = resolve_cloud_api_key(
+            &dir,
+            DEFAULT_GEMINI_BASE_URL,
+            &json!({"apiKey": "  AIza-explicit  "}),
+        )
+        .unwrap();
+        assert_eq!(explicit, "AIza-explicit");
+
+        let err = resolve_cloud_api_key(&dir, DEFAULT_GEMINI_BASE_URL, &json!({})).unwrap_err();
+        assert_eq!(err, "Gemini API key is not set");
+
+        let custom = resolve_cloud_api_key(&dir, "http://127.0.0.1:8080/v1", &json!({})).unwrap();
+        assert_eq!(custom, "");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
