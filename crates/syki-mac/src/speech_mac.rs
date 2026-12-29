@@ -2225,7 +2225,7 @@ mod tests {
     #[test]
     fn speech_cpp_args_ignore_custom_vocabulary_and_cloud_refine_includes_it() {
         let dir = std::env::temp_dir().join(format!(
-            "syki-mac-vocab-test-{}",
+            "syki-mac-speech-args-test-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -2234,17 +2234,29 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let model = dir.join("Haas-629M-ja-v1.5-Q8_0.gguf");
         let input = dir.join("in.wav");
+        let base_cfg = json!({
+            "whisper": { "threads": 2 }
+        });
         let cfg = json!({
             "customVocabulary": ["  syki  ", "山田太郎", "BigQuery\n"],
             "whisper": { "threads": 2 }
         });
 
+        let base_args: Vec<String> =
+            build_speech_cpp_args(&dir, "haas-ja-v1.5-q8_0", &model, &input, &base_cfg, None)
+                .into_iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
         let args: Vec<String> =
             build_speech_cpp_args(&dir, "haas-ja-v1.5-q8_0", &model, &input, &cfg, None)
                 .into_iter()
                 .map(|s| s.to_string_lossy().into_owned())
                 .collect();
-        assert!(!args.iter().any(|a| a == "--prompt" || a.contains("vocab")));
+        assert_eq!(args, base_args);
+        assert!(!args.iter().any(|a| a == "--prompt"
+            || (a.starts_with('-') && a.contains("vocab"))
+            || a.contains("山田太郎")
+            || a.contains("BigQuery")));
 
         let refine_req = parse_voice_refine_request(&json!({
             "refine": { "enabled": true },
