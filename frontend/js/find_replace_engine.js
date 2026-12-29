@@ -12,19 +12,162 @@
     }
   }
 
+  const WORD_CLASS_NONE = 0;
+  const WORD_CLASS_OTHER = 1;
+  const WORD_CLASS_HAN = 2;
+  const WORD_CLASS_HIRAGANA = 3;
+  const WORD_CLASS_KATAKANA = 4;
+  const WORD_CLASS_HANGUL = 5;
+
+  const UNICODE_WORD_RE = /[\p{L}\p{N}\p{M}_]/u;
+  const UNICODE_MARK_RE = /\p{M}/u;
+  const SEGMENTER_WINDOW_RADIUS = 128;
+
+  let _wordSeg = null;
+  let _wordSegCtor = null;
+
+  function isAsciiWord(cp) {
+    return (cp >= 97 && cp <= 122) || (cp >= 65 && cp <= 90) || (cp >= 48 && cp <= 57) || cp === 95;
+  }
+
+  function isCombiningMark(cp) {
+    if (cp === undefined || cp < 0x0300) return false;
+    return UNICODE_MARK_RE.test(String.fromCodePoint(cp));
+  }
+
+  function classifyCodePoint(cp) {
+    if (cp === undefined) return WORD_CLASS_NONE;
+    if (cp < 128) return isAsciiWord(cp) ? WORD_CLASS_OTHER : WORD_CLASS_NONE;
+    if (
+      (cp >= 0x4E00 && cp <= 0x9FFF) ||
+      (cp >= 0x3400 && cp <= 0x4DBF) ||
+      (cp >= 0xF900 && cp <= 0xFAFF) ||
+      cp === 0x3005 ||
+      (cp >= 0x20000 && cp <= 0x3FFFF)
+    ) {
+      return WORD_CLASS_HAN;
+    }
+    if ((cp >= 0x3041 && cp <= 0x3096) || (cp >= 0x309D && cp <= 0x309F)) {
+      return WORD_CLASS_HIRAGANA;
+    }
+    if (
+      (cp >= 0x30A1 && cp <= 0x30FA) ||
+      (cp >= 0x30FC && cp <= 0x30FF) ||
+      (cp >= 0x31F0 && cp <= 0x31FF) ||
+      (cp >= 0xFF66 && cp <= 0xFF9F)
+    ) {
+      return WORD_CLASS_KATAKANA;
+    }
+    if (
+      (cp >= 0xAC00 && cp <= 0xD7AF) ||
+      (cp >= 0x1100 && cp <= 0x11FF) ||
+      (cp >= 0x3130 && cp <= 0x318F)
+    ) {
+      return WORD_CLASS_HANGUL;
+    }
+    return UNICODE_WORD_RE.test(String.fromCodePoint(cp)) ? WORD_CLASS_OTHER : WORD_CLASS_NONE;
+  }
+
+  function codePointEndingAt(text, i) {
+    if (i <= 0) return undefined;
+    const unit = text.charCodeAt(i - 1);
+    return (unit & 0xFC00) === 0xDC00 && i >= 2 && (text.charCodeAt(i - 2) & 0xFC00) === 0xD800
+      ? text.codePointAt(i - 2)
+      : unit;
+  }
+
+  function getWordSegmenter() {
+    if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
+    if (!_wordSeg || _wordSegCtor !== Intl.Segmenter) {
+      try {
+        _wordSeg = new Intl.Segmenter(undefined, { granularity: 'word' });
+        _wordSegCtor = Intl.Segmenter;
+      } catch (_) {
+        _wordSeg = null;
+        _wordSegCtor = null;
+        return null;
+      }
+    }
+    return _wordSeg;
+  }
+
+  function isSegmenterWordBoundary(text, pos) {
+    const segmenter = getWordSegmenter();
+    if (!segmenter) return false;
+    const minStart = Math.max(0, pos - SEGMENTER_WINDOW_RADIUS);
+    let winStart = pos;
+    while (winStart > minStart) {
+      const ch = text.charCodeAt(winStart - 1);
+      if (ch === 10 || ch === 13) break;
+      winStart--;
+    }
+    if (
+      winStart > 0 &&
+      (text.charCodeAt(winStart) & 0xFC00) === 0xDC00 &&
+      (text.charCodeAt(winStart - 1) & 0xFC00) === 0xD800
+    ) {
+      winStart--;
+    }
+    const maxEnd = Math.min(text.length, pos + SEGMENTER_WINDOW_RADIUS);
+    let winEnd = pos;
+    while (winEnd < maxEnd) {
+      const ch = text.charCodeAt(winEnd);
+      if (ch === 10 || ch === 13) break;
+      winEnd++;
+    }
+    if (
+      winEnd < text.length &&
+      winEnd > 0 &&
+      (text.charCodeAt(winEnd - 1) & 0xFC00) === 0xD800 &&
+      (text.charCodeAt(winEnd) & 0xFC00) === 0xDC00
+    ) {
+      winEnd++;
+    }
+    const target = pos - winStart;
+    const slice = text.slice(winStart, winEnd);
+    try {
+      for (const seg of segmenter.segment(slice)) {
+        if (seg.index === target) return true;
+        if (seg.index > target) return false;
+      }
+    } catch (_) {
+      return false;
+    }
+    return false;
+  }
+
+  function isWordBoundaryAt(text, pos) {
+    if (pos <= 0 || pos >= text.length) return true;
+    const leftCp = codePointEndingAt(text, pos);
+    const rightCp = text.codePointAt(pos);
+    if (leftCp < 128 && rightCp < 128) {
+      return !(isAsciiWord(leftCp) && isAsciiWord(rightCp));
+    }
+    let leftClass = classifyCodePoint(leftCp);
+    if (isCombiningMark(leftCp)) {
+      let cursor = pos - (leftCp > 0xFFFF ? 2 : 1);
+      while (cursor > 0) {
+        const prevCp = codePointEndingAt(text, cursor);
+        if (!isCombiningMark(prevCp)) {
+          leftClass = classifyCodePoint(prevCp);
+          break;
+        }
+        cursor -= (prevCp > 0xFFFF ? 2 : 1);
+      }
+    }
+    if (isCombiningMark(rightCp)) {
+      return leftClass === WORD_CLASS_NONE;
+    }
+    const rightClass = classifyCodePoint(rightCp);
+    if (leftClass === WORD_CLASS_NONE || rightClass === WORD_CLASS_NONE) return true;
+    if (leftClass !== rightClass) return true;
+    if (leftClass === WORD_CLASS_OTHER) return false;
+    return isSegmenterWordBoundary(text, pos);
+  }
+
   function isWholeWordMatch(text, start, end) {
     if (end <= start) return false;
-    const isWord = (cp) => {
-      if (cp === undefined) return false;
-      if (cp < 128) return (cp >= 97 && cp <= 122) || (cp >= 65 && cp <= 90) || (cp >= 48 && cp <= 57) || cp === 95;
-      return /[\p{L}\p{N}\p{M}_]/u.test(String.fromCodePoint(cp));
-    };
-    const endingAt = (i) => {
-      if (i <= 0) return undefined;
-      const unit = text.charCodeAt(i - 1);
-      return (unit & 0xFC00) === 0xDC00 && i >= 2 && (text.charCodeAt(i - 2) & 0xFC00) === 0xD800 ? text.codePointAt(i - 2) : unit;
-    };
-    return !(isWord(endingAt(start)) && isWord(text.codePointAt(start))) && !(isWord(endingAt(end)) && isWord(text.codePointAt(end)));
+    return isWordBoundaryAt(text, start) && isWordBoundaryAt(text, end);
   }
 
   function scanFindMatches(text, regex, wholeWord, onMatch) {
