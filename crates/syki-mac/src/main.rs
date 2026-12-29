@@ -182,6 +182,9 @@ mod mac {
         MeetingRecordingSupported => "meetingRecordingSupported",
         IsSendToShortcutInstalled => "isSendToShortcutInstalled",
         GetGhostStatus => "getGhostStatus",
+        InstallGhostAsync => "installGhostAsync",
+        CancelGhostInstall => "cancelGhostInstall",
+        RemoveGhost => "removeGhost",
         GetDecisionStatus => "getDecisionStatus",
         InstallDecisionAsync => "installDecisionAsync",
         CancelDecisionInstall => "cancelDecisionInstall",
@@ -194,6 +197,9 @@ mod mac {
         RemoveLite => "removeLite",
         EnsureLiteServer => "ensureLiteServer",
         GetPiiModelStatus => "getPiiModelStatus",
+        InstallPiiFilterAsync => "installPiiFilterAsync",
+        CancelPiiFilterInstall => "cancelPiiFilterInstall",
+        RemovePiiFilter => "removePiiFilter",
         GetSpeechStatus => "getSpeechStatus",
         PrefetchSpeechModel => "prefetchSpeechModel",
         InstallSpeechPartAsync => "installSpeechPartAsync",
@@ -1062,8 +1068,41 @@ mod mac {
 
             MacRpcMethod::MeetingRecordingSupported => Ok(json!(false)),
             MacRpcMethod::IsSendToShortcutInstalled => Ok(json!(false)),
-            MacRpcMethod::GetGhostStatus | MacRpcMethod::GetPiiModelStatus => {
-                Ok(json!({ "installed": false, "available": false }))
+            MacRpcMethod::GetGhostStatus => Ok(lite_mac::get_ghost_status(&state.env.data_dir)),
+            MacRpcMethod::InstallGhostAsync => {
+                let req_id = param_str(params, 0, "reqId").unwrap_or_default();
+                lite_mac::install_ghost_async(
+                    state.env.data_dir.clone(),
+                    req_id,
+                    state.speech_emit(),
+                );
+                Ok(json!(true))
+            }
+            MacRpcMethod::CancelGhostInstall => {
+                lite_mac::cancel_ghost_install();
+                Ok(json!(true))
+            }
+            MacRpcMethod::RemoveGhost => {
+                lite_mac::remove_ghost(&state.env.data_dir).map(|_| json!(true))
+            }
+            MacRpcMethod::GetPiiModelStatus => {
+                Ok(lite_mac::get_pii_model_status(&state.env.data_dir))
+            }
+            MacRpcMethod::InstallPiiFilterAsync => {
+                let req_id = param_str(params, 0, "reqId").unwrap_or_default();
+                lite_mac::install_pii_filter_async(
+                    state.env.data_dir.clone(),
+                    req_id,
+                    state.speech_emit(),
+                );
+                Ok(json!(true))
+            }
+            MacRpcMethod::CancelPiiFilterInstall => {
+                lite_mac::cancel_pii_filter_install();
+                Ok(json!(true))
+            }
+            MacRpcMethod::RemovePiiFilter => {
+                lite_mac::remove_pii_filter(&state.env.data_dir).map(|_| json!(true))
             }
             MacRpcMethod::GetDecisionStatus => {
                 Ok(lite_mac::get_decision_status(&state.env.data_dir))

@@ -33,6 +33,57 @@ pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
 static DECISION_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static DECISION_INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
 
+pub const GHOST_MODEL_ID: &str = "syki-ghost";
+pub const GHOST_MODEL_VERSION: &str = "v4.7";
+pub const GHOST_MODEL_FILE: &str = "syki-ghost-v4.7-IQ3_XXS.gguf";
+pub const GHOST_MODEL_URL: &str =
+    "https://huggingface.co/youshinh/syki-ghost/resolve/main/syki-ghost-v4.7-IQ3_XXS.gguf";
+pub const GHOST_MODEL_SHA256: &str =
+    "1cb9670390d97d14639b2c184c4061b06d6252c10a86ea99178dcd407ffec4dd";
+pub const GHOST_MODEL_SIZE: u64 = 186_622_784;
+pub const GHOST_PRESET_BASE_URL: &str = "syki-ghost://local";
+
+static GHOST_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static GHOST_INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub const PII_MODEL_FILE: &str = "model_int8_full.onnx";
+pub const PII_MODEL_URL: &str =
+    "https://huggingface.co/youshinh/syki-filter/resolve/main/model_int8_full.onnx";
+pub const PII_MODEL_SHA256: &str =
+    "a5aa9e8254a8e570bd85ad684ec7f76ee55258bfdc326e1ed9a9c975426926b0";
+pub const PII_MODEL_SIZE: u64 = 133_613_962;
+
+pub const PII_TOKENIZER_FILE: &str = "tokenizer.json";
+pub const PII_TOKENIZER_URL: &str =
+    "https://huggingface.co/youshinh/syki-filter/resolve/main/tokenizer.json";
+pub const PII_TOKENIZER_SHA256: &str =
+    "255aae49a5d53eb49a010007d725b0cfe5b9394b169b9996defb297aa7d63c61";
+pub const PII_TOKENIZER_SIZE: u64 = 6_724_973;
+
+pub const PII_MANIFEST_FILE: &str = "manifest.json";
+pub const PII_MANIFEST_URL: &str =
+    "https://huggingface.co/youshinh/syki-filter/resolve/main/manifest.json";
+pub const PII_MANIFEST_SHA256: &str =
+    "fd035bf134478296e18dd85c09da7dcdadf15423e20b0e74f87637d27d4b0db1";
+pub const PII_MANIFEST_SIZE: u64 = 382;
+
+#[cfg(target_arch = "aarch64")]
+pub const ORT_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
+    url: "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz",
+    sha256: "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856",
+    size: 9_999_931,
+};
+
+#[cfg(not(target_arch = "aarch64"))]
+pub const ORT_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
+    url: "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz",
+    sha256: "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6",
+    size: 11_676_322,
+};
+
+static PII_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static PII_INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
+
 pub const LITE_V8_2_MODEL_FILE: &str = "syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf";
 pub const LITE_V8_2_MODEL_SHA256: &str =
     "a6c92c34341c137a897e6726d2a36525e797b77f378a3dcab536fd0478d8e3a1";
@@ -1308,6 +1359,559 @@ pub fn install_decision_async(data_dir: PathBuf, req_id: String, emit: Option<Em
     });
 }
 
+fn ghost_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("ghost")
+}
+
+fn resolve_ghost_model_path(data_dir: &Path) -> Option<PathBuf> {
+    [
+        ghost_dir(data_dir).join(GHOST_MODEL_FILE),
+        data_dir.join("models").join(GHOST_MODEL_FILE),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+pub fn get_ghost_status(data_dir: &Path) -> Value {
+    let dir = ghost_dir(data_dir);
+    let runtime_installed = resolve_runtime_path(data_dir).is_some();
+    let model_path = resolve_ghost_model_path(data_dir);
+    let model_installed = model_path.is_some();
+    let installed = runtime_installed && model_installed;
+
+    json!({
+        "id": GHOST_MODEL_ID,
+        "version": GHOST_MODEL_VERSION,
+        "installed": installed,
+        "runtimeInstalled": runtime_installed,
+        "modelInstalled": model_installed,
+        "installing": GHOST_INSTALL_IN_PROGRESS.load(Ordering::Acquire),
+        "running": false,
+        "port": Value::Null,
+        "dir": dir.to_string_lossy(),
+        "modelFile": GHOST_MODEL_FILE,
+        "modelUrl": GHOST_MODEL_URL,
+        "modelSha256": GHOST_MODEL_SHA256,
+        "modelSize": GHOST_MODEL_SIZE,
+        "runtimeSize": LLAMA_MACOS_RUNTIME.size,
+        "totalSize": GHOST_MODEL_SIZE + if runtime_installed { 0 } else { LLAMA_MACOS_RUNTIME.size },
+        "modelPath": model_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "presetBaseUrl": GHOST_PRESET_BASE_URL,
+        "license": "MIT",
+    })
+}
+
+pub fn cancel_ghost_install() {
+    GHOST_INSTALL_CANCEL.store(true, Ordering::Release);
+}
+
+pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
+    if GHOST_INSTALL_IN_PROGRESS.load(Ordering::Acquire) {
+        return Err("ダウンロード進行中は削除できません".to_string());
+    }
+    for candidate in [
+        ghost_dir(data_dir).join(GHOST_MODEL_FILE),
+        data_dir.join("models").join(GHOST_MODEL_FILE),
+    ] {
+        if candidate.is_file() {
+            std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn install_ghost_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
+    let runtime_progress = InstallProgress {
+        topic: "ghost:install",
+        emit: &emit,
+        req_id: &req_id,
+        stage: "runtime",
+        label: "llama-server",
+        cancel: &GHOST_INSTALL_CANCEL,
+    };
+    if GHOST_INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        emit_topic_event(
+            &runtime_progress,
+            "error",
+            0,
+            0,
+            "既にダウンロードが進行中です",
+        );
+        return;
+    }
+    GHOST_INSTALL_CANCEL.store(false, Ordering::Release);
+
+    std::thread::spawn(move || {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                GHOST_INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard;
+
+        let runtime_prog = InstallProgress {
+            topic: "ghost:install",
+            emit: &emit,
+            req_id: &req_id,
+            stage: "runtime",
+            label: "llama-server",
+            cancel: &GHOST_INSTALL_CANCEL,
+        };
+        let need_runtime = resolve_runtime_path(&data_dir).is_none();
+        let dir = ghost_dir(&data_dir);
+        let dest = dir.join(GHOST_MODEL_FILE);
+        let need_model = resolve_ghost_model_path(&data_dir).is_none();
+        let grand_total = (if need_runtime {
+            LLAMA_MACOS_RUNTIME.size
+        } else {
+            0
+        }) + (if need_model { GHOST_MODEL_SIZE } else { 0 });
+
+        if need_runtime {
+            let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
+            let archive_part = runtime_dir.join("llama-runtime.tar.gz.part");
+            emit_topic_event(&runtime_prog, "progress", 0, grand_total, "llama-server");
+            if let Err(e) = download_with_curl(
+                LLAMA_MACOS_RUNTIME.url,
+                &archive_part,
+                grand_total,
+                None,
+                &runtime_prog,
+            ) {
+                let (state, msg) = if e == "__CANCELED__" {
+                    ("canceled", "canceled".to_string())
+                } else {
+                    ("error", format!("llama-server 取得失敗: {e}"))
+                };
+                emit_topic_event(&runtime_prog, state, 0, grand_total, &msg);
+                return;
+            }
+            if let Err(e) = verify_sha256_file(
+                &archive_part,
+                LLAMA_MACOS_RUNTIME.sha256,
+                LLAMA_MACOS_RUNTIME.size,
+            ) {
+                let _ = std::fs::remove_file(&archive_part);
+                emit_topic_event(
+                    &runtime_prog,
+                    "error",
+                    0,
+                    grand_total,
+                    &format!("llama-server 検証失敗: {e}"),
+                );
+                return;
+            }
+            let extract_res = extract_llama_runtime(&archive_part, &runtime_dir);
+            let _ = std::fs::remove_file(&archive_part);
+            if let Err(e) = extract_res {
+                emit_topic_event(
+                    &runtime_prog,
+                    "error",
+                    0,
+                    grand_total,
+                    &format!("llama-server 展開失敗: {e}"),
+                );
+                return;
+            }
+        }
+
+        let model_prog = InstallProgress {
+            topic: "ghost:install",
+            emit: &emit,
+            req_id: &req_id,
+            stage: "model",
+            label: GHOST_MODEL_FILE,
+            cancel: &GHOST_INSTALL_CANCEL,
+        };
+        if need_model {
+            let base_done = if need_runtime {
+                LLAMA_MACOS_RUNTIME.size
+            } else {
+                0
+            };
+            let part = dir.join(format!("{GHOST_MODEL_FILE}.part"));
+            emit_topic_event(
+                &model_prog,
+                "progress",
+                base_done,
+                grand_total,
+                GHOST_MODEL_FILE,
+            );
+            if let Err(e) =
+                download_with_curl(GHOST_MODEL_URL, &part, GHOST_MODEL_SIZE, None, &model_prog)
+            {
+                let (state, msg) = if e == "__CANCELED__" {
+                    ("canceled", "canceled".to_string())
+                } else {
+                    ("error", e)
+                };
+                emit_topic_event(&model_prog, state, base_done, grand_total, &msg);
+                return;
+            }
+            if let Err(e) = verify_sha256_file(&part, GHOST_MODEL_SHA256, GHOST_MODEL_SIZE) {
+                let _ = std::fs::remove_file(&part);
+                emit_topic_event(
+                    &model_prog,
+                    "error",
+                    base_done,
+                    grand_total,
+                    &format!("モデル検証失敗: {e}"),
+                );
+                return;
+            }
+            if let Err(e) = std::fs::rename(&part, &dest) {
+                let _ = std::fs::remove_file(&part);
+                emit_topic_event(
+                    &model_prog,
+                    "error",
+                    base_done,
+                    grand_total,
+                    &format!("モデル配置失敗: {e}"),
+                );
+                return;
+            }
+        }
+
+        emit_topic_event(
+            &model_prog,
+            "done",
+            grand_total,
+            grand_total,
+            GHOST_MODEL_FILE,
+        );
+    });
+}
+
+fn pii_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("pii")
+}
+
+fn resolve_ort_dylib_path(data_dir: &Path) -> Option<PathBuf> {
+    let dir = pii_dir(data_dir);
+    let direct = dir.join("libonnxruntime.dylib");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let entries = std::fs::read_dir(&dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with("libonnxruntime") && name.ends_with(".dylib") {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn extract_ort_runtime(archive_path: &Path, pii_dir: &Path) -> Result<(), String> {
+    let tmp_dir = pii_dir.with_file_name("pii_ort_extract_tmp");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let status = Command::new("/usr/bin/tar")
+        .args(["-xzf"])
+        .arg(archive_path)
+        .arg("-C")
+        .arg(&tmp_dir)
+        .status()
+        .map_err(|e| format!("tar failed: {e}"))?;
+    if !status.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(format!("tar extraction failed ({status})"));
+    }
+
+    std::fs::create_dir_all(pii_dir).map_err(|e| e.to_string())?;
+    let mut found_dylib = false;
+    let mut stack = vec![tmp_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with("libonnxruntime") && name.ends_with(".dylib") {
+                let target = pii_dir.join(name);
+                std::fs::copy(&path, &target).map_err(|e| e.to_string())?;
+                if name != "libonnxruntime.dylib" {
+                    let alias = pii_dir.join("libonnxruntime.dylib");
+                    if !alias.is_file() {
+                        std::fs::copy(&path, &alias).map_err(|e| e.to_string())?;
+                    }
+                }
+                found_dylib = true;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    if !found_dylib {
+        return Err("libonnxruntime.dylib not found in downloaded archive".to_string());
+    }
+    Ok(())
+}
+
+pub fn get_pii_model_status(data_dir: &Path) -> Value {
+    let dir = pii_dir(data_dir);
+    let model_path = dir.join(PII_MODEL_FILE);
+    let tokenizer_path = dir.join(PII_TOKENIZER_FILE);
+    let manifest_path = dir.join(PII_MANIFEST_FILE);
+    let installed = model_path.is_file() && tokenizer_path.is_file() && manifest_path.is_file();
+    let ort_ready = resolve_ort_dylib_path(data_dir).is_some();
+    let downloading = PII_INSTALL_IN_PROGRESS.load(Ordering::Acquire);
+    let size_bytes = if model_path.is_file() {
+        std::fs::metadata(&model_path).map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    let available = installed && ort_ready;
+
+    json!({
+        "available": available,
+        "installed": installed,
+        "downloading": downloading,
+        "onnxruntime_ready": ort_ready,
+        "size_bytes": size_bytes,
+        "model_path": if model_path.is_file() { json!(model_path.to_string_lossy()) } else { Value::Null },
+        "tokenizer_path": if tokenizer_path.is_file() { json!(tokenizer_path.to_string_lossy()) } else { Value::Null },
+        "sha256": Value::Null,
+        "error": if available {
+            Value::Null
+        } else {
+            json!("Layer 2 PII model not installed")
+        },
+    })
+}
+
+pub fn cancel_pii_filter_install() {
+    PII_INSTALL_CANCEL.store(true, Ordering::Release);
+}
+
+pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
+    if PII_INSTALL_IN_PROGRESS.load(Ordering::Acquire) {
+        return Err("ダウンロード進行中は削除できません".to_string());
+    }
+    let dir = pii_dir(data_dir);
+    for fname in [PII_MODEL_FILE, PII_TOKENIZER_FILE, PII_MANIFEST_FILE] {
+        let path = dir.join(fname);
+        if path.is_file() {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn install_pii_filter_async(data_dir: PathBuf, req_id: String, emit: Option<EmitJs>) {
+    let runtime_progress = InstallProgress {
+        topic: "pii:install",
+        emit: &emit,
+        req_id: &req_id,
+        stage: "runtime",
+        label: "libonnxruntime.dylib",
+        cancel: &PII_INSTALL_CANCEL,
+    };
+    if PII_INSTALL_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        emit_topic_event(
+            &runtime_progress,
+            "error",
+            0,
+            0,
+            "既にダウンロードが進行中です",
+        );
+        return;
+    }
+    PII_INSTALL_CANCEL.store(false, Ordering::Release);
+
+    std::thread::spawn(move || {
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                PII_INSTALL_IN_PROGRESS.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Guard;
+
+        let dir = pii_dir(&data_dir);
+        let need_runtime = resolve_ort_dylib_path(&data_dir).is_none();
+        let files = [
+            (
+                PII_MANIFEST_FILE,
+                PII_MANIFEST_URL,
+                PII_MANIFEST_SHA256,
+                PII_MANIFEST_SIZE,
+            ),
+            (
+                PII_TOKENIZER_FILE,
+                PII_TOKENIZER_URL,
+                PII_TOKENIZER_SHA256,
+                PII_TOKENIZER_SIZE,
+            ),
+            (
+                PII_MODEL_FILE,
+                PII_MODEL_URL,
+                PII_MODEL_SHA256,
+                PII_MODEL_SIZE,
+            ),
+        ];
+        let mut grand_total = if need_runtime {
+            ORT_MACOS_RUNTIME.size
+        } else {
+            0
+        };
+        for (fname, _, _, size) in files {
+            if !dir.join(fname).is_file() {
+                grand_total += size;
+            }
+        }
+        if grand_total == 0 {
+            grand_total = PII_MODEL_SIZE;
+        }
+
+        let mut base_done = 0u64;
+        if need_runtime {
+            let runtime_prog = InstallProgress {
+                topic: "pii:install",
+                emit: &emit,
+                req_id: &req_id,
+                stage: "runtime",
+                label: "libonnxruntime.dylib",
+                cancel: &PII_INSTALL_CANCEL,
+            };
+            let archive_part = dir.join("onnxruntime-macos.tgz.part");
+            emit_topic_event(
+                &runtime_prog,
+                "progress",
+                base_done,
+                grand_total,
+                "libonnxruntime.dylib",
+            );
+            if let Err(e) = download_with_curl(
+                ORT_MACOS_RUNTIME.url,
+                &archive_part,
+                grand_total,
+                None,
+                &runtime_prog,
+            ) {
+                let (state, msg) = if e == "__CANCELED__" {
+                    ("canceled", "canceled".to_string())
+                } else {
+                    ("error", format!("ONNX Runtime 取得失敗: {e}"))
+                };
+                emit_topic_event(&runtime_prog, state, base_done, grand_total, &msg);
+                return;
+            }
+            if let Err(e) = verify_sha256_file(
+                &archive_part,
+                ORT_MACOS_RUNTIME.sha256,
+                ORT_MACOS_RUNTIME.size,
+            ) {
+                let _ = std::fs::remove_file(&archive_part);
+                emit_topic_event(
+                    &runtime_prog,
+                    "error",
+                    base_done,
+                    grand_total,
+                    &format!("ONNX Runtime 検証失敗: {e}"),
+                );
+                return;
+            }
+            let extract_res = extract_ort_runtime(&archive_part, &dir);
+            let _ = std::fs::remove_file(&archive_part);
+            if let Err(e) = extract_res {
+                emit_topic_event(
+                    &runtime_prog,
+                    "error",
+                    base_done,
+                    grand_total,
+                    &format!("ONNX Runtime 展開失敗: {e}"),
+                );
+                return;
+            }
+            base_done += ORT_MACOS_RUNTIME.size;
+        }
+
+        for (fname, url, expected_sha256, expected_size) in files {
+            let dest = dir.join(fname);
+            if dest.is_file() {
+                continue;
+            }
+            let model_prog = InstallProgress {
+                topic: "pii:install",
+                emit: &emit,
+                req_id: &req_id,
+                stage: "model",
+                label: fname,
+                cancel: &PII_INSTALL_CANCEL,
+            };
+            let part = dir.join(format!("{fname}.part"));
+            emit_topic_event(&model_prog, "progress", base_done, grand_total, fname);
+            if let Err(e) = download_with_curl(url, &part, expected_size, None, &model_prog) {
+                let (state, msg) = if e == "__CANCELED__" {
+                    ("canceled", "canceled".to_string())
+                } else {
+                    ("error", format!("{fname} 取得失敗: {e}"))
+                };
+                emit_topic_event(&model_prog, state, base_done, grand_total, &msg);
+                return;
+            }
+            if let Err(e) = verify_sha256_file(&part, expected_sha256, expected_size) {
+                let _ = std::fs::remove_file(&part);
+                emit_topic_event(
+                    &model_prog,
+                    "error",
+                    base_done,
+                    grand_total,
+                    &format!("{fname} 検証失敗: {e}"),
+                );
+                return;
+            }
+            if let Err(e) = std::fs::rename(&part, &dest) {
+                let _ = std::fs::remove_file(&part);
+                emit_topic_event(
+                    &model_prog,
+                    "error",
+                    base_done,
+                    grand_total,
+                    &format!("{fname} 配置失敗: {e}"),
+                );
+                return;
+            }
+            base_done += expected_size;
+        }
+
+        let done_prog = InstallProgress {
+            topic: "pii:install",
+            emit: &emit,
+            req_id: &req_id,
+            stage: "done",
+            label: PII_MODEL_FILE,
+            cancel: &PII_INSTALL_CANCEL,
+        };
+        emit_topic_event(&done_prog, "done", grand_total, grand_total, PII_MODEL_FILE);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1418,6 +2022,63 @@ mod tests {
         assert_eq!(dec_ready["runtimeInstalled"].as_bool(), Some(true));
         assert_eq!(dec_ready["modelInstalled"].as_bool(), Some(true));
         assert_eq!(dec_ready["installed"].as_bool(), Some(true));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ghost_and_pii_status_and_remove_lifecycle() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-mac-ghost-pii-{nanos}"));
+        let data_dir = root.join("data");
+        let runtime_dir = data_dir.join(LLAMA_RUNTIME_DIR_NAME);
+        let ghost_dir = data_dir.join("ghost");
+        let pii_dir = data_dir.join("pii");
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+        std::fs::create_dir_all(&ghost_dir).unwrap();
+        std::fs::create_dir_all(&pii_dir).unwrap();
+
+        let ghost_empty = get_ghost_status(&data_dir);
+        assert_eq!(ghost_empty["installed"].as_bool(), Some(false));
+        assert_eq!(ghost_empty["runtimeInstalled"].as_bool(), Some(false));
+        assert_eq!(ghost_empty["modelInstalled"].as_bool(), Some(false));
+
+        std::fs::write(runtime_dir.join(LLAMA_RUNTIME_BIN), b"bin").unwrap();
+        std::fs::write(ghost_dir.join(GHOST_MODEL_FILE), b"gguf").unwrap();
+        let ghost_ready = get_ghost_status(&data_dir);
+        assert_eq!(ghost_ready["installed"].as_bool(), Some(true));
+        assert_eq!(ghost_ready["runtimeInstalled"].as_bool(), Some(true));
+        assert_eq!(ghost_ready["modelInstalled"].as_bool(), Some(true));
+
+        remove_ghost(&data_dir).unwrap();
+        let ghost_after = get_ghost_status(&data_dir);
+        assert_eq!(ghost_after["installed"].as_bool(), Some(false));
+        assert_eq!(ghost_after["modelInstalled"].as_bool(), Some(false));
+
+        let pii_empty = get_pii_model_status(&data_dir);
+        assert_eq!(pii_empty["available"].as_bool(), Some(false));
+        assert_eq!(pii_empty["installed"].as_bool(), Some(false));
+        assert_eq!(pii_empty["onnxruntime_ready"].as_bool(), Some(false));
+
+        std::fs::write(pii_dir.join("libonnxruntime.dylib"), b"dylib").unwrap();
+        std::fs::write(pii_dir.join(PII_MODEL_FILE), b"onnx").unwrap();
+        std::fs::write(pii_dir.join(PII_TOKENIZER_FILE), b"{}").unwrap();
+        std::fs::write(pii_dir.join(PII_MANIFEST_FILE), b"{}").unwrap();
+        let pii_ready = get_pii_model_status(&data_dir);
+        assert_eq!(pii_ready["available"].as_bool(), Some(true));
+        assert_eq!(pii_ready["installed"].as_bool(), Some(true));
+        assert_eq!(pii_ready["onnxruntime_ready"].as_bool(), Some(true));
+        assert_eq!(pii_ready["size_bytes"].as_u64(), Some(4));
+
+        remove_pii_filter(&data_dir).unwrap();
+        let pii_after = get_pii_model_status(&data_dir);
+        assert_eq!(pii_after["available"].as_bool(), Some(false));
+        assert_eq!(pii_after["installed"].as_bool(), Some(false));
 
         let _ = std::fs::remove_dir_all(&root);
     }
