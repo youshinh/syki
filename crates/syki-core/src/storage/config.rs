@@ -364,7 +364,7 @@ pub fn resolve_config_with_defaults(raw_json: &str, hints: &AutoDetectHints) -> 
         set_default_if_missing(cascade, "enabled", serde_json::json!(false));
         set_default_if_missing(cascade, "fastEndpoint", serde_json::json!(""));
         set_default_if_missing(cascade, "strongEndpoint", serde_json::json!(""));
-        set_default_if_missing(cascade, "strongModel", serde_json::json!("syki-lite-v8.2"));
+        set_default_if_missing(cascade, "strongModel", serde_json::json!("syki-lite-v8.4"));
     }
 
     if hints.llm_base_url.is_some() || hints.llm_model.is_some() {
@@ -741,18 +741,19 @@ pub fn validate_cascade_endpoint(key: &str, endpoint: &str) -> Result<(), String
     Ok(())
 }
 
-/// Validates that `cascade.strongModel` is empty (default `syki-lite-v8.2`) or a supported
-/// managed cascade strong model ID (`syki-lite-v8.2` or `syki-small`).
+/// Validates that `cascade.strongModel` is empty (default `syki-lite-v8.4`) or a supported
+/// managed cascade strong model ID (`syki-lite-v8.4`, legacy `syki-lite-v8.2`, or `syki-small`).
 pub fn validate_cascade_strong_model(key: &str, model: &str) -> Result<(), String> {
     let trimmed = model.trim();
     if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("syki-lite-v8.4")
         || trimmed.eq_ignore_ascii_case("syki-lite-v8.2")
         || trimmed.eq_ignore_ascii_case("syki-small")
     {
         return Ok(());
     }
     Err(format!(
-        "invalid value for {key}: unsupported cascade strong model '{trimmed}' (expected 'syki-lite-v8.2' or 'syki-small')"
+        "invalid value for {key}: unsupported cascade strong model '{trimmed}' (expected 'syki-lite-v8.4', 'syki-lite-v8.2', or 'syki-small')"
     ))
 }
 
@@ -1486,7 +1487,7 @@ mod tests {
         assert_eq!(resolved["cascade"]["enabled"], false);
         assert_eq!(resolved["cascade"]["fastEndpoint"], "");
         assert_eq!(resolved["cascade"]["strongEndpoint"], "");
-        assert_eq!(resolved["cascade"]["strongModel"], "syki-lite-v8.2");
+        assert_eq!(resolved["cascade"]["strongModel"], "syki-lite-v8.4");
 
         let mut root = resolved;
         set_config_value(&mut root, "cascade.enabled", serde_json::json!(true)).unwrap();

@@ -84,6 +84,11 @@ pub const ORT_MACOS_RUNTIME: RuntimeArchiveSpec = RuntimeArchiveSpec {
 static PII_INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static PII_INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
 
+pub const LITE_V8_4_MODEL_FILE: &str = "syki-lite-v8.4-qwen35-4b-Q4_K_M.gguf";
+pub const LITE_V8_4_MODEL_SHA256: &str =
+    "a30ccd4547ecf2b34b51d0bbfdbac49ddcdfd97dc9791da87aa6307553944ae0";
+pub const LITE_V8_4_MODEL_SIZE: u64 = 2_741_241_792;
+
 pub const LITE_V8_2_MODEL_FILE: &str = "syki-lite-v8.2-qwen35-4b-Q4_K_M.gguf";
 pub const LITE_V8_2_MODEL_SHA256: &str =
     "a6c92c34341c137a897e6726d2a36525e797b77f378a3dcab536fd0478d8e3a1";
@@ -140,6 +145,7 @@ pub const DIAGRAM_MODEL_SHA256: &str =
 pub const DIAGRAM_MODEL_SIZE: u64 = 534_701_728;
 
 pub const MANAGED_LITE_MODEL_FILES: &[&str] = &[
+    LITE_V8_4_MODEL_FILE,
     LITE_V8_2_MODEL_FILE,
     LITE_V8_MODEL_FILE,
     LITE_V8_MINI_MODEL_FILE,
@@ -237,12 +243,22 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
         return vec![
             LITE_V8_MINI_MODEL_FILE.to_string(),
             LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V8_4_MODEL_FILE.to_string(),
             LITE_V8_2_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v8.4") || lower.contains("v8_4") {
+        return vec![
+            LITE_V8_4_MODEL_FILE.to_string(),
+            LITE_V8_2_MODEL_FILE.to_string(),
+            LITE_V8_MODEL_FILE.to_string(),
+            LITE_V7_MODEL_FILE.to_string(),
         ];
     }
     if lower.contains("v8.2") || lower.contains("v8_2") {
         return vec![
             LITE_V8_2_MODEL_FILE.to_string(),
+            LITE_V8_4_MODEL_FILE.to_string(),
             LITE_V8_MODEL_FILE.to_string(),
             LITE_V7_MODEL_FILE.to_string(),
         ];
@@ -250,6 +266,7 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
     if lower.contains("v8") {
         return vec![
             LITE_V8_MODEL_FILE.to_string(),
+            LITE_V8_4_MODEL_FILE.to_string(),
             LITE_V8_2_MODEL_FILE.to_string(),
             LITE_V7_MODEL_FILE.to_string(),
         ];
@@ -265,6 +282,7 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
         return vec![
             LITE_V8_MINI_MODEL_FILE.to_string(),
             LITE_V7_MINI_MODEL_FILE.to_string(),
+            LITE_V8_4_MODEL_FILE.to_string(),
             LITE_V8_2_MODEL_FILE.to_string(),
         ];
     }
@@ -302,6 +320,7 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
         ];
     }
     vec![
+        LITE_V8_4_MODEL_FILE.to_string(),
         LITE_V8_2_MODEL_FILE.to_string(),
         LITE_V8_MODEL_FILE.to_string(),
         LITE_V8_MINI_MODEL_FILE.to_string(),
@@ -336,6 +355,13 @@ pub fn resolve_download_spec(model: &str) -> ModelDownloadSpec {
             filename: LITE_V8_MINI_MODEL_FILE,
             sha256: LITE_V8_MINI_MODEL_SHA256,
             expected_size: LITE_V8_MINI_MODEL_SIZE,
+        }
+    } else if lower.contains("v8.4") || lower.contains("v8_4") {
+        ModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V8_4_MODEL_FILE,
+            sha256: LITE_V8_4_MODEL_SHA256,
+            expected_size: LITE_V8_4_MODEL_SIZE,
         }
     } else if lower.contains("v8.2") || lower.contains("v8_2") {
         ModelDownloadSpec {
@@ -403,9 +429,9 @@ pub fn resolve_download_spec(model: &str) -> ModelDownloadSpec {
     } else {
         ModelDownloadSpec {
             repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V8_2_MODEL_FILE,
-            sha256: LITE_V8_2_MODEL_SHA256,
-            expected_size: LITE_V8_2_MODEL_SIZE,
+            filename: LITE_V8_4_MODEL_FILE,
+            sha256: LITE_V8_4_MODEL_SHA256,
+            expected_size: LITE_V8_4_MODEL_SIZE,
         }
     }
 }
@@ -541,6 +567,7 @@ pub fn get_lite_status(data_dir: &Path) -> Value {
     let v8_mini_path = find("syki-lite-v8-mini", LITE_V8_MINI_MODEL_FILE);
     let v8_path = find("syki-lite-v8", LITE_V8_MODEL_FILE);
     let v8_2_path = find("syki-lite-v8.2", LITE_V8_2_MODEL_FILE);
+    let v8_4_path = find("syki-lite-v8.4", LITE_V8_4_MODEL_FILE);
     let small_path = find("syki-small", SMALL_V5_MODEL_FILE);
     let diagram_path = find("syki-diagram", DIAGRAM_MODEL_FILE);
 
@@ -548,6 +575,7 @@ pub fn get_lite_status(data_dir: &Path) -> Value {
     let diagram_running = slot_status(true);
     let runtime_installed = runtime_path.is_some();
     let any_model_installed = small_path.is_some()
+        || v8_4_path.is_some()
         || v8_2_path.is_some()
         || v8_path.is_some()
         || v8_mini_path.is_some()
@@ -572,6 +600,7 @@ pub fn get_lite_status(data_dir: &Path) -> Value {
         "v8MiniInstalled": v8_mini_path.is_some(),
         "v8Installed": v8_path.is_some(),
         "v8_2Installed": v8_2_path.is_some(),
+        "v8_4Installed": v8_4_path.is_some(),
         "smallInstalled": small_path.is_some(),
         "diagramInstalled": diagram_path.is_some(),
         "v3Path": v3_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
@@ -583,6 +612,7 @@ pub fn get_lite_status(data_dir: &Path) -> Value {
         "v8MiniPath": v8_mini_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v8Path": v8_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v8_2Path": v8_2_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v8_4Path": v8_4_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "smallPath": small_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "diagramPath": diagram_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "installing": INSTALL_IN_PROGRESS.load(Ordering::Acquire),

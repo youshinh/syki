@@ -619,7 +619,7 @@ function isHidden(el, mode) {
     await ctrl.onInstallEvent('cascade_5000_0', 'done', 'completed', 1, 1, '');
     assert.strictEqual(cEls.fastStatus.classList.contains('is-installed'), true, '2B badge flips to installed after step 1');
     assert.strictEqual(installCalls.length, 2);
-    assert.deepStrictEqual(installCalls[1], { reqId: 'cascade_6000_1', model: 'syki-lite-v8.2', hfToken: 'hf_test_token' });
+    assert.deepStrictEqual(installCalls[1], { reqId: 'cascade_6000_1', model: 'syki-lite-v8.4', hfToken: 'hf_test_token' });
     assert.ok(cEls.dlStatus.textContent.includes('(2/2)'), 'step 2/2 preparing shown');
 
     // Progress on step 2 (50%) -> overallPct = 75%

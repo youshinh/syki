@@ -456,7 +456,7 @@
           const smallInstalled = Boolean(lastLiteStatus && lastLiteStatus.smallInstalled);
           const model = (isSmallId(thinkingModel) && !isSmallId(stdModel) && !smallInstalled)
             ? thinkingModel
-            : (stdModel || 'syki-lite-v8.2');
+            : (stdModel || 'syki-lite-v8.4');
           return {
             model,
             hfToken: (keyEl && keyEl.value.trim()) || '',
@@ -989,7 +989,7 @@
     if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = true;
     const pct = (typeof S.liteDownloadPct === 'number' && Number.isFinite(S.liteDownloadPct)) ? S.liteDownloadPct : 0;
     const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-    const model = (preset && preset.defaultModel) || 'syki-lite-v8.2';
+    const model = (preset && preset.defaultModel) || 'syki-lite-v8.4';
     const statusText = (S.inlinePromptLiteStatus && S.inlinePromptLiteStatus.textContent)
       ? undefined
       : t('aiChoiceLitePreparing', { model });
@@ -1505,9 +1505,9 @@
 
   const SYKI_LITE_PRESET = {
     baseUrl: 'syki-lite://local',
-    defaultModel: 'syki-lite-v8.2',
+    defaultModel: 'syki-lite-v8.4',
     fastModel: 'syki-lite-v8-mini',
-    thinkingModel: 'syki-lite-v8.2',
+    thinkingModel: 'syki-lite-v8.4',
   };
   const TEXT_PROVIDER_PRESETS = new Proxy({}, {
     get(_t, k) {
@@ -1990,7 +1990,7 @@
       S.config.cascade = {
         ...(S.config.cascade || {}),
         enabled: !!saveCascadeEl.checked,
-        strongModel: (saveCascadeStrongEl && saveCascadeStrongEl.value) || 'syki-lite-v8.2'
+        strongModel: (saveCascadeStrongEl && saveCascadeStrongEl.value) || 'syki-lite-v8.4'
       };
     }
 

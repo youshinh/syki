@@ -575,7 +575,7 @@
       setVal('cfg-text-max-output', (config.text && config.text.maxOutputChars > 0) ? config.text.maxOutputChars : '');
       setVal('cfg-fast-max-input', (config.text && config.text.fastMaxInputChars > 0) ? config.text.fastMaxInputChars : '');
       setChecked('cfg-cascade-enabled', !!(config.cascade && config.cascade.enabled));
-      setVal('cfg-cascade-strong-model', (config.cascade && config.cascade.strongModel) || 'syki-lite-v8.2');
+      setVal('cfg-cascade-strong-model', (config.cascade && config.cascade.strongModel) || 'syki-lite-v8.4');
       setVal('cfg-force-thinking-input', (config.text && config.text.forceThinkingInputChars > 0) ? config.text.forceThinkingInputChars : '');
       const tf = config.textFast || {};
       setVal('cfg-fast-url', tf.baseUrl || '');
@@ -1225,11 +1225,12 @@
     },
     'syki-lite': {
       baseUrl: 'syki-lite://local',
-      defaultModel: 'syki-lite-v8.2',
+      defaultModel: 'syki-lite-v8.4',
       fastModel: 'syki-lite-v8-mini',
-      thinkingModel: 'syki-lite-v8.2',
+      thinkingModel: 'syki-lite-v8.4',
       models: [
-        { id: 'syki-lite-v8.2', label: 'syki-lite v8.2 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
+        { id: 'syki-lite-v8.4', label: 'syki-lite v8.4 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
+        { id: 'syki-lite-v8.2', label: 'syki-lite v8.2 (Qwen3.5-4B edama / Q4_K_M)' },
         { id: 'syki-small', label: 'syki-small v5 (llm-jp-4.2-8b-thinking / Q4_K_M 4.94 GB)' },
         { id: 'syki-lite-v8', label: 'syki-lite v8 (Qwen3.5-4B edama / Q4_K_M)' },
         { id: 'syki-lite-v8-mini', label: 'syki-lite v8-mini (Qwen3.5-2B edama / Q4_K_M Ultra-Light)' },

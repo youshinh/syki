@@ -771,7 +771,7 @@
   }
 
   const CASCADE_FAST_MODEL_ID = 'syki-lite-v8-mini';
-  const CASCADE_STRONG_MODEL_ID = 'syki-lite-v8.2';
+  const CASCADE_STRONG_MODEL_ID = 'syki-lite-v8.4';
   const CASCADE_SMALL_MODEL_ID = 'syki-small';
 
   function resolveCascadeStrongModelId(raw) {
@@ -785,7 +785,7 @@
     const fastInstalled = Boolean(status.v8MiniInstalled);
     const strongInstalled = strongModelId === CASCADE_SMALL_MODEL_ID
       ? Boolean(status.smallInstalled)
-      : Boolean(status.v8_2Installed);
+      : Boolean(status.v8_4Installed || status.v8_2Installed);
     const runtimeInstalled = Boolean(status.runtimeInstalled);
     const missingModels = [];
     if (!fastInstalled) missingModels.push(CASCADE_FAST_MODEL_ID);
@@ -1336,7 +1336,7 @@
           // Update optimistic badge for the just-completed model while advancing to the next step.
           const patched = Object.assign({}, state.lastStatus || {}, { runtimeInstalled: true });
           if (currentModelId === CASCADE_FAST_MODEL_ID) patched.v8MiniInstalled = true;
-          if (currentModelId === CASCADE_STRONG_MODEL_ID) patched.v8_2Installed = true;
+          if (currentModelId === CASCADE_STRONG_MODEL_ID) patched.v8_4Installed = true;
           if (currentModelId === CASCADE_SMALL_MODEL_ID) patched.smallInstalled = true;
           state.lastStatus = patched;
           const strongModelId = getSelectedStrongModelId(els);

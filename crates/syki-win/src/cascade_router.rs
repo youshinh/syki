@@ -45,7 +45,7 @@ pub enum EscalateReason {
 pub struct CascadeConfig {
     /// OpenAI-compatible chat completions endpoint for `syki-lite-v8-mini` (2B).
     pub fast_endpoint: String,
-    /// OpenAI-compatible chat completions endpoint for `syki-lite-v8.2` (4B).
+    /// OpenAI-compatible chat completions endpoint for `syki-lite-v8.4` (4B).
     pub strong_endpoint: String,
     /// When `false`, requests go straight to `fast_endpoint` with no cascade overhead.
     pub enabled: bool,
