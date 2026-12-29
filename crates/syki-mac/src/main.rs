@@ -11,6 +11,8 @@ fn main() {
 }
 
 #[cfg(target_os = "macos")]
+mod curl_mac;
+#[cfg(target_os = "macos")]
 mod dialogs_mac;
 
 #[cfg(any(target_os = "macos", test))]
