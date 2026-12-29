@@ -11243,11 +11243,6 @@
   }
 
   // --- The header and the status bar fade away while you write or scroll (js/chrome_overlay.js, css/chrome.css) ---
-  // This replaces the old typing dimmer, which dimmed the bars to 0.12 while a note editor had the focus. The overlay does not
-  // dim: the bars are gone (opacity 0, still in the reading order) until the mouse moves, focus goes into them, or the
-  // status bar has something to say (a message, a running AI request, a recording, its popover open). Not listening to anything
-  // until configure(): applyAppearance (Settings > Appearance > "Hide the header and status bar while writing") owns that switch, and
-  // it runs at start-up (applyTheme in loadLocalConfigSync), so it is on by default and not a single listener exists when it is off.
   function initChromeOverlay() {
     if (chromeOverlay) return chromeOverlay;
     if (!(typeof window !== 'undefined' && typeof window.ChromeOverlay?.create === 'function')) {
@@ -13985,13 +13980,7 @@
     return rects;
   }
 
-  // The current match while the focus is in the find bar: a textarea paints its selection only while it has the focus, and the
-  // focus has to stay in the find box (see goToMatch), so the match is drawn as boxes behind the note's text instead (one per row;
-  // a very long match is cut off after FIND_MARK_MAX_ROWS rows). Nothing exists until a match is shown from the find bar. It is
-  // taken away by everything that could make it point at other text: typing, the note taking the focus (its own selection is
-  // painted then), a new search, closing the bar, a resize, and any change of the marked text however it came about (a poll runs
-  // only while the mark is shown). Not drawn in a huge note (over CHAR_MIRROR_FULL_LIMIT characters), whose row positions are only
-  // estimated and whose measuring would cost more than the cue is worth: there the match is just selected.
+  // Overlay highlight for the current find match while focus stays in the find bar (capped by row count / huge-note limit).
   const FIND_MARK_MAX_ROWS = 60;
   let findMark = null; // { editor, layer, timer, onScroll, onHide } while shown
 
@@ -18064,15 +18053,7 @@
 
   let activeRecordingAction = null;
 
-  // Combos the app itself handles outside the shortcut registry (see the
-  // global keydown handler: Ctrl+Tab cycles tabs, Ctrl+, opens Settings).
-  // Assigning any user shortcut to one
-  // of these would silently do nothing useful (the hardcoded handler always
-  // wins first), so recording one is blocked with an inline message instead.
-  // The second row is the fixed shortcuts the app handles itself BEFORE the registry is consulted
-  // (special paste, task panel, ghost-text word accept; "preview to the side" is a registry shortcut now), and the
-  // third row is the editing keys the browser owns: binding an action to any of them would either
-  // never fire or break copy/paste/undo, so the recorder refuses them.
+  // Hardcoded app shortcuts (rows 1-2) and browser editing keys (row 3) blocked from user rebinding.
   const RESERVED_SYSTEM_SHORTCUTS_WIN = ['Ctrl+Tab', 'Ctrl+,',
     'Ctrl+Shift+V', 'Alt+T', 'Ctrl+ArrowRight',
     // SlotAgent captures every Ctrl+Enter variant in the editor to run a slot, so none of these could ever fire.
