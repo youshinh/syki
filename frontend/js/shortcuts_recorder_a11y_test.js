@@ -29,7 +29,7 @@ const RECORDER_SLICE = extractSlice(
 );
 const FORMAT_SC_SRC = extractFunctionSource(APP_SRC, 'function formatShortcutForDisplay(');
 
-function createRecorderHarness({ lang = 'en', confirmResult = true, shortcutOverrides = {} } = {}) {
+function createRecorderHarness({ lang = 'en', confirmResult = true, shortcutOverrides = {}, isMac = false } = {}) {
   const focusCalls = [];
   const doc = createMockDocument({
     onCreateElement(el) {
@@ -96,7 +96,7 @@ function createRecorderHarness({ lang = 'en', confirmResult = true, shortcutOver
   const sandbox = {
     window: win,
     document: doc,
-    isMac: false,
+    isMac,
     platformCapabilities: { globalHotkey: true },
     DEFAULT_SHORTCUTS: {
       newTab: 'Ctrl+N',
@@ -147,6 +147,8 @@ function createRecorderHarness({ lang = 'en', confirmResult = true, shortcutOver
       altKey: false,
       metaKey: false,
       code: '',
+      keyCode: 0,
+      isComposing: false,
       preventDefault() { prevented = true; },
       stopPropagation() { stopped = true; },
     }, ev);
@@ -424,6 +426,116 @@ async function runTests() {
     assert.strictEqual(announcements[0].msg, t('shortcutAnnounceReset'));
   }
   console.log('PASS  #btn-reset-shortcuts announces reset politely via A11y.announce');
+
+  // 10. IME guards: active composition, unmodified Process, and Japanese IME mode-switch keys pass through without exiting recording mode
+  {
+    const h = createRecorderHarness({ lang: 'ja' });
+    h.renderShortcutsTable(true);
+    h.shortcutsListBody.querySelector('[data-shortcut-action="newTab"]').onclick({ stopPropagation() {} });
+    h.announcements.length = 0;
+
+    // Active composition
+    const composingRes = h.dispatchKeydown({ key: 'a', isComposing: true, keyCode: 229, code: 'KeyA' });
+    assert.strictEqual(composingRes.prevented, false, 'isComposing keydown must not preventDefault');
+    assert.strictEqual(composingRes.stopped, false, 'isComposing keydown must not stopPropagation');
+    assert.strictEqual(h.getActiveRecordingAction(), 'newTab', 'isComposing must keep recording active');
+    assert.strictEqual(h.config.shortcuts.newTab, undefined, 'isComposing must not mutate config.shortcuts');
+
+    // Unmodified Process (e.g. JIS Hankaku/Zenkaku on Backquote)
+    const processRes = h.dispatchKeydown({ key: 'Process', keyCode: 229, code: 'Backquote' });
+    assert.strictEqual(processRes.prevented, false, 'unmodified Process must not preventDefault');
+    assert.strictEqual(processRes.stopped, false, 'unmodified Process must not stopPropagation');
+    assert.strictEqual(h.getActiveRecordingAction(), 'newTab', 'unmodified Process must keep recording active');
+    assert.strictEqual(h.config.shortcuts.newTab, undefined, 'unmodified Process must not mutate config.shortcuts');
+
+    // Japanese IME mode-switch keys (by key name and by e.code)
+    const imeModeEvents = [
+      { key: 'Zenkaku', code: 'Backquote' },
+      { key: 'Hankaku', code: 'Backquote' },
+      { key: 'ZenkakuHankaku', code: 'Backquote' },
+      { key: 'KanjiMode', code: 'Backquote', altKey: true },
+      { key: 'Eisu', code: 'CapsLock' },
+      { key: 'KanaMode', code: 'KanaMode' },
+      { key: 'Hiragana', code: 'KanaMode' },
+      { key: 'Katakana', code: 'KanaMode' },
+      { key: 'Convert', code: 'Convert' },
+      { key: 'NonConvert', code: 'NonConvert' },
+      { key: 'Process', keyCode: 229, ctrlKey: true, code: 'Lang1' },
+      { key: 'Process', keyCode: 229, ctrlKey: true, code: 'Convert' },
+    ];
+    for (const ev of imeModeEvents) {
+      const res = h.dispatchKeydown(ev);
+      assert.strictEqual(res.prevented, false, `${ev.key}/${ev.code} must not preventDefault`);
+      assert.strictEqual(res.stopped, false, `${ev.key}/${ev.code} must not stopPropagation`);
+      assert.strictEqual(h.getActiveRecordingAction(), 'newTab', `${ev.key}/${ev.code} must keep recording active`);
+      assert.strictEqual(h.config.shortcuts.newTab, undefined, `${ev.key}/${ev.code} must not mutate config.shortcuts`);
+    }
+    assert.strictEqual(h.announcements.length, 0, 'ignored IME keys must not emit announcements');
+  }
+  console.log('PASS  IME composition, unmodified Process, and mode-switch keys pass through without exiting recording');
+
+  // 11. Idle-IME modifier chords resolve physical keys (Ctrl+K, Ctrl+Space, Alt+Enter, Ctrl+ArrowUp, Ctrl+F5)
+  {
+    const cases = [
+      { ev: { key: 'Process', keyCode: 229, ctrlKey: true, code: 'KeyK' }, expected: 'Ctrl+K' },
+      { ev: { key: 'Process', keyCode: 229, ctrlKey: true, code: 'Space' }, expected: 'Ctrl+Space' },
+      { ev: { key: 'Process', keyCode: 229, altKey: true, code: 'Enter' }, expected: 'Alt+Enter' },
+      { ev: { key: 'Process', keyCode: 229, ctrlKey: true, code: 'ArrowUp' }, expected: 'Ctrl+ArrowUp', expectedDisplay: 'Ctrl+↑' },
+      { ev: { key: 'Process', keyCode: 229, ctrlKey: true, code: 'F5' }, expected: 'Ctrl+F5' },
+    ];
+    for (const { ev, expected, expectedDisplay } of cases) {
+      const h = createRecorderHarness({ lang: 'en' });
+      h.renderShortcutsTable(true);
+      h.shortcutsListBody.querySelector('[data-shortcut-action="newTab"]').onclick({ stopPropagation() {} });
+      h.announcements.length = 0;
+
+      const res = h.dispatchKeydown(ev);
+      assert.strictEqual(res.prevented, true, `${expected} must preventDefault`);
+      assert.strictEqual(res.stopped, true, `${expected} must stopPropagation`);
+      assert.strictEqual(h.getActiveRecordingAction(), null, `${expected} must exit recording mode`);
+      assert.strictEqual(h.config.shortcuts.newTab, expected, `idle-IME ${ev.code} must record as ${expected}`);
+      assert.strictEqual(h.announcements.length, 1);
+      assert.strictEqual(
+        h.announcements[0].msg,
+        h.t('shortcutAnnounceAssigned', { action: 'New Tab', combo: expectedDisplay || expected })
+      );
+    }
+  }
+  console.log('PASS  Idle-IME modifier chords resolve physical character and special keys');
+
+  // 12. Idle-IME reserved Ctrl+C triggers reserved-shortcut check; unmappable Ctrl+Process stays in recording mode
+  {
+    const h = createRecorderHarness({ lang: 'en' });
+    h.renderShortcutsTable(true);
+    h.shortcutsListBody.querySelector('[data-shortcut-action="newTab"]').onclick({ stopPropagation() {} });
+    h.announcements.length = 0;
+
+    // Unmappable Ctrl+Process (missing/unknown e.code) must NOT exit recording or mutate config.shortcuts
+    const unmappableRes = h.dispatchKeydown({ key: 'Process', keyCode: 229, ctrlKey: true, code: '' });
+    assert.strictEqual(unmappableRes.prevented, true, 'Ctrl+Process with unknown code prevents default');
+    assert.strictEqual(h.getActiveRecordingAction(), 'newTab', 'unmappable Ctrl+Process must keep recording active');
+    assert.strictEqual(h.config.shortcuts.newTab, undefined, 'unmappable Ctrl+Process must not mutate config.shortcuts');
+    assert.strictEqual(h.messages.length, 0);
+
+    // Idle-IME reserved Ctrl+C must resolve to Ctrl+C and trigger reserved-shortcut check
+    h.dispatchKeydown({ key: 'Process', keyCode: 229, ctrlKey: true, code: 'KeyC' });
+    assert.strictEqual(h.getActiveRecordingAction(), null, 'idle-IME reserved Ctrl+C must exit recording mode');
+    assert.strictEqual(h.config.shortcuts.newTab, undefined, 'idle-IME reserved Ctrl+C must not overwrite shortcut');
+    assert.strictEqual(h.messages.length, 1, 'idle-IME reserved Ctrl+C must call showMessage');
+    assert.strictEqual(h.announcements.length, 0, 'idle-IME reserved Ctrl+C must not double-announce');
+  }
+  console.log('PASS  Idle-IME reserved Ctrl+C rejected and unmappable Ctrl+Process stays in recording mode');
+
+  // 13. macOS Option+E (Dead key with Alt/Option held) still resolves via physicalCharFromCode
+  {
+    const h = createRecorderHarness({ lang: 'en', isMac: true });
+    h.renderShortcutsTable(true);
+    h.shortcutsListBody.querySelector('[data-shortcut-action="newTab"]').onclick({ stopPropagation() {} });
+    h.dispatchKeydown({ key: 'Dead', altKey: true, code: 'KeyE' });
+    assert.strictEqual(h.getActiveRecordingAction(), null);
+    assert.strictEqual(h.config.shortcuts.newTab, 'Option+E');
+  }
+  console.log('PASS  macOS Option+Dead physical-key fallback preserved');
 
   console.log('\nAll shortcuts_recorder_a11y tests passed!');
 }

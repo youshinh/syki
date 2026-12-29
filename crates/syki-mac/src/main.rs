@@ -1305,37 +1305,26 @@ mod mac {
                     let data_dir = state.env.data_dir.clone();
                     let emit = state.speech_emit();
                     std::thread::spawn(move || {
-                        let (text, error, refine_err, refine_applied) =
-                            match speech_mac::transcribe_cached_file_with_config(
+                        let mut outcome = speech_mac::transcribe_cached_file_outcome_with_config(
+                            &data_dir,
+                            Path::new(cache_path.trim()),
+                            &voice_cfg,
+                            true,
+                        );
+                        if outcome.is_success() {
+                            let refined = speech_mac::apply_cloud_refinement_json(
                                 &data_dir,
-                                Path::new(cache_path.trim()),
                                 &voice_cfg,
-                                true,
-                            ) {
-                                Ok(t) => {
-                                    let refined = speech_mac::apply_cloud_refinement_json(
-                                        &data_dir, &voice_cfg, t,
-                                    );
-                                    (
-                                        refined.text,
-                                        String::new(),
-                                        refined.refine_err,
-                                        refined.refine_applied,
-                                    )
-                                }
-                                Err(e) => (String::new(), e, String::new(), false),
-                            };
+                                std::mem::take(&mut outcome.text),
+                            );
+                            outcome.text = refined.text;
+                            outcome.refine_err = refined.refine_err;
+                            outcome.refine_applied = refined.refine_applied;
+                        }
                         if let Some(send) = emit {
                             let payload = json!({
                                 "topic": "voice:result",
-                                "payload": speech_mac::build_voice_result_payload(
-                                    &req_id,
-                                    &text,
-                                    &error,
-                                    &cache_path,
-                                    &refine_err,
-                                    refine_applied,
-                                )
+                                "payload": outcome.to_voice_result_payload(&req_id, "")
                             });
                             if let Ok(js_payload) = serde_json::to_string(&payload) {
                                 send(format!("window.__sykiMacReceive && window.__sykiMacReceive({js_payload});"));
@@ -1481,7 +1470,6 @@ mod mac {
             | "updateQuickCaptureShortcut"
             | "setIMEMode"
             | "cancelCommandFilter"
-            | "cancelGhostInstall"
             | "cancelPiiFilterInstall"
             | "printPreviewClose"
             | "abortMeetingRecording"

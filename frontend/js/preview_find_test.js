@@ -245,6 +245,43 @@ function createMockDocument() {
   });
   assert.strictEqual(wwMarks.length, 3, 'regex + whole-word matches all 3 standalone preview words');
 
+  // Mixed Japanese-ASCII and Japanese prose whole-word search in preview
+  const cjkRoot = doc.createElement('div');
+  const cjkP = doc.createElement('p');
+  cjkP.appendChild(doc.createTextNode('これは日本語です。新しいAPIを使うが新しいAPIsを使うとは限らない。JSON形式。'));
+  cjkRoot.appendChild(cjkP);
+
+  const apiMarks = Engine.highlightPreviewMatches(cjkRoot, 'API', {
+    useRegex: false,
+    caseSensitive: true,
+    wholeWord: true,
+  });
+  assert.strictEqual(apiMarks.length, 1, 'whole-word preview find matches API in 新しいAPIを使う but not APIs');
+  assert.strictEqual(apiMarks[0].textContent, 'API');
+
+  const jaMarks = Engine.highlightPreviewMatches(cjkRoot, '日本語', {
+    useRegex: false,
+    caseSensitive: false,
+    wholeWord: true,
+  });
+  assert.strictEqual(jaMarks.length, 1, 'whole-word preview find matches 日本語 in natural Japanese prose');
+  assert.strictEqual(jaMarks[0].textContent, '日本語');
+
+  const partialJaMarks = Engine.highlightPreviewMatches(cjkRoot, '日本', {
+    useRegex: false,
+    caseSensitive: false,
+    wholeWord: true,
+  });
+  assert.strictEqual(partialJaMarks.length, 0, 'whole-word preview find does not match partial 日本 inside 日本語');
+
+  const jsonMarks = Engine.highlightPreviewMatches(cjkRoot, 'JSON', {
+    useRegex: false,
+    caseSensitive: true,
+    wholeWord: true,
+  });
+  assert.strictEqual(jsonMarks.length, 1, 'whole-word preview find matches JSON in JSON形式');
+  assert.strictEqual(jsonMarks[0].textContent, 'JSON');
+
   // Zero-length regex does not inject empty mark nodes
   const zeroMarks = Engine.highlightPreviewMatches(root, '^', {
     useRegex: true,

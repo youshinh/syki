@@ -4,6 +4,7 @@
 //! compiles zero speech code.
 
 pub mod catalog;
+pub mod chunking;
 pub mod gemini;
 pub mod refine;
 pub mod runner;

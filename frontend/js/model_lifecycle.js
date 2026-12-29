@@ -234,7 +234,8 @@
   const api = {
     renderInlineError,
     renderRemoveConfirm,
-    clearContainer
+    clearContainer,
+    resolveA11y
   };
 
   global.ModelLifecycle = api;

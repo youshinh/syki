@@ -319,6 +319,7 @@
       const el = d.getElementById(MANAGED_MENU_IDS[i]);
       if (el && !hasClass(el, 'hidden')) {
         el.classList.add('hidden');
+        if (el.style && el.style.maxHeight) el.style.maxHeight = '';
         closedAny = true;
       }
     }

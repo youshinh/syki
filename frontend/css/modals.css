@@ -1240,6 +1240,9 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 #zoom-popover {
   position: fixed;
   z-index: var(--z-popover);
+  max-height: calc(100vh - var(--ov-top) - var(--ov-live-bottom, var(--ov-bottom)) - 16px);
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--sheet);
   color: var(--text-main);
   border: 1px solid var(--border-color);

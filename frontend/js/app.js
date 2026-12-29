@@ -1463,6 +1463,7 @@
       'js/terminal_pane.js?v=1.0.0',
     ],
     voice: [
+      'js/pii_masker.js?v=1.0.0',
       'js/voice_profiles.js?v=1.0.1',
       'js/blob_base64.js?v=1.0.0',
       'js/voice_input.js?v=1.0.1',
@@ -11242,11 +11243,6 @@
   }
 
   // --- The header and the status bar fade away while you write or scroll (js/chrome_overlay.js, css/chrome.css) ---
-  // This replaces the old typing dimmer, which dimmed the bars to 0.12 while a note editor had the focus. The overlay does not
-  // dim: the bars are gone (opacity 0, still in the reading order) until the mouse moves, focus goes into them, or the
-  // status bar has something to say (a message, a running AI request, a recording, its popover open). Not listening to anything
-  // until configure(): applyAppearance (Settings > Appearance > "Hide the header and status bar while writing") owns that switch, and
-  // it runs at start-up (applyTheme in loadLocalConfigSync), so it is on by default and not a single listener exists when it is off.
   function initChromeOverlay() {
     if (chromeOverlay) return chromeOverlay;
     if (!(typeof window !== 'undefined' && typeof window.ChromeOverlay?.create === 'function')) {
@@ -11316,6 +11312,7 @@
         bl.register('status-overflow-menu', {
           priority: 20,
           group: 'right-popover',
+          minHeight: 72,
           getEl: () => statusOverflowMenu,
           isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
           close: closeStatusOverflow,
@@ -13983,13 +13980,7 @@
     return rects;
   }
 
-  // The current match while the focus is in the find bar: a textarea paints its selection only while it has the focus, and the
-  // focus has to stay in the find box (see goToMatch), so the match is drawn as boxes behind the note's text instead (one per row;
-  // a very long match is cut off after FIND_MARK_MAX_ROWS rows). Nothing exists until a match is shown from the find bar. It is
-  // taken away by everything that could make it point at other text: typing, the note taking the focus (its own selection is
-  // painted then), a new search, closing the bar, a resize, and any change of the marked text however it came about (a poll runs
-  // only while the mark is shown). Not drawn in a huge note (over CHAR_MIRROR_FULL_LIMIT characters), whose row positions are only
-  // estimated and whose measuring would cost more than the cue is worth: there the match is just selected.
+  // Overlay highlight for the current find match while focus stays in the find bar (capped by row count / huge-note limit).
   const FIND_MARK_MAX_ROWS = 60;
   let findMark = null; // { editor, layer, timer, onScroll, onHide } while shown
 
@@ -16602,7 +16593,7 @@
   bindSecondaryHeaderListeners();
 
   function bindStatusBarPopover(config) {
-    const { id, trigger, popover, initialFocus, onBeforeOpen } = config;
+    const { id, trigger, popover, initialFocus, onBeforeOpen, clampHeight, minHeight } = config;
     const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
     let controller = null;
 
@@ -16622,14 +16613,14 @@
       }
     };
 
-    if (bl && typeof bl.register === 'function') {
+    if (bl?.register) {
       bl.register(id, {
-        priority: 20,
-        group: 'right-popover',
-        getEl: () => popover,
+        priority: 20, group: 'right-popover', getEl: () => popover,
         isOpen: () => !popover.classList.contains('hidden'),
         close: () => close(false),
-        baseBottom: (liveBottom) => computePopoverBaseBottom(trigger, liveBottom)
+        baseBottom: (lb) => computePopoverBaseBottom(trigger, lb),
+        ...(clampHeight !== undefined ? { clampHeight } : {}),
+        ...(minHeight !== undefined ? { minHeight } : {})
       });
     }
 
@@ -16700,6 +16691,7 @@
       id: 'encoding-popover',
       trigger: statEncoding,
       popover: encodingPopover,
+      minHeight: 72,
       initialFocus: () => {
         const tab = getActiveTab();
         const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
@@ -16761,6 +16753,7 @@
       id: 'zoom-popover',
       trigger: statZoom,
       popover: zoomPopover,
+      minHeight: 72,
       initialFocus: zoomPopOut,
       onBeforeOpen: () => {
         translateDomSubtree(zoomPopover, false);
@@ -16834,14 +16827,22 @@
     const r = btnHeaderOverflow.getBoundingClientRect();
     const vw = window.innerWidth || document.documentElement.clientWidth || 320;
     const pad = 8;
-    headerOverflowMenu.style.top = `${Math.round(r.bottom + 4)}px`;
+    const topPx = Math.round(r.bottom + 4);
+    headerOverflowMenu.style.top = `${topPx}px`;
     headerOverflowMenu.style.left = 'auto';
     headerOverflowMenu.style.right = `${Math.max(pad, Math.round(vw - r.right))}px`;
     headerOverflowMenu.style.maxWidth = `${Math.max(160, vw - pad * 2)}px`;
+    if (window.ChromeOverlay?.clampTopPopoverMaxHeight) window.ChromeOverlay.clampTopPopoverMaxHeight(headerOverflowMenu, topPx);
+    else if (window.innerHeight > 0) {
+      const b = document.getElementById('status-bar');
+      const bh = b && !b.classList.contains('hidden') && b.getBoundingClientRect ? Math.round(b.getBoundingClientRect().height) || 0 : 0;
+      headerOverflowMenu.style.maxHeight = `${Math.max(0, Math.floor(window.innerHeight - topPx - bh - pad))}px`;
+    }
   }
 
   function closeHeaderOverflowMenu(refocus) {
     if (!isHeaderOverflowOpen()) return;
+    if (headerOverflowMenu.style) headerOverflowMenu.style.maxHeight = '';
     if (typeof window.MenuA11y?.closeAllMenus === 'function') {
       window.MenuA11y.closeAllMenus({ restoreFocus: !!refocus });
     } else {
@@ -17582,7 +17583,7 @@
         statusOverflowMenu.style.right = `${rightPx}px`;
       }
       statusOverflowMenu.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
-      syncFloatingToastOffset();
+      bl?.recalculate ? bl.recalculate() : syncFloatingToastOffset();
     };
     const notifyStatusOverflowOpen = () => {
       const bl = getBottomLayout();
@@ -18052,15 +18053,7 @@
 
   let activeRecordingAction = null;
 
-  // Combos the app itself handles outside the shortcut registry (see the
-  // global keydown handler: Ctrl+Tab cycles tabs, Ctrl+, opens Settings).
-  // Assigning any user shortcut to one
-  // of these would silently do nothing useful (the hardcoded handler always
-  // wins first), so recording one is blocked with an inline message instead.
-  // The second row is the fixed shortcuts the app handles itself BEFORE the registry is consulted
-  // (special paste, task panel, ghost-text word accept; "preview to the side" is a registry shortcut now), and the
-  // third row is the editing keys the browser owns: binding an action to any of them would either
-  // never fire or break copy/paste/undo, so the recorder refuses them.
+  // Hardcoded app shortcuts (rows 1-2) and browser editing keys (row 3) blocked from user rebinding.
   const RESERVED_SYSTEM_SHORTCUTS_WIN = ['Ctrl+Tab', 'Ctrl+,',
     'Ctrl+Shift+V', 'Alt+T', 'Ctrl+ArrowRight',
     // SlotAgent captures every Ctrl+Enter variant in the editor to run a slot, so none of these could ever fire.
@@ -18516,6 +18509,11 @@
     if (focusKey) focusShortcutButton(focusKey);
   }
 
+  const IME_MODE_RE = /^(Zenkaku(Hankaku)?|Hankaku|KanjiMode|Eisu|KanaMode|Hiragana(Katakana)?|Katakana|Alphanumeric|Romaji|(Non)?Convert|Compose)$/;
+  const IME_CODE_RE = /^(Lang[1-5]|KanaMode|(Non)?Convert)$/;
+  const BAD_KEY_RE = /^(Process|Dead|Unidentified)$/;
+  const SPECIAL_CODE_RE = /^(Space|Enter|Tab|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|Insert|Delete|Backspace|F([1-9]|1\d|2[0-4]))$/;
+
   // Map KeyboardEvent.code to its physical un-shifted character (avoids macOS Option-composed mojibake).
   function physicalCharFromCode(code) {
     if (typeof code !== 'string') return '';
@@ -18548,6 +18546,11 @@
       const physical = physicalCharFromCode(e.code);
       if (physical) k = physical;
     }
+    if ((e.key === 'Process' || e.keyCode === 229) && (e.ctrlKey || e.metaKey || e.altKey)) {
+      const p = physicalCharFromCode(e.code) || (SPECIAL_CODE_RE.test(e.code) ? e.code : '');
+      if (p) k = p;
+    }
+    if (!k || BAD_KEY_RE.test(k) || IME_MODE_RE.test(k)) return '';
     if (k === ' ') k = 'Space';
     else if (k.length === 1) k = k.toUpperCase();
     parts.push(k);
@@ -18562,6 +18565,8 @@
         return;
       }
       if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      if (e.isComposing || IME_MODE_RE.test(e.key) || IME_CODE_RE.test(e.code)) return;
+      if (!(e.ctrlKey || e.metaKey || e.altKey) && (e.keyCode === 229 || BAD_KEY_RE.test(e.key))) return;
 
       e.preventDefault();
       e.stopPropagation();
@@ -18583,6 +18588,7 @@
       }
 
       const newCombo = comboFromKeyEvent(e);
+      if (!newCombo) return;
 
       activeRecordingAction = null;
 

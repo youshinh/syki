@@ -508,6 +508,7 @@ function makeFakeDom() {
       assert.strictEqual(h.ctx.computePopoverBaseBottom(h.statZoom, 28), 46, 'computePopoverBaseBottom uses trigger top when height > 0');
       assert.strictEqual(h.ctx.computePopoverBaseBottom({ getBoundingClientRect: () => ({ top: 0, height: 0 }) }, 28), 34, 'computePopoverBaseBottom falls back to liveBottom + 6 when height === 0');
       assert.ok(h.registered.has('zoom-popover'), 'bindZoomPopover registers zoom-popover with bottomLayout');
+      assert.strictEqual(h.registered.get('zoom-popover').minHeight, 72, 'bindZoomPopover passes compact minHeight: 72');
       assert.strictEqual(h.registered.get('zoom-popover').baseBottom(28), 46);
 
       h.ctx.zoomPopController.open();
@@ -538,6 +539,129 @@ function makeFakeDom() {
     }
 
     console.log('PASS: bindStatusBarPopover and computePopoverBaseBottom unify zoom-popover lifecycle and focusTrigger restoration');
+  }
+
+  // 7. encoding-popover minHeight registration and top-anchored popover clamping + fallback + close cleanup
+  {
+    const vm = require('node:vm');
+    const appJs = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+    const helpJs = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
+    const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+
+    // 7a. positionHeaderOverflowMenu & closeHeaderOverflowMenu: ChromeOverlay helper, fallback, and close cleanup
+    const headerOverflowSrc = [
+      'function isHeaderOverflowOpen(',
+      'function positionHeaderOverflowMenu(',
+      'function closeHeaderOverflowMenu(',
+    ].map((sig) => extractFunctionSource(appJs, sig)).join('\n\n');
+
+    {
+      const { doc, win } = makeFakeDom();
+      win.innerWidth = 400;
+      win.innerHeight = 240;
+      const statusBar = doc.createElement('div');
+      statusBar.id = 'status-bar';
+      statusBar.getBoundingClientRect = () => ({ top: 216, bottom: 240, height: 24, width: 400, left: 0, right: 400 });
+      const btnHeaderOverflow = doc.createElement('button');
+      btnHeaderOverflow.getBoundingClientRect = () => ({ top: 4, bottom: 36, height: 32, width: 32, left: 360, right: 392 });
+      const headerOverflowMenu = doc.createElement('div');
+      headerOverflowMenu.id = 'header-overflow-menu';
+      doc.body.appendChild(statusBar);
+      doc.body.appendChild(btnHeaderOverflow);
+      doc.body.appendChild(headerOverflowMenu);
+
+      let clampedArgs = null;
+      win.ChromeOverlay = {
+        clampTopPopoverMaxHeight(el, topPx) {
+          clampedArgs = { el, topPx };
+          el.style.maxHeight = '168px';
+          return 168;
+        }
+      };
+
+      const ctx = vm.createContext({ window: win, document: doc, btnHeaderOverflow, headerOverflowMenu });
+      vm.runInContext(headerOverflowSrc, ctx);
+
+      // Uses ChromeOverlay.clampTopPopoverMaxHeight when present
+      ctx.positionHeaderOverflowMenu();
+      assert.strictEqual(clampedArgs.el, headerOverflowMenu);
+      assert.strictEqual(clampedArgs.topPx, 40);
+      assert.strictEqual(headerOverflowMenu.style.maxHeight, '168px');
+
+      // Fallback when ChromeOverlay is absent: 240 - 40 - 24 - 8 = 168px
+      delete win.ChromeOverlay;
+      headerOverflowMenu.style.maxHeight = '';
+      ctx.positionHeaderOverflowMenu();
+      assert.strictEqual(headerOverflowMenu.style.maxHeight, '168px', 'positionHeaderOverflowMenu falls back to window.innerHeight and #status-bar');
+
+      // Closing clears inline maxHeight
+      ctx.closeHeaderOverflowMenu(false);
+      assert.strictEqual(headerOverflowMenu.classList.contains('hidden'), true);
+      assert.strictEqual(headerOverflowMenu.style.maxHeight, '', 'closeHeaderOverflowMenu clears inline maxHeight');
+    }
+
+    // 7b. positionHelpMenu & closeHelpMenu: ChromeOverlay helper, fallback, and close cleanup
+    const helpMenuSrc = [
+      'function isHelpMenuOpen(',
+      'function positionHelpMenu(',
+      'function closeHelpMenu(',
+    ].map((sig) => extractFunctionSource(helpJs, sig)).join('\n\n');
+
+    {
+      const { doc, win } = makeFakeDom();
+      win.innerWidth = 800;
+      win.innerHeight = 280;
+      const statusBar = doc.createElement('div');
+      statusBar.id = 'status-bar';
+      statusBar.getBoundingClientRect = () => ({ top: 256, bottom: 280, height: 24, width: 800, left: 0, right: 800 });
+      const btnHelp = doc.createElement('button');
+      btnHelp.getBoundingClientRect = () => ({ top: 4, bottom: 38, height: 34, width: 32, left: 760, right: 792 });
+      const helpMenu = doc.createElement('div');
+      helpMenu.id = 'help-menu';
+      doc.body.appendChild(statusBar);
+      doc.body.appendChild(btnHelp);
+      doc.body.appendChild(helpMenu);
+
+      let clampedArgs = null;
+      win.ChromeOverlay = {
+        clampTopPopoverMaxHeight(el, topPx) {
+          clampedArgs = { el, topPx };
+          el.style.maxHeight = '204px';
+          return 204;
+        }
+      };
+
+      const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        btnHelp,
+        btnHeaderOverflow: null,
+        helpMenuController: null,
+        helpMenuHandlers: null,
+        S: { helpMenu },
+        restoreHelpMenuFocus: () => {}
+      });
+      vm.runInContext(helpMenuSrc, ctx);
+
+      // Uses ChromeOverlay.clampTopPopoverMaxHeight when present
+      ctx.positionHelpMenu();
+      assert.strictEqual(clampedArgs.el, helpMenu);
+      assert.strictEqual(clampedArgs.topPx, 44);
+      assert.strictEqual(helpMenu.style.maxHeight, '204px');
+
+      // Fallback when ChromeOverlay is absent: 280 - 44 - 24 - 8 = 204px
+      delete win.ChromeOverlay;
+      helpMenu.style.maxHeight = '';
+      ctx.positionHelpMenu();
+      assert.strictEqual(helpMenu.style.maxHeight, '204px', 'positionHelpMenu falls back to window.innerHeight and #status-bar');
+
+      // Closing clears inline maxHeight
+      ctx.closeHelpMenu(false);
+      assert.strictEqual(helpMenu.classList.contains('hidden'), true);
+      assert.strictEqual(helpMenu.style.maxHeight, '', 'closeHelpMenu clears inline maxHeight');
+    }
+
+    console.log('PASS: positionHeaderOverflowMenu and positionHelpMenu clamp maxHeight with fallback and clear inline style on close');
   }
 
   console.log('\nAll status bar controls tests PASSED!');
