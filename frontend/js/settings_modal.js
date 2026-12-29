@@ -1530,23 +1530,24 @@
     const ensureModelList = () => win.ModelList ? Promise.resolve() : loadScript('js/model_list.js?v=1.0.1');
     const settingValue = (id) => { const el = doc.getElementById(id); return el ? el.value.trim() : ''; };
     const textEndpoint = () => ({ baseUrl: settingValue('cfg-base-url'), apiKey: settingValue('cfg-api-key') });
+    const borrowKey = (baseUrl, groups) => (typeof borrowedApiKey === 'function' ? borrowedApiKey(baseUrl, groups) : '');
     const visionEndpoint = () => {
       const baseUrl = settingValue('cfg-vision-base-url') || GEMINI_BASE;
-      return { baseUrl, apiKey: settingValue('cfg-vision-api-key') || borrowedApiKey(baseUrl, [textEndpoint()]) };
+      return { baseUrl, apiKey: settingValue('cfg-vision-api-key') || borrowKey(baseUrl, [textEndpoint()]) };
     };
     const imageEndpoint = () => ({
       baseUrl: GEMINI_BASE,
-      apiKey: settingValue('cfg-image-api-key') || borrowedApiKey(GEMINI_BASE, [visionEndpoint(), textEndpoint()])
+      apiKey: settingValue('cfg-image-api-key') || borrowKey(GEMINI_BASE, [visionEndpoint(), textEndpoint()])
     });
     const semanticEndpoint = () => ({ baseUrl: settingValue('cfg-semantic-base-url') || 'http://localhost:11434', apiKey: settingValue('cfg-semantic-api-key') });
-    const fastEndpoint = () => ({
-      baseUrl: settingValue('cfg-fast-url') || settingValue('cfg-base-url'),
-      apiKey: settingValue('cfg-fast-key') || settingValue('cfg-api-key')
-    });
-    const thinkingEndpoint = () => ({
-      baseUrl: settingValue('cfg-thinking-url') || settingValue('cfg-base-url'),
-      apiKey: settingValue('cfg-thinking-key') || settingValue('cfg-api-key')
-    });
+    const fastEndpoint = () => {
+      const baseUrl = settingValue('cfg-fast-url') || settingValue('cfg-base-url');
+      return { baseUrl, apiKey: settingValue('cfg-fast-key') || borrowKey(baseUrl, [textEndpoint()]) };
+    };
+    const thinkingEndpoint = () => {
+      const baseUrl = settingValue('cfg-thinking-url') || settingValue('cfg-base-url');
+      return { baseUrl, apiKey: settingValue('cfg-thinking-key') || borrowKey(baseUrl, [textEndpoint()]) };
+    };
     const syncTierPresetSuggestionsOnFocus = (providerSelectId, urlInputId, datalistId) => {
       const sel = doc.getElementById(providerSelectId);
       const urlEl = urlInputId ? doc.getElementById(urlInputId) : null;
