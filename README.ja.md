@@ -3,69 +3,103 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/youshinh/syki?style=flat-square&color=71717a&labelColor=3f3f46" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-71717a?style=flat-square&labelColor=3f3f46" alt="Platform: Windows | macOS">
+  <a href="https://github.com/youshinh/syki/releases/latest"><img src="https://img.shields.io/github/v/release/youshinh/syki?style=flat-square&color=2563eb&labelColor=3f3f46&label=download" alt="最新版をダウンロード"></a>
 </p>
 
-Windows & macOS 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbsp;[English](README.md)
-
 <p align="center">
-  <img src="img/poster_icon.gif?v=3" width="500" alt="syki">
-  <img src="img/poster_spec.svg" width="500" alt="syki primitives">
+  <strong>オフライン・ローカル AI 対応の超軽量・即起動 Markdown スクラッチパッド。</strong><br>
+  まずは普通に <code>.md</code> で書き、必要なときだけローカルモデルで補完・PII マスク・図解変換が使えます。 &nbsp;[English](README.md)
 </p>
 
 <p align="center">
   <a href="https://youtu.be/Oflt-sd5Lps">
-    <img src="img/video_thumb_ja.png" width="836" alt="syki 紹介動画を見る">
+    <img src="img/video_thumb_ja.png" width="720" alt="syki 紹介動画を見る">
   </a>
 </p>
 
 ---
 
-### なぜ syki か
+### できること
 
-- **ロックインゼロ:** プレーンな `.md` ファイル — 保管庫ではなく「膜」。
-- **高速:** Warm ~300 ms、復帰 ~10 ms、解放待機 ~1 MB（Windows）。
-- **拡張可能:** Rust コア、`user.css`、`plugins/`。
+- **即起動:** Warm ~300 ms、復帰 ~10 ms、解放待機 ~1 MB（Windows）。
+- **ローカルで文章補完:** Ghost Text の候補を `Tab` で確定。完全オフラインで動作。
+- **機密メモも安心:** ローカル PII フィルタ（`syki-filter`）とオフライン GGUF/ONNX。クラウド送信は必須ではありません。
+- **ロックインゼロ:** プレーンな `.md` ファイル。`user.css` と `plugins/` で自由に拡張可能。
 
 <p align="center">
-  <img src="img/startup_race.gif" width="288" alt="syki 起動時間比較アニメーション">
+  <img src="img/ghost-inline-completion-demo.gif" width="700" alt="Ghost Text インライン補完デモ">
 </p>
+
+<p align="center">
+  <img src="img/startup-speed-race.gif" width="720" alt="syki 起動時間比較アニメーション">
+</p>
+
+<p align="center">
+  <img src="img/ctrl-l-ai-bar-demo.gif" width="720" alt="Ctrl+L ローカル AI バー操作デモ">
+</p>
+
+<details>
+<summary>さらにデモを見る（PII マスク・コンセプト）</summary>
+
+<p align="center">
+  <img src="img/pii-masking-demo.gif" width="720" alt="syki-filter ローカル PII マスクデモ">
+</p>
+
+<p align="center">
+  <img src="img/poster_icon.gif?v=3" width="680" alt="syki">
+</p>
+
+<p align="center">
+  <img src="img/poster_spec.svg" width="720" alt="syki primitives">
+</p>
+</details>
+
+### 他のツールとの違い
+
+| | syki | Obsidian / Notion | 普通のメモ帳 | クラウド AI エディタ |
+| :--- | :--- | :--- | :--- | :--- |
+| **起動と待機** | ~300 ms / 待機 ~1 MB | 重め（保管庫前提） | 即起動 | 重め / ブラウザ |
+| **ローカル AI** | 必要なときだけオフライン追加 | プラグイン次第 | なし | クラウド中心 |
+| **プライバシー** | `.md` + ローカル PII フィルタ | ローカル / クラウド | ローカル | 外部送信あり |
+| **向いている用途** | 思いつき・下書き・議事録・開発メモ | 長期の知識管理 | 単純なメモ | 重厚なクラウド作業 |
 
 ---
 
 ### クイックスタート
 
-[Releases](https://github.com/youshinh/syki/releases/latest) からダウンロードして起動。
+**[最新版を Releases からダウンロード](https://github.com/youshinh/syki/releases/latest)** — モデルを入れなくても即起動します。ローカル AI 機能は必要なときだけアプリ内から追加できます。
+
+**Windows**
+1. `syki-v<ver>-windows-x64.zip` をダウンロードして解凍します。
+2. `syki.exe` を実行します。
+
+**macOS (Apple Silicon)**
+1. `syki-v<ver>-macos-arm64.zip` をダウンロード・解凍し、`syki.app` を `/Applications` に移動します（ソースビルド: `bash scripts/build_mac.sh`）。
+2. 配布中の macOS 版は ad-hoc 署名のみで Apple の公証（notarization）が未対応です。ブラウザ経由でダウンロードした際に「“syki.app”は壊れているため開けません。ゴミ箱に入れる必要があります。」と表示された場合は、初回のみ以下を実行してください。
+   ```bash
+   xattr -cr /Applications/syki.app
+   open /Applications/syki.app
+   ```
+- ローカル STT（**`Haas-ja`** / `speech.cpp` Metal）は `nyosegawa/speech.cpp` が必要（任意: `brew install ffmpeg`）。
+- Windows 固有機能（グローバルホットキーポップアップ、システムトレイ常駐、WASAPI 会議録音）は未対応。
+
+**最初の 30 秒で試す**
+1. `syki` を起動して Markdown でそのまま書き始めます。
+2. （任意）設定から `syki-ghost` を追加し、`Tab` でインライン補完を試します。
+3. （任意）必要に応じて `syki-filter`（PII マスク）や `syki-diagram`（図解変換）を追加します。
 
 <details>
-<summary>Windows</summary>
+<summary>ダウンロードファイルの検証（SHA-256 / attestation）</summary>
 
-`syki-v<ver>-windows-x64.zip` を解凍し、`syki.exe` を実行。
-
+**Windows**
 ```powershell
-# SHA-256 検証
 Get-FileHash .\syki-v<ver>-windows-x64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
 ```
-</details>
 
-<details>
-<summary>macOS (Apple Silicon)</summary>
-
-`syki-v<ver>-macos-arm64.zip` を解凍し、`syki.app` を `/Applications` に移動してから起動します（ソースビルド: `bash scripts/build_mac.sh`）。
-
-> **注意:** 配布中の macOS 版は ad-hoc 署名のみで Apple の公証（notarization）が未対応です。ブラウザ経由でダウンロードした際に「“syki.app”は壊れているため開けません。ゴミ箱に入れる必要があります。」と表示された場合は、ターミナルで以下のコマンドを初回のみ実行してから起動してください（別の場所に置いた場合はパスを読み替えてください）。
->
-> ```bash
-> xattr -cr /Applications/syki.app
-> open /Applications/syki.app
-> ```
-
-- ローカル STT（**`Haas-ja`** / `speech.cpp` Metal）は `nyosegawa/speech.cpp` が必要（任意: `brew install ffmpeg`）。
-- Windows 固有機能（グローバルホットキーポップアップ、システムトレイ常駐、WASAPI 会議録音）は未対応。
-
+**macOS**
 ```bash
-# SHA-256 検証
 shasum -a 256 -c SHA256SUMS-macos-arm64.txt
 gh attestation verify syki-v<ver>-macos-arm64.zip --repo youshinh/syki
 ```
@@ -73,7 +107,7 @@ gh attestation verify syki-v<ver>-macos-arm64.zip --repo youshinh/syki
 
 ---
 
-### ローカルモデル
+### ローカルモデル（任意）
 
 オフライン GGUF / ONNX · SHA-256 検証 · 待機時 0 MB。
 
@@ -89,7 +123,7 @@ gh attestation verify syki-v<ver>-macos-arm64.zip --repo youshinh/syki
 <sub><sup>*</sup> 定型のメール・電話・API キー等はルール層（正規表現）が高速処理し、`syki-filter` は人名・組織名・住所・文脈依存 ID の抽出に専念します。</sub>
 
 <p align="center">
-  <img src="img/routing-ja.svg" width="440" alt="syki ルーティング">
+  <img src="img/routing-ja.svg" width="560" alt="syki ルーティング">
 </p>
 
 ---
