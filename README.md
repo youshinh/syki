@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>Instant, featherweight Markdown scratchpad with optional offline local AI.</strong><br>
-  Write first, keep plain <code>.md</code> files, and let local models handle autocomplete, PII filtering, and diagrams. &nbsp;[日本語](README.ja.md)
+  Write first, keep plain <code>.md</code> files, and let local models handle autocomplete, PII filtering, and diagrams. &nbsp;<a href="README.ja.md">日本語</a>
 </p>
 
 <p align="center">

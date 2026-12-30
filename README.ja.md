@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>オフライン・ローカル AI 対応の超軽量・即起動 Markdown スクラッチパッド。</strong><br>
-  まずは普通に <code>.md</code> で書き、必要なときだけローカルモデルで補完・PII マスク・図解変換が使えます。 &nbsp;[English](README.md)
+  まずは普通に <code>.md</code> で書き、必要なときだけローカルモデルで補完・PII マスク・図解変換が使えます。 &nbsp;<a href="README.md">English</a>
 </p>
 
 <p align="center">
