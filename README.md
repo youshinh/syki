@@ -34,10 +34,6 @@
 - **Keep sensitive notes private:** Local PII filtering (`syki-filter`) and offline GGUF/ONNX models — no mandatory cloud.
 - **Own your files:** Plain `.md` files with zero lock-in. Extend with `user.css` and `plugins/`.
 
-<p align="center">
-  <img src="img/startup-speed-race.gif" width="720" alt="syki startup time comparison animation">
-</p>
-
 ### How it compares
 
 | | syki | Obsidian / Notion | Plain Notepad | Cloud AI Editors |
