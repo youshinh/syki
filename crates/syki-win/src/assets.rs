@@ -622,7 +622,8 @@ mod tests {
         assert!(
             resolve_static_asset("/js/deferred_rpc.js").is_none()
                 && resolve_static_asset("/js/deferred_llm_bars.js").is_none()
-                && resolve_static_asset("/js/deferred_settings_help.js").is_none(),
+                && resolve_static_asset("/js/deferred_settings_help.js").is_none()
+                && resolve_static_asset("/js/deferred_quick_pick.js").is_none(),
             "deferred non-boot scripts must be folded into /__boot_deferred.js, not duplicated standalone"
         );
         let ja_locale = resolve_static_asset("/js/i18n_ja.js")

@@ -245,6 +245,7 @@ function testBuildRsAndIndexHtmlAlignment() {
     'js/deferred_llm_bars.js',
     'js/deferred_settings_help.js',
     'js/deferred_rpc.js',
+    'js/deferred_quick_pick.js',
   ]) {
     assert.ok(deferredList.includes(`"${script}"`), `DEFERRED_BOOT_JS in build.rs must include ${script}`);
   }
@@ -253,6 +254,7 @@ function testBuildRsAndIndexHtmlAlignment() {
     'js/deferred_llm_bars.js',
     'js/deferred_settings_help.js',
     'js/deferred_rpc.js',
+    'js/deferred_quick_pick.js',
   ]) {
     assert.match(
       indexHtml,
@@ -1314,6 +1316,7 @@ function testDeferredHostStateBridgeContract() {
     { name: 'deferred_llm_bars.js', src: deferredLlmSrc },
     { name: 'deferred_settings_help.js', src: fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'deferred_settings_help.js'), 'utf8') },
     { name: 'deferred_rpc.js', src: deferredRpcSrc },
+    { name: 'deferred_quick_pick.js', src: fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'deferred_quick_pick.js'), 'utf8') },
   ];
 
   const missingGetters = [];

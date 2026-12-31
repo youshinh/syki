@@ -155,6 +155,7 @@ const DEFERRED_BOOT_MODULE_SCRIPTS = [
   'js/deferred_llm_bars.js',
   'js/deferred_settings_help.js',
   'js/deferred_rpc.js',
+  'js/deferred_quick_pick.js',
 ];
 
 const indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');

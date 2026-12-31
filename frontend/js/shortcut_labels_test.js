@@ -13,6 +13,7 @@ const ChromeLayout = require('./chrome_layout.js');
 console.log('=== shortcut_labels (app.js) ===');
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const QP_SRC = fs.readFileSync(path.join(__dirname, 'deferred_quick_pick.js'), 'utf8');
 const I18N = loadI18n(__dirname);
 
 function extractConstObject(src, name) {
@@ -41,8 +42,11 @@ const STRIP_LABEL_SRC = extractFunctionSource(APP_SRC, 'function stripShortcutFr
 const FORMAT_TITLE_SRC = extractFunctionSource(APP_SRC, 'function formatTitleWithShortcut(');
 const FORMAT_TOGGLE_PREVIEW_SRC = extractFunctionSource(APP_SRC, 'function formatTogglePreviewTitle(');
 const FORMAT_SCRAPS_PLACEHOLDER_SRC = extractFunctionSource(APP_SRC, 'function formatScrapsSearchPlaceholder(');
-const BASIC_PALETTE_SRC = extractFunctionSource(APP_SRC, 'function basicPaletteCommands(');
-const OPEN_QUICK_PICK_SRC = extractFunctionSource(APP_SRC, 'async function openQuickPick(');
+const BASIC_PALETTE_SRC = extractFunctionSource(QP_SRC, 'function basicPaletteCommands(');
+const OPEN_QUICK_PICK_SRC = extractFunctionSource(QP_SRC, 'async function openQuickPick(')
+  .replace(/\bS\.workspaceNotes\b/g, 'workspaceNotes')
+  .replace(/\bS\.recentFiles\b/g, 'recentFiles')
+  .replace(/\bS\.isPreviewMode\b/g, 'isPreviewMode');
 const TOGGLE_PREVIEW_SRC = extractFunctionSource(APP_SRC, 'async function togglePreview(');
 
 function createShortcutHarness({ isMac = false, lang = 'en', shortcutOverrides = {} } = {}) {
@@ -179,6 +183,7 @@ function createShortcutHarness({ isMac = false, lang = 'en', shortcutOverrides =
     resultBlockPaletteCommands: () => [],
     markdownFormatPaletteCommands: () => [],
     voiceInputPaletteDesc: () => '',
+    _qpIcon: (b) => b,
     pathKey: (p) => String(p || ''),
     renderQuickPickList() {},
     resetQuickPickSessionCache() {},

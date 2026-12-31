@@ -10,15 +10,18 @@ const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 console.log('=== quick_pick (app.js) ===');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'deferred_quick_pick.js'), 'utf8');
 
 function extractQuickPickSlice(src) {
   const startMarker = '  // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---';
-  const endMarker = '  // --- Find & Replace & Navigation ---';
+  const endMarker = '    return { openQuickPick, closeQuickPick };';
   const start = src.indexOf(startMarker);
   const end = src.indexOf(endMarker);
-  assert.ok(start !== -1 && end > start, 'Expected Quick Pick section in frontend/js/app.js');
-  return src.slice(start, end);
+  assert.ok(start !== -1 && end > start, 'Expected Quick Pick section in frontend/js/deferred_quick_pick.js');
+  return src.slice(start, end)
+    .replace(/\bS\.workspaceNotes\b/g, 'workspaceNotes')
+    .replace(/\bS\.recentFiles\b/g, 'recentFiles')
+    .replace(/\bS\.isPreviewMode\b/g, 'isPreviewMode');
 }
 
 function makeFakeElement(tag, id = '', classes = []) {
