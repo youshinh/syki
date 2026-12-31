@@ -1514,6 +1514,17 @@
 
     _lcCoords(line, col, lineText) {
       const cw = this._getContentWidth();
+      if (
+        cw > 0 &&
+        this._isMonospace &&
+        this._charWidth > 0 &&
+        lineText.length * this._charWidth <= cw &&
+        isPureAsciiNoTab(lineText)
+      ) {
+        let x = col * this._charWidth;
+        if (x > cw) x = cw;
+        return { top: _round(this._padTop + this._lineTopPx(line)), left: _round(this._padLeft + x) };
+      }
       const slices = this._getLineWrapSlices(lineText, cw);
       const wrapRow = this._colToWrapRow(slices, col);
       const prefix = lineText.slice(slices[wrapRow].start, col);
