@@ -209,6 +209,13 @@
     '<line x1="12" y1="15" x2="12" y2="3"/>' +
     '</svg>';
 
+  const EDIT_ICON =
+    '<svg class="mermaid-header-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M12 20h9"/>' +
+    '<path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/>' +
+    '</svg>';
+
   let activePopoverClose = null;
   let popoverSeq = 0;
   let captionSeq = 0;
@@ -778,6 +785,19 @@
       anchor.appendChild(styleBtn);
       anchor.appendChild(popover);
       actionsRow.appendChild(anchor);
+    }
+
+    if (opts.onEdit) {
+      actionsRow.appendChild(
+        buildHeaderButton(
+          doc,
+          'mermaid-edit-btn',
+          EDIT_ICON,
+          opts.editLabel || 'Edit',
+          opts.editTitle || 'Edit this diagram with a natural-language instruction',
+          function () { opts.onEdit(); }
+        )
+      );
     }
 
     if (opts.onCopy) {

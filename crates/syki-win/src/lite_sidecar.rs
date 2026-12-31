@@ -22,11 +22,11 @@ use syki_core::local_models::{
 pub use syki_core::local_models::{
     is_small_model_id, model_filename_candidates, resolve_download_spec,
     ModelDownloadSpec as LiteModelDownloadSpec, DIAGRAM_DEFAULT_CTX, DIAGRAM_HF_REPO_BASE,
-    DIAGRAM_MODEL_FILE, DIAGRAM_MODEL_SHA256, DIAGRAM_MODEL_SIZE, LITE_DEFAULT_CTX,
-    LITE_HF_REPO_BASE, LITE_V3_MODEL_FILE, LITE_V3_MODEL_SHA256, LITE_V3_MODEL_SIZE,
-    LITE_V4_MODEL_FILE, LITE_V4_MODEL_SHA256, LITE_V4_MODEL_SIZE, LITE_V5_MODEL_FILE,
-    LITE_V5_MODEL_SHA256, LITE_V5_MODEL_SIZE, LITE_V6_MODEL_FILE, LITE_V6_MODEL_SHA256,
-    LITE_V6_MODEL_SIZE, LITE_V7_MINI_MODEL_FILE, LITE_V7_MINI_MODEL_SHA256,
+    DIAGRAM_MODEL_FILE, DIAGRAM_MODEL_SHA256, DIAGRAM_MODEL_SIZE, DIAGRAM_V2_LEGACY_MODEL_FILE,
+    LITE_DEFAULT_CTX, LITE_HF_REPO_BASE, LITE_V3_MODEL_FILE, LITE_V3_MODEL_SHA256,
+    LITE_V3_MODEL_SIZE, LITE_V4_MODEL_FILE, LITE_V4_MODEL_SHA256, LITE_V4_MODEL_SIZE,
+    LITE_V5_MODEL_FILE, LITE_V5_MODEL_SHA256, LITE_V5_MODEL_SIZE, LITE_V6_MODEL_FILE,
+    LITE_V6_MODEL_SHA256, LITE_V6_MODEL_SIZE, LITE_V7_MINI_MODEL_FILE, LITE_V7_MINI_MODEL_SHA256,
     LITE_V7_MINI_MODEL_SIZE, LITE_V7_MODEL_FILE, LITE_V7_MODEL_SHA256, LITE_V7_MODEL_SIZE,
     LITE_V8_2_MODEL_FILE, LITE_V8_2_MODEL_SHA256, LITE_V8_2_MODEL_SIZE, LITE_V8_4_MODEL_FILE,
     LITE_V8_4_MODEL_SHA256, LITE_V8_4_MODEL_SIZE, LITE_V8_MINI_MODEL_FILE,
@@ -363,16 +363,19 @@ pub fn cancel_lite_install() {
     INSTALL_STATE.cancel();
 }
 
-/// Removes the managed local `syki-diagram` GGUF model file from app-owned directories under `data_dir`.
+/// Removes managed local `syki-diagram` GGUF model files (v3 and legacy v2) from app-owned
+/// directories under `data_dir`.
 /// Deletes `<data_dir>/runtime` only when no other managed local AI model remains installed.
 pub fn remove_diagram(data_dir: &Path) -> Result<(), String> {
     DIAGRAM_SIDECAR.stop();
-    for candidate in [
-        data_dir.join("models").join(DIAGRAM_MODEL_FILE),
-        data_dir.join(DIAGRAM_MODEL_FILE),
-    ] {
-        if candidate.is_file() {
-            std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
+    for filename in [DIAGRAM_MODEL_FILE, DIAGRAM_V2_LEGACY_MODEL_FILE] {
+        for candidate in [
+            data_dir.join("models").join(filename),
+            data_dir.join(filename),
+        ] {
+            if candidate.is_file() {
+                std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
+            }
         }
     }
     model_installer::cleanup_runtime_if_unused(data_dir)?;
@@ -498,6 +501,18 @@ pub fn install_lite_async(
                 }
             }
 
+            // Reclaim disk space from legacy v2 diagram GGUF after v3 is present.
+            if is_diagram_model_id(&model) {
+                for legacy in [
+                    ctx.dir().join(DIAGRAM_V2_LEGACY_MODEL_FILE),
+                    data_dir.join(DIAGRAM_V2_LEGACY_MODEL_FILE),
+                ] {
+                    if legacy.is_file() {
+                        let _ = std::fs::remove_file(&legacy);
+                    }
+                }
+            }
+
             ctx.emit("done", "completed", 1, 1, spec.filename);
         },
     );
@@ -555,11 +570,12 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-ngl", "0"]));
         assert!(args.contains(&"--skip-chat-parsing".to_string()));
         assert!(args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(args.windows(2).any(|w| w == ["--reasoning-budget", "0"]));
         assert!(args
             .windows(2)
             .any(|w| w == ["--chat-template-kwargs", r#"{"enable_thinking":false}"#]));
 
-        let diag_model = Path::new("C:/models/syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf");
+        let diag_model = Path::new("C:/models/syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf");
         let diag_opts = lite_server_command_options(diag_model, runtime);
         let diag_cmd = build_llama_server_command(runtime, diag_model, 19999, &diag_opts);
         let diag_args: Vec<String> = diag_cmd
@@ -568,6 +584,9 @@ mod tests {
             .collect();
         assert!(diag_args.windows(2).any(|w| w == ["-c", "4096"]));
         assert!(diag_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(diag_args
+            .windows(2)
+            .any(|w| w == ["--reasoning-budget", "0"]));
         assert!(diag_args
             .windows(2)
             .any(|w| w == ["--chat-template-kwargs", r#"{"enable_thinking":false}"#]));
@@ -1383,6 +1402,11 @@ mod tests {
         .unwrap();
         std::fs::write(models_dir.join(LITE_V5_MODEL_FILE), b"lite-gguf").unwrap();
         std::fs::write(models_dir.join(DIAGRAM_MODEL_FILE), b"diagram-gguf").unwrap();
+        std::fs::write(
+            models_dir.join(DIAGRAM_V2_LEGACY_MODEL_FILE),
+            b"diagram-v2-legacy-gguf",
+        )
+        .unwrap();
 
         // Removing decision leaves runtime intact in <data_dir>/runtime for lite, diagram, and ghost.
         crate::decision::remove_decision(&data_dir).expect("remove_decision should succeed");
@@ -1408,8 +1432,10 @@ mod tests {
             Some(canonical_rt_bin)
         );
 
-        // Removing the last remaining model removes <data_dir>/runtime cleanly.
+        // Removing the last remaining model removes both v3 and legacy v2 files plus <data_dir>/runtime cleanly.
         remove_diagram(&data_dir).expect("remove_diagram should succeed");
+        assert!(!models_dir.join(DIAGRAM_MODEL_FILE).exists());
+        assert!(!models_dir.join(DIAGRAM_V2_LEGACY_MODEL_FILE).exists());
         assert!(
             !rt_dir.exists(),
             "<data_dir>/runtime must be removed once no managed local AI model remains"

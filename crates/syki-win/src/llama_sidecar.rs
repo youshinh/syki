@@ -79,6 +79,8 @@ fn append_llama_server_flags(
     if opts.reasoning_off {
         args.push("--reasoning".to_string());
         args.push("off".to_string());
+        args.push("--reasoning-budget".to_string());
+        args.push("0".to_string());
     } else if opts.reasoning_auto {
         args.push("--reasoning".to_string());
         args.push("auto".to_string());
@@ -1026,7 +1028,7 @@ mod tests {
         let sidecar_bg = Arc::clone(&sidecar);
         let switch_handle = std::thread::spawn(move || {
             sidecar_bg.ensure_running_with(
-                PathBuf::from("syki-diagram-v2.gguf"),
+                PathBuf::from("syki-diagram-v3.gguf"),
                 |_, _| {
                     switch_spawned_bg.store(true, Ordering::SeqCst);
                     spawn_dummy_child()
@@ -1479,6 +1481,8 @@ mod tests {
                 "--skip-chat-parsing",
                 "--reasoning",
                 "off",
+                "--reasoning-budget",
+                "0",
                 "--chat-template-kwargs",
                 r#"{"enable_thinking":false}"#,
                 "--alias",

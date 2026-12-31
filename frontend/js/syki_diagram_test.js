@@ -884,12 +884,12 @@ const SD = require('./syki_diagram.js');
   await api.startDiagramInstallFromAskBar();
   assert.equal(diagProgress.classList.contains('hidden'), false, '#diagram-local-progress must be visible while diagramDownloading');
   assert.equal(diagProgress.value, 0);
-  win.__onLiteInstall(sandbox.diagramInstallReqId, 'model', 'progress', 255 * 1024 * 1024, 510 * 1024 * 1024, 'syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf');
+  win.__onLiteInstall(sandbox.diagramInstallReqId, 'model', 'progress', 255 * 1024 * 1024, 510 * 1024 * 1024, 'syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf');
   assert.equal(diagProgress.value, 50);
   assert.equal(diagStatus.textContent, `${enDict.localStageModel} (50% — 255.0 MB / 510.0 MB)`);
   assert.equal(sandbox.inlinePromptDiagramStatus.textContent, diagStatus.textContent);
   assert.equal(sandbox.inlinePromptDiagramBar.value, 50);
-  win.__onLiteInstall(sandbox.diagramInstallReqId, 'done', 'completed', 510 * 1024 * 1024, 510 * 1024 * 1024, 'syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf');
+  win.__onLiteInstall(sandbox.diagramInstallReqId, 'done', 'completed', 510 * 1024 * 1024, 510 * 1024 * 1024, 'syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf');
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(diagProgress.classList.contains('hidden'), true, '#diagram-local-progress must hide on completion');
   assert.equal(diagProgress.value, 0);
@@ -1030,6 +1030,209 @@ const SD = require('./syki_diagram.js');
   assert.ok(SD.DEGRAM_MERMAID_SYSTEM_PROMPT.includes('Mermaid 11 diagram'), 'DEGRAM_MERMAID_SYSTEM_PROMPT must be exported from lazy syki_diagram.js');
   const mainAppSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
   assert.match(mainAppSrc, /window\.SykiDiagram\s*&&\s*window\.SykiDiagram\.DEGRAM_MERMAID_SYSTEM_PROMPT/);
+
+  // 13. v3 pinned model constants, unified system prompt, and Rust catalog parity
+  assert.equal(SD.SYKI_DIAGRAM_MODEL_FILE, 'syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf');
+  assert.equal(
+    SD.SYKI_DIAGRAM_MODEL_URL,
+    'https://huggingface.co/youshinh/syki-diagram/resolve/main/syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf'
+  );
+  assert.equal(
+    SD.SYKI_DIAGRAM_MODEL_SHA256,
+    '43eb2e5df91e722ecc9bd6b82159aec9059dbad79a2005ce6fe6c6a8527ef6b7'
+  );
+  assert.equal(SD.SYKI_DIAGRAM_MODEL_SIZE, 534701728);
+  assert.equal(
+    SD.SYKI_DIAGRAM_SYSTEM_PROMPT,
+    'あなたは文書構造化専用モデルです。入力文書の内容に応じた図・表、または指示に従って修正した図・表を、syki-dsl v1形式(@F/@S/@T/@C/@Q/@E/@M/@G/@B)のみで出力してください。説明文やコードフェンスは不要です。'
+  );
+  const rustCatalogSrc = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'crates', 'syki-core', 'src', 'local_models.rs'),
+    'utf8'
+  );
+  assert.ok(rustCatalogSrc.includes(SD.SYKI_DIAGRAM_MODEL_FILE), 'Rust local_models.rs must pin v3 filename');
+  assert.ok(rustCatalogSrc.includes(SD.SYKI_DIAGRAM_MODEL_SHA256), 'Rust local_models.rs must pin v3 SHA-256');
+
+  // 14. ADR-001 Edit prompt assembly & execution plan
+  const baseDsl = [
+    '@F 認証フロー',
+    '  入力 > 検証',
+    '  検証 > 完了'
+  ].join('\n');
+  const editPromptWithSource = SD.buildEditInput({
+    currentDsl: '```syki-dsl\n' + baseDsl + '\n```',
+    instruction: '二段階認証ステップを追加して',
+    sourceText: 'ユーザーはパスワード入力後に二段階認証を行う。'
+  });
+  assert.equal(
+    editPromptWithSource,
+    [
+      '[EDIT]',
+      '[CURRENT_DSL]',
+      baseDsl,
+      '[INSTRUCTION]',
+      '二段階認証ステップを追加して',
+      '[SOURCE]',
+      'ユーザーはパスワード入力後に二段階認証を行う。'
+    ].join('\n')
+  );
+
+  const editPromptNoSource = SD.buildEditInput({
+    currentDsl: baseDsl,
+    instruction: '完了をログイン成功にリネームして',
+    sourceText: '   '
+  });
+  assert.equal(
+    editPromptNoSource,
+    [
+      '[EDIT]',
+      '[CURRENT_DSL]',
+      baseDsl,
+      '[INSTRUCTION]',
+      '完了をログイン成功にリネームして'
+    ].join('\n')
+  );
+  assert.ok(!editPromptNoSource.includes('[SOURCE]'), '[SOURCE] section must be omitted when empty');
+
+  assert.equal(SD.buildEditExecutionPlan({ currentDsl: '', instruction: '修正' }).ok, false);
+  assert.equal(SD.buildEditExecutionPlan({ currentDsl: baseDsl, instruction: '   ' }).ok, false);
+
+  const editPlan = SD.buildEditExecutionPlan({
+    currentDsl: baseDsl,
+    instruction: 'エラー分岐を追加',
+    sourceText: '認証失敗時はエラーを返す',
+    flowDirection: 'LR'
+  });
+  assert.equal(editPlan.ok, true);
+  assert.equal(editPlan.mode, 'syki-diagram-edit');
+  assert.equal(editPlan.forced, true);
+  assert.equal(editPlan.cfg.provider, 'syki-diagram');
+  assert.equal(editPlan.cfg.baseUrl, 'syki-diagram://local');
+  assert.equal(editPlan.cfg.model, 'syki-diagram');
+  assert.equal(editPlan.cfg.temperature, 0.0);
+  assert.equal(editPlan.cfg.systemPrompt, SD.SYKI_DIAGRAM_SYSTEM_PROMPT);
+  assert.equal(editPlan.flowDirection, 'LR');
+  assert.ok(editPlan.prompt.startsWith('[EDIT]\n[CURRENT_DSL]\n'));
+
+  // 15. Fail-safe edit compilation, per-tab DSL store, and SykiDslStreamParser parity
+  const updatedDsl = [
+    '@F 認証フロー',
+    '  入力 > 検証',
+    '  検証 > ?有効か',
+    '  ?有効か > 完了 | OK',
+    '  ?有効か > エラー | NG'
+  ].join('\n');
+  const editOk = SD.compileEditOutput(updatedDsl, { previousDsl: baseDsl, flowDirection: 'TD' });
+  assert.equal(editOk.ok, true);
+  assert.equal(editOk.fallbackKept, false);
+  assert.equal(editOk.dsl, updatedDsl);
+  assert.equal(editOk.preservedDsl, updatedDsl);
+  assert.ok(editOk.markdown.includes('```mermaid'));
+
+  const editFail = SD.compileEditOutput('すみません、修正できませんでした。', { previousDsl: baseDsl });
+  assert.equal(editFail.ok, false);
+  assert.equal(editFail.fallbackKept, true);
+  assert.equal(editFail.dsl, baseDsl, 'original DSL must be preserved on compile error');
+  assert.equal(editFail.preservedDsl, baseDsl);
+  assert.equal(editFail.markdown, '');
+
+  SD.resetDiagramStore();
+  const initialCompiled = SD.compileOutput(baseDsl, { flowDirection: 'TD' });
+  assert.equal(initialCompiled.ok, true);
+  const stored = SD.rememberDiagramEntry('tab-edit-1', {
+    dsl: initialCompiled.dsl,
+    markdown: initialCompiled.markdown,
+    blocks: initialCompiled.blocks,
+    sourceText: '元ドキュメント本文'
+  });
+  assert.ok(stored && stored.id);
+  assert.equal(stored.title, '認証フロー');
+  assert.equal(stored.sourceText, '元ドキュメント本文');
+  const mermaidBlockSrc = initialCompiled.blocks[0].content;
+  assert.equal(SD.findDiagramByMermaid('tab-edit-1', mermaidBlockSrc).id, stored.id);
+  // Lookup still succeeds after preview direction rewrite (TD -> LR)
+  const rewrittenLr = mermaidBlockSrc.replace('flowchart TD', 'flowchart LR');
+  assert.equal(SD.findDiagramByMermaid('tab-edit-1', rewrittenLr).id, stored.id);
+  assert.equal(SD.findDiagramByMarkdown('tab-edit-1', initialCompiled.markdown).id, stored.id);
+
+  // In-place update preserves original sourceText when omitted
+  const storedAfterEdit = SD.rememberDiagramEntry('tab-edit-1', {
+    id: stored.id,
+    dsl: editOk.dsl,
+    markdown: editOk.markdown,
+    blocks: editOk.blocks
+  });
+  assert.equal(storedAfterEdit.id, stored.id);
+  assert.equal(storedAfterEdit.dsl, updatedDsl);
+  assert.equal(storedAfterEdit.sourceText, '元ドキュメント本文');
+  SD.clearDiagramEntries('tab-edit-1');
+  assert.equal(SD.getDiagramEntry('tab-edit-1', stored.id), null);
+
+  // SykiDslStreamParser parity with syki-diagram v3 ref
+  assert.equal(typeof Compiler.SykiDslStreamParser, 'function');
+  const streamedBlocks = [];
+  const streamParser = new Compiler.SykiDslStreamParser((b) => streamedBlocks.push(b));
+  streamParser.pushChunk('@F ストリーム図\n  A > B\n@B ');
+  streamParser.pushChunk('比較表\n  項目 | 値\n  速度 | 高速');
+  streamParser.flush();
+  assert.equal(streamedBlocks.length, 2);
+  assert.equal(streamedBlocks[0].kind, 'F');
+  assert.equal(streamedBlocks[1].kind, 'B');
+
+  // 16. Wiring contract: Edit mode hooks exist in deferred_llm_bars.js, app.js, deferred_preview.js, deferred_settings_help.js
+  assert.match(llmSrc, /prepareDiagramTask\(/);
+  assert.match(llmSrc, /finalizeDiagramResult\(/);
+  assert.match(mainAppSrc, /attachEditAction/);
+  assert.match(appSrc, /sykiDiagramEditPlaceholder/);
+  assert.match(appSrc, /sykiDiagramEditScopeHint/);
+  const previewSrc = fs.readFileSync(path.join(__dirname, 'deferred_preview.js'), 'utf8');
+  assert.match(previewSrc, /buildMermaidCardActions\(container,\s*diagramCode,\s*tabObj\s*&&\s*tabObj\.id\)/);
+
+  // Test prepareDiagramTask & finalizeDiagramResult directly (in-place update + fail-safe preservation)
+  SD.resetDiagramStore();
+  const genRes = SD.finalizeDiagramResult({
+    tabId: 'tab-rt-1',
+    rawOutput: baseDsl,
+    isEdit: false,
+    sourceText: '元テキスト',
+    flowDirection: 'TD'
+  });
+  assert.equal(genRes.ok, true);
+  const trackedRt = SD.findDiagramByMarkdown('tab-rt-1', genRes.markdown);
+  assert.ok(trackedRt && trackedRt.id);
+  const prepEdit = SD.prepareDiagramTask({
+    tabId: 'tab-rt-1',
+    ctx: { diagramEdit: trackedRt },
+    rawInstruction: 'エラー分岐を追加',
+    liveText: '前文\n\n' + genRes.markdown + '\n\n後文',
+    flowDirection: 'TD'
+  });
+  assert.equal(prepEdit.ok, true);
+  assert.equal(prepEdit.isEdit, true);
+  assert.ok(prepEdit.replaceRange && prepEdit.cancelReplacement === genRes.markdown);
+  const failEdit = SD.finalizeDiagramResult({
+    tabId: 'tab-rt-1',
+    rawOutput: 'invalid output without dsl',
+    isEdit: true,
+    entryId: trackedRt.id,
+    previousDsl: trackedRt.dsl,
+    sourceText: trackedRt.sourceText,
+    flowDirection: 'TD'
+  });
+  assert.equal(failEdit.ok, false);
+  assert.equal(SD.getDiagramEntry('tab-rt-1', trackedRt.id).dsl, baseDsl, 'stored DSL unchanged on edit error');
+  const okEdit = SD.finalizeDiagramResult({
+    tabId: 'tab-rt-1',
+    rawOutput: updatedDsl,
+    isEdit: true,
+    entryId: trackedRt.id,
+    previousDsl: trackedRt.dsl,
+    sourceText: trackedRt.sourceText,
+    flowDirection: 'TD'
+  });
+  assert.equal(okEdit.ok, true);
+  assert.equal(SD.getDiagramEntry('tab-rt-1', trackedRt.id).dsl, updatedDsl);
+  assert.equal(SD.getDiagramEntry('tab-rt-1', trackedRt.id).sourceText, '元テキスト');
 
   console.log('syki_diagram tests passed');
 })().catch((err) => {

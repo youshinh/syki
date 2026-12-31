@@ -359,6 +359,35 @@ function createMermaidTestDom() {
   const seqGroups = seqDom.container.querySelector('.mermaid-style-popover').querySelectorAll('.mermaid-style-group');
   assert.strictEqual(seqGroups.length, 2, 'non-flowchart omits Flow group');
 
+  // Optional Edit action button in card header (shown only when onEdit is passed)
+  const domNoEdit = makeFakeDom();
+  MT.decorate(domNoEdit.container, 'light', 'Diagram style options', null, 'paper', {
+    styleLabel: 'Style',
+    surface: 'light',
+    bgStyle: 'light',
+    onSelectSurface: () => {}
+  });
+  assert.strictEqual(domNoEdit.container.querySelector('.mermaid-edit-btn'), null, 'omit edit button when onEdit is absent');
+
+  const domWithEdit = makeFakeDom();
+  let editClicks = 0;
+  MT.decorate(domWithEdit.container, 'light', 'Diagram style options', null, 'paper', {
+    styleLabel: 'Style',
+    surface: 'light',
+    bgStyle: 'light',
+    onSelectSurface: () => {},
+    editLabel: 'Edit',
+    editTitle: 'Edit this diagram with a natural-language instruction',
+    onEdit: () => { editClicks++; }
+  });
+  const editBtn = domWithEdit.container.querySelector('.mermaid-edit-btn');
+  assert.ok(editBtn, 'render .mermaid-edit-btn when onEdit is provided');
+  assert.strictEqual(editBtn.title, 'Edit this diagram with a natural-language instruction');
+  const editLabelEl = editBtn.querySelector('.mermaid-header-btn-label');
+  assert.strictEqual(editLabelEl && editLabelEl.textContent, 'Edit', 'edit button includes visible label');
+  editBtn.dispatch('click', { stopPropagation() {} });
+  assert.strictEqual(editClicks, 1, 'clicking .mermaid-edit-btn invokes onEdit');
+
   MT.decorate(null, 'dark', 't', () => {}); // must not throw
 })();
 

@@ -774,6 +774,7 @@
       persistRestore: typeof o.persistRestore === 'string' ? o.persistRestore : undefined,
       isTask: true,
       isSykiDiagram: !!o.isSykiDiagram,
+      diagramMeta: o.diagramMeta || null,
       llmCfg: o.llmCfg || null,
       injectedNerves: Array.isArray(o.injectedNerves) ? o.injectedNerves : [],
       nerveVersion: o.nerveVersion !== undefined ? o.nerveVersion : null,
@@ -1533,10 +1534,10 @@
       cleanedResult = stripMarkdownCodeFences(cleanedResult);
     } else if (reqInfo.isSykiDiagram && !errorText) {
       let diagramCompileOk = true;
-      if (window.SykiDiagram && typeof window.SykiDiagram.compileOutput === 'function') {
-        const compiled = window.SykiDiagram.compileOutput(cleanedResult, {
-          flowDirection: S.config.general && S.config.general.mermaidFlowDirection
-        });
+      const sd = window.SykiDiagram;
+      if (sd && typeof sd.compileOutput === 'function') {
+        const fd = S.config.general && S.config.general.mermaidFlowDirection;
+        const compiled = sd.finalizeDiagramResult ? sd.finalizeDiagramResult(reqInfo, cleanedResult, fd) : sd.compileOutput(cleanedResult, { flowDirection: fd });
         if (!compiled || !compiled.ok) {
           diagramCompileOk = false;
           const warnings = Array.isArray(compiled && compiled.warnings) && compiled.warnings.length > 0
@@ -1796,6 +1797,7 @@
   }
 
   function refreshAskContext(ctx, tab) {
+    if (ctx.diagramEdit) return true;
     const editor = editorForTab(tab.id);
     const current = editor ? editor.value : (tab.content || '');
     const old = ctx.textAtOpen;
@@ -1974,7 +1976,7 @@
       }
     }
     let keptText = null;
-    if (isAskBarOpen() && !o.tabId && !o.target && !o.onSubmit) {
+    if (isAskBarOpen() && !o.tabId && !o.target && !o.onSubmit && !o.diagramEdit) {
       const held = S.currentInlinePromptContext;
       if (!held || held.onSubmit || !askBarOutdated(held, isRewrite ? 'rewrite' : 'ask')) { S.inlinePromptInput.focus(); return; }
       keptText = S.inlinePromptInput.value;
@@ -1993,11 +1995,12 @@
       ? { kind: o.target.kind || 'selection', text: o.target.text, start: Number.isFinite(o.target.start) ? o.target.start : start, end: Number.isFinite(o.target.end) ? o.target.end : end }
       : resolveAskTarget(text, start, end);
     if (isRewrite && (target.kind === 'note' || target.kind === 'none')) { showMessage(t('aiCorrectionNoText'), 3000); return; }
+    const diagramEdit = !isRewrite && !o.onSubmit && o.diagramEdit?.dsl ? o.diagramEdit : null;
     S.currentInlinePromptContext = {
       tabId: curTab.id, target, insertPos: askInsertPos(text, target, end), textAtOpen: text,
       targetRaw: text.substring(target.start, target.end), caret: end, seenStart: start, seenEnd: end,
       recordInstruction: !!o.recordInstruction, onSubmit: typeof o.onSubmit === 'function' ? o.onSubmit : null,
-      mode: isRewrite ? 'rewrite' : 'ask', diagramMode: !isRewrite && !o.onSubmit && !!o.diagramMode
+      mode: isRewrite ? 'rewrite' : 'ask', diagramMode: !isRewrite && !o.onSubmit && (!!o.diagramMode || !!diagramEdit), diagramEdit
     };
     if (S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden') && !isCliFilterRunning && !isAiCliGenerating) closeCliFilterBar();
     if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
@@ -2016,10 +2019,14 @@
     setInlinePromptError(null);
     setInlinePromptConsent(false);
     const draft = askDraft; askDraft = null;
-    const draftFits = !!draft && !o.onSubmit && !o.target && draft.tabId === curTab.id && draft.mode === (isRewrite ? 'rewrite' : 'ask') && Date.now() - draft.at < ASK_DRAFT_MS;
+    const draftFits = !!draft && !o.onSubmit && !o.target && !diagramEdit && draft.tabId === curTab.id && draft.mode === (isRewrite ? 'rewrite' : 'ask') && Date.now() - draft.at < ASK_DRAFT_MS;
     S.inlinePromptInput.value = keptText !== null ? keptText : (draftFits ? draft.text : '');
     if (S.inlinePromptInput.value) S.askBarFade?.markTyped?.();
-    if (S.inlinePromptTarget) { S.inlinePromptTarget.textContent = askTargetLabel(target); S.inlinePromptTarget.title = target.text.length > 300 ? target.text.substring(0, 300) + '...' : target.text; }
+    if (S.inlinePromptTarget) {
+      const tip = diagramEdit ? diagramEdit.dsl : target.text;
+      S.inlinePromptTarget.textContent = diagramEdit ? (diagramEdit.title ? t('sykiDiagramEditTargetNamed', { title: diagramEdit.title }) : t('sykiDiagramEditTarget')) : askTargetLabel(target);
+      S.inlinePromptTarget.title = tip.length > 300 ? tip.substring(0, 300) + '...' : tip;
+    }
     if (S.inlinePromptHint) S.inlinePromptHint.textContent = t(isRewrite ? 'rewriteKeysHint' : (o.recordInstruction ? 'askRecordHint' : 'askKeysHint'));
     syncInlinePromptDiagramState();
     if (S.currentInlinePromptContext.diagramMode && S.diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') {
@@ -2492,7 +2499,7 @@
     const reopenOpts = sameText
       ? { tabId: f.tabId, target: target, mode: f.mode === 'rewrite' ? 'rewrite' : undefined }
       : {};
-    if (f.diagramMode && f.mode !== 'rewrite') reopenOpts.diagramMode = true;
+    if ((f.diagramMode || f.diagramEdit) && f.mode !== 'rewrite') { reopenOpts.diagramMode = true; if (f.diagramEdit) reopenOpts.diagramEdit = f.diagramEdit; }
     const applyFailure = () => {
       if (!isAskBarOpen()) {
         showMessage(askFailureToast(f, failure), 7000, { important: true });
@@ -2927,29 +2934,18 @@
     const shortInstruction = displayInstruction ? displayInstruction.substring(0, 20) : (S.config.general && S.config.general.language === 'ja' ? '処理中' : 'Processing');
     const anchorLabel = `[${uniqueAnchorLabel(curTab.id, t('aiGeneratingAnchor', { instruction: shortInstruction }))}]`;
     const onOwnLine = ctx.target.kind === 'note' || ctx.target.kind === 'none';
-    const anchorText = onOwnLine ? `${anchorLabel}\n` : `\n\n${anchorLabel}\n`;
-    const wrapResult = onOwnLine ? (answer) => `${answer}\n` : (answer) => `\n\n${answer}\n`;
+    let anchorText = onOwnLine ? `${anchorLabel}\n` : `\n\n${anchorLabel}\n`;
+    let wrapResult = onOwnLine ? (answer) => `${answer}\n` : (answer) => `\n\n${answer}\n`;
     const wrapError = (message) => wrapResult(`[${t('llmError')}${message}]`);
     const wantsSykiDiagram = forceSykiDiagram || (isDiagramRoute && Boolean(S.config && S.config.general && S.config.general.sykiDiagramEnabled === true));
     if (wantsSykiDiagram && S.diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') await checkDiagramModelInstalled();
     const useSykiDiagram = wantsSykiDiagram && S.diagramModelInstalled === true;
-    let askPromptToSend = finalPrompt;
-    let askCfgToSend = null;
-    let askPiiMappings = [];
-    let askPiiSummary = null;
-    let askInjectedNerves = [];
-    let askNerveVersion = null;
-    let askSlotName = '';
+    const editor = editorForTab(curTab.id), liveBeforeEdit = editor ? editor.value : (curTab.content || '');
+    let askPromptToSend = finalPrompt, askCfgToSend = null, askPiiMappings = [], askPiiSummary = null, askInjectedNerves = [], askNerveVersion = null, askSlotName = '', diagTask = null;
     if (useSykiDiagram && window.SykiDiagram) {
-      const plan = window.SykiDiagram.buildExecutionPlan({
-        enabled: true,
-        targetText,
-        instruction: forceSykiDiagram ? rawInstruction : '',
-        flowDirection: S.config.general && S.config.general.mermaidFlowDirection
-      });
-      askPromptToSend = plan.prompt;
-      askCfgToSend = plan.cfg;
-      askSlotName = 'syki-diagram';
+      diagTask = window.SykiDiagram.prepareDiagramTask({ tabId: curTab.id, ctx, rawInstruction, targetText, liveText: liveBeforeEdit, flowDirection: S.config.general?.mermaidFlowDirection, forceSykiDiagram });
+      if (!diagTask.ok) { S.inlinePromptInput?.focus?.(); return; }
+      askPromptToSend = diagTask.prompt; askCfgToSend = diagTask.cfg; askSlotName = 'syki-diagram';
     } else {
       const routedAsk = await resolveRoutedTextModelAsync({
         inputText: targetText,
@@ -2988,59 +2984,34 @@
       askNerveVersion = nerveAppliedAsk.nerveVersion;
       askSlotName = nerveAppliedAsk.slot;
     }
-    const editor = editorForTab(curTab.id);
-    const baseline = { content: editor ? editor.value : (curTab.content || ''), dirty: !!curTab.isDirty };
+    const baseline = { content: liveBeforeEdit, dirty: !!curTab.isDirty };
+    const editRange = diagTask?.replaceRange, cancelReplacement = diagTask?.cancelReplacement || '';
+    if (editRange) { anchorText = anchorLabel; wrapResult = (a) => a; }
     if (editor) {
-      const insertPos = Math.min(ctx.insertPos, editor.value.length);
-      editor.setSelectionRange(insertPos, insertPos);
-      insertTextWithUndo(anchorText, editor, { transient: true });
-      curTab.content = editor.value;
+      if (editRange) insertTransientLlmAnchor(editor, curTab, editRange.start, editRange.end, anchorText);
+      else { const p = Math.min(ctx.insertPos, editor.value.length); editor.setSelectionRange(p, p); insertTextWithUndo(anchorText, editor, { transient: true }); curTab.content = editor.value; }
     } else {
-      const content = curTab.content || '';
-      const insertPos = Math.min(ctx.insertPos, content.length);
-      curTab.content = content.substring(0, insertPos) + anchorText + content.substring(insertPos);
-      if (tabUndoHistory && typeof tabUndoHistory.applyTransientEdit === 'function') {
-        if (tabUndoHistory.getLastText(curTab.id) === undefined) tabUndoHistory.syncBaseline(curTab.id, content);
-        tabUndoHistory.applyTransientEdit(curTab.id, insertPos, 0, anchorText);
-      }
+      const s = editRange ? editRange.start : Math.min(ctx.insertPos, liveBeforeEdit.length), e = editRange ? editRange.end : s;
+      curTab.content = liveBeforeEdit.substring(0, s) + anchorText + liveBeforeEdit.substring(e);
+      if (tabUndoHistory?.applyTransientEdit) { if (tabUndoHistory.getLastText(curTab.id) === undefined) tabUndoHistory.syncBaseline(curTab.id, liveBeforeEdit); tabUndoHistory.applyTransientEdit(curTab.id, s, e - s, anchorText); }
     }
     curTab.isDirty = true;
     renderTabs();
-    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else if (editor) {
-      updateLineNumbers();
-    }
+    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else if (editor) updateLineNumbers();
     updateStatusBar();
     closeInlinePromptBar();
     let landedDiagramText = null;
     const isRoutedDiagram = !!(routedIntentMeta && routedIntentMeta.route === 'diagram');
+    const diagEdit = diagTask?.isEdit ? diagTask.editEntry : null;
     const askReqId = await startLlmTask({
-      tabId: curTab.id,
-      prompt: askPromptToSend,
-      piiMappings: askPiiMappings,
-      piiSummary: askPiiSummary,
-      llmCfg: askCfgToSend,
+      tabId: curTab.id, prompt: askPromptToSend, piiMappings: askPiiMappings, piiSummary: askPiiSummary, llmCfg: askCfgToSend,
       isSykiDiagram: useSykiDiagram,
-      anchorText: anchorText,
-      label: instruction || targetText,
-      injectedNerves: askInjectedNerves,
-      nerveVersion: askNerveVersion,
-      slot: askSlotName,
-      wrapResult: wrapResult,
-      wrapError: wrapError,
-      restoreOnError: true,
-      keepInteractiveToast: isRoutedDiagram,
+      diagramMeta: diagTask ? { isEdit: diagTask.isEdit, entryId: diagEdit?.id, previousDsl: diagEdit?.dsl, sourceText: diagTask.sourceText } : null,
+      anchorText, label: instruction || targetText, injectedNerves: askInjectedNerves, nerveVersion: askNerveVersion, slot: askSlotName,
+      wrapResult, wrapError, cancelReplacement, restoreOnError: true, keepInteractiveToast: isRoutedDiagram,
       onResultApplied: isRoutedDiagram ? (text) => { landedDiagramText = text; } : undefined,
-      baseline: baseline,
-      persistRestore: '',
-      onFailure: (errorText) => showAskFailure({
-        tabId: curTab.id,
-        mode: 'ask',
-        target: ctx.target,
-        instruction: rawInstruction,
-        errorText: errorText,
-        diagramMode: useSykiDiagram,
-        llmCfg: askCfgToSend
-      }),
+      baseline, persistRestore: cancelReplacement,
+      onFailure: (errorText) => showAskFailure({ tabId: curTab.id, mode: 'ask', target: ctx.target, instruction: rawInstruction, errorText, diagramMode: useSykiDiagram, diagramEdit: diagEdit, llmCfg: askCfgToSend }),
       onFinish: isDiagramRoute ? (status) => {
         if (status === 'completed' && curTab.id === S.activeTabId) {
           if (!S.isPreviewMode && !(S.isSplitMode && S.secondaryViewMode === 'preview' && S.secondaryTabId === curTab.id)) {

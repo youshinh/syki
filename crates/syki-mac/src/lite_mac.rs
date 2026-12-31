@@ -166,6 +166,8 @@ fn build_llama_server_args(model_path: &Path, port: u16) -> Vec<String> {
     if profile.reasoning_off {
         args.push("--reasoning".to_string());
         args.push("off".to_string());
+        args.push("--reasoning-budget".to_string());
+        args.push("0".to_string());
     } else if profile.reasoning_auto {
         args.push("--reasoning".to_string());
         args.push("auto".to_string());
@@ -1571,6 +1573,22 @@ mod tests {
         assert!(lite_args.windows(2).any(|w| w == ["-c", "2048"]));
         assert!(lite_args.windows(2).any(|w| w == ["--alias", "syki-lite"]));
         assert!(lite_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(lite_args
+            .windows(2)
+            .any(|w| w == ["--reasoning-budget", "0"]));
+
+        let diagram_args = build_llama_server_args(
+            Path::new("/tmp/syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf"),
+            18082,
+        );
+        assert!(diagram_args.windows(2).any(|w| w == ["-c", "4096"]));
+        assert!(diagram_args
+            .windows(2)
+            .any(|w| w == ["--alias", "syki-diagram"]));
+        assert!(diagram_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(diagram_args
+            .windows(2)
+            .any(|w| w == ["--reasoning-budget", "0"]));
     }
 
     #[test]
