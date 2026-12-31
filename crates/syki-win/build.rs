@@ -106,6 +106,7 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/deferred_settings_help.js",
     "js/deferred_rpc.js",
     "js/deferred_quick_pick.js",
+    "js/deferred_preview.js",
 ];
 
 const DEFERRED_BOOT_CSS: &[&str] = &[
