@@ -1294,7 +1294,7 @@ pub fn transcribe_cached_file_outcome_with_config(
         }
     };
 
-    if delete_on_success && (outcome.is_success() || outcome.no_speech) {
+    if delete_on_success && outcome.is_success() {
         let _ = std::fs::remove_file(&confined);
         let kept = confined.with_extension("kept");
         if kept.exists() {
@@ -1374,7 +1374,7 @@ pub fn transcribe_audio_async(
                             Err(e) if is_no_speech_error(&e) => TranscriptionOutcome::no_speech(e),
                             Err(e) => TranscriptionOutcome::failure(e),
                         };
-                        if !out.is_success() && !out.no_speech {
+                        if !out.is_success() {
                             guard.disarm();
                             if p.is_file() {
                                 out.cache_path = p.to_string_lossy().into_owned();
@@ -1387,7 +1387,7 @@ pub fn transcribe_audio_async(
             }
         } else {
             let mut out = transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg);
-            if !out.is_success() && !out.no_speech && !no_cache {
+            if !out.is_success() && !no_cache {
                 if let Ok(p) = save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
                     if p.is_file() {
                         out.cache_path = p.to_string_lossy().into_owned();
@@ -1404,7 +1404,7 @@ pub fn transcribe_audio_async(
             outcome.refine_err = refined.refine_err;
             outcome.refine_applied = refined.refine_applied;
         }
-        if no_cache || outcome.is_success() || outcome.no_speech {
+        if no_cache || outcome.is_success() {
             outcome.cache_path.clear();
         }
         emit_rpc_event(
@@ -2452,7 +2452,11 @@ mod tests {
         let vr = partial_outcome.to_voice_result_payload("mac-partial", "");
         assert_eq!(vr["text"], json!("前半テキスト"));
         assert_eq!(vr["failedChunks"], json!([1]));
-        assert_eq!(vr["cachePath"], json!(cached.to_string_lossy().as_ref()));
+        let expected_cache = resolve_confined_voice_cache_path(&dir, &cached).unwrap();
+        assert_eq!(
+            vr["cachePath"],
+            json!(expected_cache.to_string_lossy().as_ref())
+        );
 
         // 2. transcribe_cached_file_outcome_json forwards partial=true and failedChunks=[1].
         let (json_base, json_reqs, json_handle) = spawn_chunk_server(2, true);
