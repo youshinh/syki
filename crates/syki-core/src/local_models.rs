@@ -69,9 +69,10 @@ pub const SMALL_V5_MODEL_SHA256: &str =
     "abadfd1f63bf607b6844acbea71be5f33c7a88e84dec4f1e8882edfde792371d";
 pub const SMALL_V5_MODEL_SIZE: u64 = 5_304_886_080;
 
-pub const DIAGRAM_MODEL_FILE: &str = "syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf";
+pub const DIAGRAM_V2_LEGACY_MODEL_FILE: &str = "syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf";
+pub const DIAGRAM_MODEL_FILE: &str = "syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf";
 pub const DIAGRAM_MODEL_SHA256: &str =
-    "9a39c981d56bfa6233a101c170a04290a5cef1ce7f46a321c6e5f777fa4542cc";
+    "43eb2e5df91e722ecc9bd6b82159aec9059dbad79a2005ce6fe6c6a8527ef6b7";
 pub const DIAGRAM_MODEL_SIZE: u64 = 534_701_728;
 
 pub const DECISION_MODEL_FILE: &str = "syki-decision-v2-16l-Q4_K_M.gguf";
@@ -864,22 +865,29 @@ mod tests {
 
         // Diagram alone does not count toward anyModelInstalled / installed
         let diag_only = LiteModelPaths {
-            diagram: Some(PathBuf::from(
-                "/tmp/syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf",
-            )),
+            diagram: Some(PathBuf::from(format!("/tmp/{DIAGRAM_MODEL_FILE}"))),
             ..LiteModelPaths::default()
         };
         let diag_status = build_lite_status_payload(&diag_only, true, false, false, true);
         assert_eq!(diag_status["diagramInstalled"], true);
         assert_eq!(
             diag_status["diagramPath"],
-            "/tmp/syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf"
+            format!("/tmp/{DIAGRAM_MODEL_FILE}")
         );
         assert_eq!(diag_status["anyModelInstalled"], false);
         assert_eq!(diag_status["installed"], false);
         assert_eq!(diag_status["running"], true);
         assert_eq!(diag_status["liteRunning"], false);
         assert_eq!(diag_status["diagramRunning"], true);
+
+        // Legacy v2 GGUF alone must not satisfy v3 diagramInstalled so users get upgraded to v3
+        let legacy_v2_only = LiteModelPaths::resolve_with(|id| match id {
+            "syki-diagram" => Some(PathBuf::from(format!(
+                "/models/{DIAGRAM_V2_LEGACY_MODEL_FILE}"
+            ))),
+            _ => None,
+        });
+        assert_eq!(legacy_v2_only.diagram, None);
 
         // v8.4 + v8.2 + runtime sets installed=true
         let ready_paths = LiteModelPaths::resolve_with(|id| match id {
@@ -905,5 +913,22 @@ mod tests {
         assert_eq!(ready["running"], true);
         assert_eq!(ready["liteRunning"], true);
         assert_eq!(ready["diagramRunning"], false);
+    }
+
+    #[test]
+    fn diagram_v3_constants_match_pinned_release() {
+        assert_eq!(
+            DIAGRAM_MODEL_FILE,
+            "syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf"
+        );
+        assert_eq!(
+            format!("{DIAGRAM_HF_REPO_BASE}/{DIAGRAM_MODEL_FILE}"),
+            "https://huggingface.co/youshinh/syki-diagram/resolve/main/syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf"
+        );
+        assert_eq!(
+            DIAGRAM_MODEL_SHA256,
+            "43eb2e5df91e722ecc9bd6b82159aec9059dbad79a2005ce6fe6c6a8527ef6b7"
+        );
+        assert_eq!(DIAGRAM_MODEL_SIZE, 534_701_728);
     }
 }

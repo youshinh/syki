@@ -861,16 +861,14 @@
     const isRewrite = ctx.mode === 'rewrite';
     const isCollectOnly = Boolean(ctx.onSubmit);
     const diagramActive = !isRewrite && !isCollectOnly && Boolean(ctx.diagramMode);
+    const isDiagramEdit = diagramActive && !!ctx.diagramEdit?.dsl;
     const llmReady = isLlmConfigured(false);
-
     if (S.inlinePromptDiagramScope) {
       S.inlinePromptDiagramScope.classList.toggle('hidden', !diagramActive);
+      if (diagramActive) S.inlinePromptDiagramScope.textContent = t(isDiagramEdit ? 'sykiDiagramEditScopeHint' : 'sykiDiagramScopeHint');
     }
-
     if (diagramActive) {
-      if (S.inlinePromptInput) {
-        S.inlinePromptInput.placeholder = t('sykiDiagramPromptPlaceholder');
-      }
+      if (S.inlinePromptInput) S.inlinePromptInput.placeholder = t(isDiagramEdit ? 'sykiDiagramEditPlaceholder' : 'sykiDiagramPromptPlaceholder');
       setInlinePromptSetupState(false);
       setInlinePromptChoiceState(false);
       const diagramReady = S.diagramModelInstalled === true && !S.diagramDownloading;
@@ -907,6 +905,7 @@
       if (!ctx || ctx.mode === 'rewrite' || ctx.onSubmit) return;
       ctx.diagramMode = !ctx.diagramMode;
       if (!ctx.diagramMode) {
+        ctx.diagramEdit = null;
         setInlineDiagramInstallUi({ active: false, statusText: '' });
       }
       syncInlinePromptDiagramState();

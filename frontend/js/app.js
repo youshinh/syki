@@ -1839,14 +1839,14 @@
     redrawAllMermaidPreviews();
   }
 
-  function buildMermaidCardActions(container, rawSrc) {
+  function buildMermaidCardActions(container, rawSrc, tabId) {
     const styleOpts = getMermaidStyleOpts();
     const srcDir = window.MermaidTone && window.MermaidTone.detectFlowDirection ? window.MermaidTone.detectFlowDirection(rawSrc) : null;
     const rawTone = config.general && config.general.mermaidTone;
     const activeSurface = window.MermaidTone && window.MermaidTone.resolveSurfaceSelection
       ? window.MermaidTone.resolveSurfaceSelection(rawTone, styleOpts.bgStyle)
       : styleOpts.bgStyle;
-    return {
+    const actions = {
       caption: t('mermaidCardCaption'),
       diagramLabel: t('mermaidDiagramLabel'),
       styleLabel: t('mermaidStyleBtn'),
@@ -1890,6 +1890,8 @@
       onSelectFlowDirection: setMermaidFlowDirection,
       scopeNote: t('mermaidStyleScopeNote')
     };
+    window.SykiDiagram?.attachEditAction?.(actions, tabId || activeTabId, rawSrc, openInlinePromptBar, t);
+    return actions;
   }
 
   // The SVG to export. Mermaid draws labels as HTML inside <foreignObject>; the webview marks a canvas that an SVG with a
@@ -3951,6 +3953,7 @@
       clearPendingLLMTimer(reqId);
       finishLlmTask(reqId, info, 'canceled');
     });
+    window.SykiDiagram?.clearDiagramEntries?.(tabId);
     updateLLMIndicator();
   }
 

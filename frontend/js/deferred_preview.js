@@ -455,7 +455,7 @@ function initDeferredPreview(H){
     }
     container.dataset.mermaidSrc = drawn;
     container.innerHTML = svg;
-    window.MermaidTone.decorate(container, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(container, diagramCode));
+    window.MermaidTone.decorate(container, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(container, diagramCode, tabObj && tabObj.id));
     restoreMermaidFocusIfPending(targetPane, cardIndex, container, paneFocusRestoreSeq);
     } catch (err) {
     removeMermaidLeftovers(id);

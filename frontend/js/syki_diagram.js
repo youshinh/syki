@@ -6,10 +6,16 @@
   const SYKI_DIAGRAM_PROVIDER = 'syki-diagram';
   const SYKI_DIAGRAM_BASE_URL = 'syki-diagram://local';
   const SYKI_DIAGRAM_MODEL = 'syki-diagram';
+  const SYKI_DIAGRAM_MODEL_FILE = 'syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf';
+  const SYKI_DIAGRAM_MODEL_URL =
+    'https://huggingface.co/youshinh/syki-diagram/resolve/main/syki-diagram-v3-qwen35-0.8b-Q4_K_M.gguf';
+  const SYKI_DIAGRAM_MODEL_SHA256 =
+    '43eb2e5df91e722ecc9bd6b82159aec9059dbad79a2005ce6fe6c6a8527ef6b7';
+  const SYKI_DIAGRAM_MODEL_SIZE = 534701728;
   const SYKI_DIAGRAM_TEMPERATURE = 0.0;
   const SYKI_DIAGRAM_MAX_TOKENS = 600;
   const SYKI_DIAGRAM_SYSTEM_PROMPT =
-    'あなたは文書構造化専用モデルです。入力文書の内容に応じて最適な図・表を1〜4個選び、syki-dsl v1形式(@F/@S/@T/@C/@Q/@E/@M/@G/@B)のみを出力してください。説明文やコードフェンスは不要です。';
+    'あなたは文書構造化専用モデルです。入力文書の内容に応じた図・表、または指示に従って修正した図・表を、syki-dsl v1形式(@F/@S/@T/@C/@Q/@E/@M/@G/@B)のみで出力してください。説明文やコードフェンスは不要です。';
 
   const DEGRAM_MERMAID_SYSTEM_PROMPT = `You are a Mermaid.js diagram expert and information architect. Convert the user's text into the most semantically fitting and accurate Mermaid 11 diagram.
 
@@ -170,6 +176,52 @@ OUTPUT FORMAT:
     return null;
   }
 
+  function buildEditInput(opts) {
+    const o = opts || {};
+    const currentDsl = stripDslFences(o.currentDsl);
+    const instruction = String(o.instruction || '').trim();
+    const sourceText = String(o.sourceText || '').trim();
+    const lines = [
+      '[EDIT]',
+      '[CURRENT_DSL]',
+      currentDsl,
+      '[INSTRUCTION]',
+      instruction
+    ];
+    if (sourceText) {
+      lines.push('[SOURCE]', sourceText);
+    }
+    return lines.join('\n');
+  }
+
+  /**
+   * Builds a local `syki-diagram` execution plan for ADR-001 Edit mode.
+   */
+  function buildEditExecutionPlan(opts) {
+    const o = opts || {};
+    const currentDsl = stripDslFences(o.currentDsl);
+    const instruction = String(o.instruction || '').trim();
+    if (!currentDsl) {
+      return { ok: false, reason: 'missing_current_dsl' };
+    }
+    if (!instruction) {
+      return { ok: false, reason: 'missing_instruction' };
+    }
+    return {
+      ok: true,
+      mode: 'syki-diagram-edit',
+      forced: true,
+      cfg: buildForcedConfig(o.cfgOverrides),
+      prompt: buildEditInput({
+        currentDsl,
+        instruction,
+        sourceText: o.sourceText
+      }),
+      currentDsl,
+      flowDirection: normalizeFlowDirection(o.flowDirection)
+    };
+  }
+
   /**
    * Compiles raw `syki-diagram` (syki-dsl v1) output into valid Markdown containing
    * ```mermaid``` diagram blocks and Markdown tables.
@@ -178,7 +230,7 @@ OUTPUT FORMAT:
     const opts = options || {};
     const cleaned = stripDslFences(rawOutput);
     if (!cleaned) {
-      return { ok: false, markdown: '', blocks: [], warnings: ['empty_output'] };
+      return { ok: false, dsl: '', markdown: '', blocks: [], warnings: ['empty_output'] };
     }
 
     const compiler = resolveCompiler(opts.compiler);
@@ -194,6 +246,7 @@ OUTPUT FORMAT:
       if (res && Array.isArray(res.blocks) && res.blocks.length > 0 && res.markdown) {
         return {
           ok: true,
+          dsl: cleaned,
           markdown: res.markdown.trim(),
           blocks: res.blocks,
           warnings: res.warnings || []
@@ -205,6 +258,7 @@ OUTPUT FORMAT:
     if (/```mermaid\b/i.test(cleaned)) {
       return {
         ok: true,
+        dsl: '',
         markdown: cleaned,
         blocks: [],
         warnings: ['passthrough_mermaid']
@@ -213,10 +267,253 @@ OUTPUT FORMAT:
 
     return {
       ok: false,
+      dsl: cleaned,
       markdown: cleaned,
       blocks: [],
       warnings: ['compile_no_blocks']
     };
+  }
+
+  /**
+   * Fail-safe compilation for Edit mode: preserves `previousDsl` when compilation fails.
+   */
+  function compileEditOutput(rawOutput, options) {
+    const opts = options || {};
+    const previousDsl = stripDslFences(opts.previousDsl);
+    const compiled = compileOutput(rawOutput, opts);
+    if (compiled && compiled.ok && compiled.dsl) {
+      return Object.assign({}, compiled, {
+        preservedDsl: compiled.dsl,
+        fallbackKept: false
+      });
+    }
+    return {
+      ok: false,
+      dsl: previousDsl,
+      preservedDsl: previousDsl,
+      fallbackKept: true,
+      markdown: '',
+      blocks: [],
+      warnings: (compiled && Array.isArray(compiled.warnings) && compiled.warnings.length > 0)
+        ? compiled.warnings
+        : ['edit_compile_failed']
+    };
+  }
+
+  const MAX_ENTRIES_PER_TAB = 20;
+  const _tabDiagramStore = new Map();
+  let _diagramEntrySeq = 0;
+
+  function normalizeMermaidLookupKey(src) {
+    let s = String(src || '').replace(/\r\n?/g, '\n').trim();
+    if (!s) return '';
+    s = s.replace(/^%%\{[\s\S]*?\}%%\s*\n?/, '');
+    s = s.replace(/^(flowchart|graph)\s+(?:TD|TB|LR|RL|BT)\b/i, '$1');
+    return s.replace(/[ \t]+$/gm, '').trim();
+  }
+
+  function extractMermaidSourcesFromBlocks(blocks, markdown) {
+    const sources = [];
+    if (Array.isArray(blocks)) {
+      blocks.forEach((b) => {
+        if (b && b.kind !== 'B' && typeof b.content === 'string' && b.content.trim()) {
+          sources.push(b.content.trim());
+        }
+      });
+    }
+    if (sources.length === 0 && typeof markdown === 'string') {
+      const re = /```mermaid\s*\r?\n([\s\S]*?)\r?\n```/gi;
+      let m;
+      while ((m = re.exec(markdown)) !== null) {
+        if (m[1] && m[1].trim()) sources.push(m[1].trim());
+      }
+    }
+    return sources;
+  }
+
+  function extractEntryTitle(blocks, dsl) {
+    if (Array.isArray(blocks)) {
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i] && typeof blocks[i].title === 'string' && blocks[i].title.trim()) {
+          return blocks[i].title.trim();
+        }
+      }
+    }
+    const m = /^@[FSTCQEMGB]\s+(.+)$/m.exec(String(dsl || ''));
+    return m ? m[1].trim() : '';
+  }
+
+  function rememberDiagramEntry(tabId, entry) {
+    if (!tabId || !entry || typeof entry !== 'object') return null;
+    const dsl = stripDslFences(entry.dsl);
+    const markdown = String(entry.markdown || '').trim();
+    if (!dsl || !markdown) return null;
+    const list = _tabDiagramStore.get(tabId) || [];
+    const existingIdx = entry.id ? list.findIndex((item) => item.id === entry.id) : -1;
+    const prev = existingIdx >= 0 ? list[existingIdx] : null;
+    const mermaidSources = extractMermaidSourcesFromBlocks(entry.blocks, markdown);
+    const mermaidKeys = mermaidSources.map(normalizeMermaidLookupKey).filter(Boolean);
+    const record = {
+      id: (prev && prev.id) || entry.id || ('diag_' + (++_diagramEntrySeq)),
+      tabId: String(tabId),
+      dsl,
+      markdown,
+      mermaidSources,
+      mermaidKeys,
+      title: entry.title || extractEntryTitle(entry.blocks, dsl) || (prev ? prev.title : ''),
+      sourceText: typeof entry.sourceText === 'string' && entry.sourceText.trim()
+        ? entry.sourceText.trim()
+        : (prev ? prev.sourceText : ''),
+      updatedAt: Date.now()
+    };
+    if (existingIdx >= 0) {
+      list.splice(existingIdx, 1);
+    }
+    list.unshift(record);
+    if (list.length > MAX_ENTRIES_PER_TAB) list.length = MAX_ENTRIES_PER_TAB;
+    _tabDiagramStore.set(tabId, list);
+    return record;
+  }
+
+  function getDiagramEntry(tabId, id) {
+    if (!tabId || !id) return null;
+    const list = _tabDiagramStore.get(tabId);
+    if (!list) return null;
+    return list.find((item) => item.id === id) || null;
+  }
+
+  function findDiagramByMermaid(tabId, mermaidSrc) {
+    if (!tabId || !mermaidSrc) return null;
+    const list = _tabDiagramStore.get(tabId);
+    if (!list || list.length === 0) return null;
+    const trimmed = String(mermaidSrc).replace(/\r\n?/g, '\n').trim();
+    const key = normalizeMermaidLookupKey(trimmed);
+    if (!key) return null;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (item.mermaidSources.some((s) => s === trimmed) || item.mermaidKeys.some((k) => k === key)) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  function findDiagramByMarkdown(tabId, text) {
+    if (!tabId || !text) return null;
+    const list = _tabDiagramStore.get(tabId);
+    if (!list || list.length === 0) return null;
+    const trimmed = String(text).replace(/\r\n?/g, '\n').trim();
+    if (!trimmed) return null;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      const normalizedMd = item.markdown.replace(/\r\n?/g, '\n').trim();
+      if (normalizedMd === trimmed) return item;
+    }
+    return null;
+  }
+
+  function clearDiagramEntries(tabId) {
+    if (!tabId) return;
+    _tabDiagramStore.delete(tabId);
+  }
+
+  function resetDiagramStore() {
+    _tabDiagramStore.clear();
+    _diagramEntrySeq = 0;
+  }
+
+  function attachEditAction(actions, tabId, rawSrc, openBarFn, tFn) {
+    if (!actions || !tabId || typeof openBarFn !== 'function' || typeof tFn !== 'function') return actions;
+    const tracked = findDiagramByMermaid(tabId, rawSrc);
+    if (!tracked) return actions;
+    actions.editLabel = tFn('sykiDiagramEditBtn');
+    actions.editTitle = tFn('sykiDiagramEditBtnTitle');
+    actions.onEdit = () => openBarFn({ tabId, diagramMode: true, diagramEdit: tracked });
+    return actions;
+  }
+
+  function prepareDiagramTask(opts) {
+    const o = opts || {};
+    const ctx = o.ctx || {};
+    const rawInstruction = String(o.rawInstruction || '').trim();
+    let editEntry = (ctx.diagramEdit && ctx.diagramEdit.dsl) ? ctx.diagramEdit : null;
+    if (!editEntry && ctx.target && ctx.target.kind === 'selection' && rawInstruction) {
+      editEntry = findDiagramByMarkdown(o.tabId, ctx.target.text);
+    }
+    if (editEntry) {
+      if (!rawInstruction) return { ok: false, needFocus: true };
+      const editPlan = buildEditExecutionPlan({
+        currentDsl: editEntry.dsl,
+        instruction: rawInstruction,
+        sourceText: editEntry.sourceText || '',
+        flowDirection: o.flowDirection
+      });
+      if (!editPlan || !editPlan.ok) return { ok: false, needFocus: true };
+      const liveText = String(o.liveText || '');
+      let replaceRange = null;
+      let cancelReplacement = '';
+      if (editEntry.markdown) {
+        const matchIdx = liveText.indexOf(editEntry.markdown);
+        if (matchIdx !== -1) {
+          replaceRange = { start: matchIdx, end: matchIdx + editEntry.markdown.length };
+          cancelReplacement = editEntry.markdown;
+        }
+      }
+      return {
+        ok: true,
+        isEdit: true,
+        editEntry,
+        prompt: editPlan.prompt,
+        cfg: editPlan.cfg,
+        sourceText: editEntry.sourceText || '',
+        replaceRange,
+        cancelReplacement
+      };
+    }
+    const plan = buildExecutionPlan({
+      enabled: true,
+      targetText: o.targetText,
+      instruction: o.forceSykiDiagram ? rawInstruction : '',
+      flowDirection: o.flowDirection
+    });
+    return {
+      ok: true,
+      isEdit: false,
+      editEntry: null,
+      prompt: plan.prompt,
+      cfg: plan.cfg,
+      sourceText: o.targetText || '',
+      replaceRange: null,
+      cancelReplacement: ''
+    };
+  }
+
+  function finalizeDiagramResult(opts, rawOutputArg, flowDirectionArg) {
+    const dm = (opts && opts.diagramMeta) || {};
+    const o = typeof rawOutputArg === 'string' ? {
+      tabId: opts && opts.tabId,
+      rawOutput: rawOutputArg,
+      isEdit: !!dm.isEdit,
+      entryId: dm.entryId,
+      previousDsl: dm.previousDsl,
+      sourceText: dm.sourceText,
+      flowDirection: flowDirectionArg
+    } : (opts || {});
+    const compileOpts = { flowDirection: o.flowDirection };
+    const compiled = o.isEdit
+      ? compileEditOutput(o.rawOutput, Object.assign({ previousDsl: o.previousDsl }, compileOpts))
+      : compileOutput(o.rawOutput, compileOpts);
+    if (!compiled || !compiled.ok) return compiled;
+    if (compiled.dsl && o.tabId) {
+      rememberDiagramEntry(o.tabId, {
+        id: o.entryId || undefined,
+        dsl: compiled.dsl,
+        markdown: compiled.markdown,
+        blocks: compiled.blocks,
+        sourceText: o.sourceText || ''
+      });
+    }
+    return compiled;
   }
 
   function detectFlowDirection(mermaidSrc) {
@@ -227,6 +524,10 @@ OUTPUT FORMAT:
     SYKI_DIAGRAM_PROVIDER,
     SYKI_DIAGRAM_BASE_URL,
     SYKI_DIAGRAM_MODEL,
+    SYKI_DIAGRAM_MODEL_FILE,
+    SYKI_DIAGRAM_MODEL_URL,
+    SYKI_DIAGRAM_MODEL_SHA256,
+    SYKI_DIAGRAM_MODEL_SIZE,
     SYKI_DIAGRAM_TEMPERATURE,
     SYKI_DIAGRAM_MAX_TOKENS,
     SYKI_DIAGRAM_SYSTEM_PROMPT,
@@ -237,8 +538,20 @@ OUTPUT FORMAT:
     buildForcedConfig,
     buildDiagramDocumentInput,
     buildExecutionPlan,
+    buildEditInput,
+    buildEditExecutionPlan,
     stripDslFences,
     compileOutput,
+    compileEditOutput,
+    rememberDiagramEntry,
+    getDiagramEntry,
+    findDiagramByMermaid,
+    findDiagramByMarkdown,
+    clearDiagramEntries,
+    resetDiagramStore,
+    attachEditAction,
+    prepareDiagramTask,
+    finalizeDiagramResult,
     detectFlowDirection
   };
 
