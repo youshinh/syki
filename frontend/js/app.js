@@ -19673,6 +19673,7 @@
     previewPaneTabId: _gs(() => previewPaneTabId, (v) => { previewPaneTabId = v; }),
     lastPrimaryPreviewRenderPromise: _gs(() => lastPrimaryPreviewRenderPromise, (v) => { lastPrimaryPreviewRenderPromise = v; }),
     lastSecondaryPreviewRenderPromise: _gs(() => lastSecondaryPreviewRenderPromise, (v) => { lastSecondaryPreviewRenderPromise = v; }),
+    secondaryPreviewPane: _gs(() => secondaryPreviewPane, (v) => { secondaryPreviewPane = v; }),
   });
   var deferredHost = {
     state: deferredHostState,
@@ -19718,7 +19719,7 @@
     uniqueAnchorLabel, unwrapFencedHtmlDocument, updateActionStatus, updateAskDestination, updateCheckAtStartup,
     updateLineNumbers, updatePaneFocusClasses, updateSecondaryLineNumbers, updateSecondaryPane, updateShortcutLabels,
     updateStatusBar, withNativeDialog,
-    HTML_LINK_ACTIVATION_MS, buildMermaidCardActions, clearMermaidFocusIfPending, clearPreviewFindHighlights, currentLook, ensureImageDrawLibrary, ensureMermaidLibraries, ensureRendererLibraries, ensureTablePreviewLibrary, invalidateSecondaryScrollAnchors, removeMermaidLeftovers, restoreMermaidFocusIfPending, secondaryPreviewPane, stripPreviewOnlyMarkdown, syncSecondaryPrintButton, trackOwnInput, writeCanvasPngToClipboard, htmlPreviewImgCache, PREVIEW_RESPONSIVE_CHAR_LIMIT,
+    HTML_LINK_ACTIVATION_MS, buildMermaidCardActions, clearMermaidFocusIfPending, clearPreviewFindHighlights, currentLook, ensureImageDrawLibrary, ensureMermaidLibraries, ensureRendererLibraries, ensureTablePreviewLibrary, invalidateSecondaryScrollAnchors, removeMermaidLeftovers, restoreMermaidFocusIfPending, stripPreviewOnlyMarkdown, syncSecondaryPrintButton, trackOwnInput, writeCanvasPngToClipboard, htmlPreviewImgCache, PREVIEW_RESPONSIVE_CHAR_LIMIT,
     convertSelectionToMermaid, copyAsRichText, escapeHtml, executeToggleComment, exportPlainText, formatShortcutForDisplay, generateImagePromptFromMermaid, getOutlineSourceContent, getQuickPickInput, getQuickPickList, getQuickPickModal, isMac, jumpToHeading, markdownFormatPaletteCommands, openAiModelsSettings, openAskBarWithPreset, openCommandBar, openFile, openFolder, openRecentFileEntry, openScrapsSearchModal, paletteDescWithShortcut, pathKey, renderMermaidToImage, reopenClosedTab, resultBlockPaletteCommands, saveActiveFile, toggleAgentPane, toggleFullscreen, triggerAICorrection, triggerVoiceToggle, voiceInputPaletteDesc,
   };
   if (typeof window !== 'undefined') {

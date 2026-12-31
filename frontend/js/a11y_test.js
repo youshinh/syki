@@ -5918,12 +5918,13 @@ console.log('a11y_test: all assertions passed');
 
       // Static contract checks for app.js, style.css, and preview.css
       const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const previewSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'deferred_preview.js'), 'utf8');
       const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
       const previewCssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'preview.css'), 'utf8');
-      assert.ok(!appSrc.includes('#html-preview-frame'), 'app.js must not query duplicate #html-preview-frame ID');
-      assert.ok(appSrc.includes('html-preview-frame-primary') && appSrc.includes('html-preview-frame-secondary'), 'app.js must assign pane-specific iframe IDs');
-      assert.ok(appSrc.includes("sandbox', 'allow-scripts allow-modals allow-forms'"), 'HTML preview iframe sandbox must remain unchanged');
-      assert.ok(appSrc.includes('enhancePreviewRoot(root, document)'), 'renderMarkdownContentTo must invoke enhancePreviewRoot on dirtyRoots');
+      assert.ok(!appSrc.includes('#html-preview-frame') && !previewSrc.includes('#html-preview-frame'), 'app.js/deferred_preview.js must not query duplicate #html-preview-frame ID');
+      assert.ok(previewSrc.includes('html-preview-frame-primary') && previewSrc.includes('html-preview-frame-secondary'), 'deferred_preview.js must assign pane-specific iframe IDs');
+      assert.ok(previewSrc.includes("sandbox', 'allow-scripts allow-modals allow-forms'"), 'HTML preview iframe sandbox must remain unchanged');
+      assert.ok(previewSrc.includes('enhancePreviewRoot(root, document)'), 'renderMarkdownContentTo must invoke enhancePreviewRoot on dirtyRoots');
       assert.match(previewCssSrc, /\.markdown-body pre:focus-visible\s*\{[^}]*outline:/, 'preview.css must define standalone .markdown-body pre:focus-visible outline');
       assert.match(previewCssSrc, /\.markdown-body pre\.mermaid-card \.mermaid-card-body:focus-visible\s*\{[^}]*outline:/, 'preview.css must define standalone .mermaid-card-body:focus-visible outline');
       console.log('PASS: Shared preview accessibility helper, iframe IDs/titles, and focus-visible CSS verified.');

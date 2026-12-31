@@ -575,7 +575,8 @@ function createMockDocument() {
   assert.ok(runReplaceMatch[0].includes('exitPreviewFindForReplace()'), 'runReplaceOperation routes through exitPreviewFindForReplace');
 
   // Verify renderPreview clears preview highlights
-  const renderPreviewMatch = appJs.match(/async function renderPreview\(\)[\s\S]*?\n  \}/);
+  const deferredPreviewJs = fs.readFileSync(path.join(repoRoot, 'frontend', 'js', 'deferred_preview.js'), 'utf8');
+  const renderPreviewMatch = deferredPreviewJs.match(/async function renderPreview\(\)[\s\S]*?\n  \}/);
   assert.ok(renderPreviewMatch && renderPreviewMatch[0].includes('clearPreviewFindHighlights()'), 'renderPreview clears preview highlights');
 }
 

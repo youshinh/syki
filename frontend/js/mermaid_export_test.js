@@ -6,7 +6,8 @@ const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const PREVIEW_SRC = fs.readFileSync(path.join(__dirname, 'deferred_preview.js'), 'utf8');
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8') + '\n' + PREVIEW_SRC;
 const I18N_SRC = [
   fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8'),
   fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8'),

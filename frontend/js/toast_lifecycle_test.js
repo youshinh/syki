@@ -462,10 +462,11 @@ test('ensureAgentBridge showToast wrapper forwards opts to showMessage', () => {
 });
 
 test('drawHelpers.showToast forwards ms and opts for important toasts and preserves 2500ms non-important default', () => {
-  const drawHelpersStart = appSrc.indexOf('          const drawHelpers = {');
-  const drawHelpersEnd = appSrc.indexOf('          };', drawHelpersStart);
-  assert.ok(drawHelpersStart > 0 && drawHelpersEnd > drawHelpersStart, 'should locate drawHelpers in app.js');
-  const drawHelpersBlock = appSrc.slice(drawHelpersStart, drawHelpersEnd);
+  const previewSrc = fs.readFileSync(path.join(__dirname, 'deferred_preview.js'), 'utf8');
+  const drawHelpersStart = previewSrc.indexOf('    const drawHelpers = {');
+  const drawHelpersEnd = previewSrc.indexOf('    };', drawHelpersStart);
+  assert.ok(drawHelpersStart > 0 && drawHelpersEnd > drawHelpersStart, 'should locate drawHelpers in deferred_preview.js');
+  const drawHelpersBlock = previewSrc.slice(drawHelpersStart, drawHelpersEnd);
   const drawToastMatch = drawHelpersBlock.match(/showToast:\s*\(msg,\s*ms,\s*opts\)\s*=>[^\n]+/);
   assert.ok(drawToastMatch, 'drawHelpers must define showToast wrapper accepting (msg, ms, opts)');
 

@@ -1214,7 +1214,8 @@ function extractFunction(src, headerRe) {
 
   // 9c. Heading outline & workspace search match line prefixes (EN & JA, consistent with lineCol)
   {
-    const buildHeadingsSrc = extractFunction(appSrc, /function\s+buildQuickPickHeadingItems\s*\(/);
+    const quickPickSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'deferred_quick_pick.js'), 'utf8');
+    const buildHeadingsSrc = extractFunction(quickPickSrc, /function\s+buildQuickPickHeadingItems\s*\(/);
     const searchSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'search_workbench.js'), 'utf8');
     assert.ok(
       searchSrc.includes("<span class=\"scraps-match-line\">${escapeHtml(t('lineNumberShort', { line: lines }))}</span>"),

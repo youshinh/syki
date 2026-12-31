@@ -4,7 +4,7 @@
 function initDeferredPreview(H){
   const S = H.state;
   const {
-    applyMermaidTone, editorEl, escapeHtml, getActiveTab, getNoteDir, getTab, previewPane, showMessage, syncTabContent, t, HTML_LINK_ACTIVATION_MS, buildMermaidCardActions, clearMermaidFocusIfPending, clearPreviewFindHighlights, currentLook, ensureImageDrawLibrary, ensureMermaidLibraries, ensureRendererLibraries, ensureTablePreviewLibrary, invalidateSecondaryScrollAnchors, removeMermaidLeftovers, restoreMermaidFocusIfPending, secondaryPreviewPane, stripPreviewOnlyMarkdown, syncSecondaryPrintButton, trackOwnInput, writeCanvasPngToClipboard, htmlPreviewImgCache, PREVIEW_RESPONSIVE_CHAR_LIMIT
+    applyMermaidTone, editorEl, escapeHtml, getActiveTab, getNoteDir, getTab, previewPane, showMessage, syncTabContent, t, HTML_LINK_ACTIVATION_MS, buildMermaidCardActions, clearMermaidFocusIfPending, clearPreviewFindHighlights, currentLook, ensureImageDrawLibrary, ensureMermaidLibraries, ensureRendererLibraries, ensureTablePreviewLibrary, invalidateSecondaryScrollAnchors, removeMermaidLeftovers, restoreMermaidFocusIfPending, stripPreviewOnlyMarkdown, syncSecondaryPrintButton, trackOwnInput, writeCanvasPngToClipboard, htmlPreviewImgCache, PREVIEW_RESPONSIVE_CHAR_LIMIT
     } = H;
   function decideHtmlPreviewLink(info) {
     if (!info || !info.fromFrame) return { ok: false, reason: 'source' };
@@ -139,7 +139,7 @@ function initDeferredPreview(H){
   function renderHtmlPreviewTo(rawHtml, targetPane, tabObj) {
     targetPane.classList.remove('table-mode');
     targetPane.classList.add('html-mode');
-    if (targetPane === secondaryPreviewPane) syncSecondaryPrintButton();
+    if (targetPane === S.secondaryPreviewPane) syncSecondaryPrintButton();
     trackOwnInput(); // see openExternalFromHtmlPreview: a page that starts running now must not ride on the input that opened it
     let frame = targetPane.querySelector('.html-preview-frame');
     const helperScript = `
@@ -177,7 +177,7 @@ function initDeferredPreview(H){
     } else {
     fullDoc = rawHtml + helperScript;
     }
-    const frameId = (targetPane === secondaryPreviewPane || targetPane.id === 'secondary-preview-pane')
+    const frameId = (targetPane === S.secondaryPreviewPane || targetPane.id === 'secondary-preview-pane')
     ? 'html-preview-frame-secondary'
     : 'html-preview-frame-primary';
     const noteTitle = (tabObj && typeof tabObj.title === 'string') ? tabObj.title.trim() : '';
@@ -275,7 +275,7 @@ function initDeferredPreview(H){
     }
     targetPane.classList.remove('html-mode');
     targetPane.classList.remove('table-mode');
-    if (targetPane === secondaryPreviewPane) syncSecondaryPrintButton();
+    if (targetPane === S.secondaryPreviewPane) syncSecondaryPrintButton();
     if (!S.mdInstance) {
     targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
     if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
@@ -497,7 +497,7 @@ function initDeferredPreview(H){
     const batchDirty = batchInfo && batchInfo.dirtyElements ? batchInfo.dirtyElements : [];
     const batchHeadings = !!(batchInfo && batchInfo.headingsChanged);
     enhanceRenderedBatch(batchDirty, batchHeadings, !!(batchInfo && batchInfo.done));
-    if (targetPane === secondaryPreviewPane) invalidateSecondaryScrollAnchors();
+    if (targetPane === S.secondaryPreviewPane) invalidateSecondaryScrollAnchors();
     }
     });
     dirtyRoots = result.dirtyElements;
@@ -523,7 +523,7 @@ function initDeferredPreview(H){
     }
     batchState.paneMermaidGen = targetPane._mermaidRenderGen || 0;
     enhanceRenderedBatch(dirtyRoots, shouldDeduplicateHeadings, !hasPendingChunks);
-    if (targetPane === secondaryPreviewPane) invalidateSecondaryScrollAnchors();
+    if (targetPane === S.secondaryPreviewPane) invalidateSecondaryScrollAnchors();
     let existingNotice = null;
     for (let i = targetPane.children.length - 1; i >= 0; i--) {
     if (targetPane.children[i].classList && targetPane.children[i].classList.contains('preview-large-notice')) {
@@ -603,7 +603,7 @@ function initDeferredPreview(H){
   }
   async function renderSecondaryPreview() {
     if (!S.isSplitMode || S.secondaryViewMode !== 'preview') return;
-    flushActiveImageDrawings(secondaryPreviewPane);
+    flushActiveImageDrawings(S.secondaryPreviewPane);
     const secTab = getTab(S.secondaryTabId) || getActiveTab();
     if (!secTab) return;
     if (typeof syncTabContent === 'function') syncTabContent(secTab);
@@ -612,13 +612,13 @@ function initDeferredPreview(H){
     if (isTableDocument(tabPath)) {
     await ensureTablePreviewLibrary();
     if (window.TablePreview) {
-    if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
-    window.TablePreview.renderTablePreview(secTab.content, secondaryPreviewPane, secTab);
+    if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(S.secondaryPreviewPane);
+    window.TablePreview.renderTablePreview(secTab.content, S.secondaryPreviewPane, secTab);
     return;
     }
     }
     await ensureRendererLibraries();
-    renderMarkdownContentTo(secTab.content, secondaryPreviewPane, secTab);
+    renderMarkdownContentTo(secTab.content, S.secondaryPreviewPane, secTab);
     })();
     S.lastSecondaryPreviewRenderPromise = renderTask;
     return renderTask;
