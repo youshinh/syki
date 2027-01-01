@@ -126,6 +126,48 @@ pub fn haas_v15_extra_args(model_id: &str, model_path: &Path, cfg: &Value) -> Ve
     args
 }
 
+/// Identifies Chibi ASR v2 from its catalog ID, standard GGUF filename, or `speech info` JSON sidecar.
+pub fn is_chibi_asr_v2_model(model_id: &str, model_path: &Path) -> bool {
+    if model_id.starts_with("chibi-asr-v2") {
+        return true;
+    }
+    let filename = model_path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if filename.contains("chibi-asr") && filename.contains("v2") {
+        return true;
+    }
+
+    let mut sidecar = model_path.as_os_str().to_os_string();
+    sidecar.push(".json");
+    let sidecar = PathBuf::from(sidecar);
+    const MAX_MODEL_INFO_BYTES: u64 = 64 * 1024;
+    let Ok(metadata) = std::fs::metadata(&sidecar) else {
+        return false;
+    };
+    if metadata.len() == 0 || metadata.len() > MAX_MODEL_INFO_BYTES {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(sidecar) else {
+        return false;
+    };
+    let Ok(info) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let has_chibi = ["architecture", "name", "basename"].iter().any(|key| {
+        info.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.to_ascii_lowercase().contains("chibi-asr"))
+    });
+    let has_v2 = ["architecture", "name", "version"].iter().any(|key| {
+        info.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.to_ascii_lowercase().contains("v2"))
+    });
+    has_chibi && has_v2
+}
+
 /// Builds the full `speech.cpp asr ...` CLI argument vector.
 ///
 /// Pass `device = Some("cpu")` on Windows or `device = None` on macOS (default Metal).
@@ -143,9 +185,14 @@ pub fn build_speech_cpp_args(
 
     let vad = speech_dir.join("silero-vad-309K-v6.2-F32.gguf");
     let has_vad = vad.is_file();
+    let is_chibi = is_chibi_asr_v2_model(model_id, model_path);
     if has_vad {
         args.push(OsString::from("--vad"));
         args.push(vad.into_os_string());
+    }
+    if is_chibi && !has_vad {
+        args.push(OsString::from("--decoding"));
+        args.push(OsString::from("greedy"));
     }
     if has_vad
         && cfg
@@ -649,6 +696,99 @@ mod tests {
                 .map(|s| s.to_string_lossy().into_owned())
                 .collect();
         assert!(!mac_args.contains(&"--device".to_string()));
+    }
+
+    #[test]
+    fn chibi_model_detection_handles_custom_paths_and_info_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let filename_model = dir.path().join("chibi-asr-25M-v2-Q8_0.gguf");
+        assert!(is_chibi_asr_v2_model("custom-path", &filename_model));
+
+        let metadata_model = dir.path().join("custom-local-model.gguf");
+        let mut sidecar = metadata_model.as_os_str().to_os_string();
+        sidecar.push(".json");
+        std::fs::write(
+            PathBuf::from(sidecar),
+            r#"{"architecture":"chibi-asr-v2","version":"v2"}"#,
+        )
+        .unwrap();
+        assert!(is_chibi_asr_v2_model("custom-url", &metadata_model));
+        assert!(!is_chibi_asr_v2_model(
+            "custom-path",
+            Path::new("custom-haas.gguf")
+        ));
+    }
+
+    #[test]
+    fn chibi_asr_uses_greedy_decoding_without_vad_and_default_with_vad() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("chibi-asr-25M-v2-Q8_0.gguf");
+        let input = dir.path().join("in.wav");
+
+        let without_vad: Vec<String> = build_speech_cpp_args(
+            dir.path(),
+            "chibi-asr-v2-q8_0",
+            &model,
+            &input,
+            &json!({}),
+            Some("cpu"),
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+        let decoding_index = without_vad
+            .iter()
+            .position(|arg| arg == "--decoding")
+            .expect("Chibi without VAD must use greedy decoding to avoid silence interjections");
+        assert_eq!(without_vad[decoding_index + 1], "greedy");
+        assert!(!without_vad.contains(&"--vad".to_string()));
+
+        let vad = dir.path().join("silero-vad-309K-v6.2-F32.gguf");
+        std::fs::write(&vad, b"vad").unwrap();
+        let with_vad: Vec<String> = build_speech_cpp_args(
+            dir.path(),
+            "chibi-asr-v2-q8_0",
+            &model,
+            &input,
+            &json!({}),
+            Some("cpu"),
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+        assert!(with_vad.contains(&"--vad".to_string()));
+        assert!(!with_vad.contains(&"--decoding".to_string()));
+        std::fs::remove_file(&vad).unwrap();
+
+        let custom_path_args: Vec<String> = build_speech_cpp_args(
+            dir.path(),
+            "custom-path",
+            &model,
+            &input,
+            &json!({}),
+            Some("cpu"),
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+        assert!(custom_path_args.contains(&"greedy".to_string()));
+
+        let custom_url_model = dir.path().join("opaque-model.gguf");
+        let mut sidecar = custom_url_model.as_os_str().to_os_string();
+        sidecar.push(".json");
+        std::fs::write(PathBuf::from(sidecar), r#"{"architecture":"chibi-asr-v2"}"#).unwrap();
+        let custom_url_args: Vec<String> = build_speech_cpp_args(
+            dir.path(),
+            "custom-url",
+            &custom_url_model,
+            &input,
+            &json!({}),
+            Some("cpu"),
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+        assert!(custom_url_args.contains(&"greedy".to_string()));
     }
 
     #[test]

@@ -1,24 +1,25 @@
-//! macOS local STT (`speech.cpp` Metal / `Haas-ja` GGUF) + Gemini cloud fallback + Voice Cache.
+//! macOS local STT (`speech.cpp` Metal / GGUF models) + Gemini cloud fallback + Voice Cache.
 //!
 //! Kept self-contained inside `syki-mac` with zero extra crate dependencies:
 //! uses macOS system utilities (`/usr/bin/curl`, `/usr/bin/shasum`, `/usr/bin/afconvert`)
 //! and optional `ffmpeg` (e.g. `/opt/homebrew/bin/ffmpeg`) for WebM/OGG -> 16kHz WAV fallback.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 const AFCONVERT_BIN: &str = "/usr/bin/afconvert";
 
 use serde_json::{json, Value};
 use syki_core::api_host::{is_loopback_api_host, normalize_api_host};
 use syki_core::speech::catalog::{
-    build_catalog_views, build_speech_status_json, haas_asr_models, part_file_status_json,
+    build_catalog_views, build_speech_status_json, part_file_status_json,
     part_view_json_with_status, resolve_catalog_part,
     resolve_model_part as shared_resolve_model_part, selected_model_id as shared_selected_model_id,
-    shared_addons, CatalogPart, SpeechStatusParams, DEFAULT_MODEL_MACOS,
+    shared_addons, shared_asr_models, CatalogPart, SpeechStatusParams, DEFAULT_MODEL_MACOS,
 };
 use syki_core::speech::chunking::transcribe_cloud_bytes_with;
 pub use syki_core::speech::chunking::TranscriptionOutcome;
@@ -38,7 +39,7 @@ use syki_core::speech::refine::{
 };
 use syki_core::speech::runner::{
     build_speech_cpp_args, ensure_wav_input_if_needed as shared_ensure_wav_input_if_needed,
-    is_riff_wav_file, parse_speech_json_output, prefetch_largest_model_file,
+    is_chibi_asr_v2_model, is_riff_wav_file, parse_speech_json_output, prefetch_largest_model_file,
     run_command_with_timeout, run_command_with_timeout_and_stdin, transcode_to_isolated_wav,
     SpeechRuntimeLocks, DEFAULT_FFMPEG_TIMEOUT_SECS, DEFAULT_LOCAL_STT_TIMEOUT_SECS,
 };
@@ -65,6 +66,15 @@ use syki_core::voice_error::{
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
 static RUNTIME_LOCKS: SpeechRuntimeLocks = SpeechRuntimeLocks::new();
+static SPEECH_VERSION_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSpeechCppVersion>>> =
+    OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct CachedSpeechCppVersion {
+    modified: Option<SystemTime>,
+    size: u64,
+    version: Option<(u32, u32, u32)>,
+}
 
 pub type EmitJs = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -106,7 +116,8 @@ fn catalog_runtime_speech() -> CatalogPart {
         kind: "runtime",
         role: "runtime",
         title: "speech.cpp runtime (macOS arm64 Metal)",
-        note: "Lightweight local speech recognition engine for Apple Silicon Metal (Haas-ja v1.5)",
+        note:
+            "Apple Silicon Metal speech engine; Chibi ASR v2 requires speech.cpp v0.21.0 or later",
         // Installed via the upstream speech.cpp macOS installer or placed in PATH / speech dir.
         url: String::new(),
         sha256: String::new(),
@@ -118,7 +129,7 @@ fn catalog_runtime_speech() -> CatalogPart {
 }
 
 fn catalog_asr_models() -> Vec<CatalogPart> {
-    haas_asr_models()
+    shared_asr_models()
 }
 
 fn catalog_addons() -> Vec<CatalogPart> {
@@ -196,6 +207,71 @@ fn selected_model_id(cfg: &Value) -> String {
     shared_selected_model_id(cfg, DEFAULT_MODEL_MACOS)
 }
 
+fn speech_cpp_version(binary: &Path) -> Option<(u32, u32, u32)> {
+    let cache_path = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    let metadata = std::fs::metadata(&cache_path).ok();
+    let modified = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.modified().ok());
+    let size = metadata
+        .as_ref()
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    let mut cache = SPEECH_VERSION_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(cached) = cache.get(&cache_path) {
+        if cached.modified == modified && cached.size == size {
+            return cached.version;
+        }
+    }
+
+    let version = probe_speech_cpp_version(binary);
+    cache.insert(
+        cache_path,
+        CachedSpeechCppVersion {
+            modified,
+            size,
+            version,
+        },
+    );
+    version
+}
+
+fn probe_speech_cpp_version(binary: &Path) -> Option<(u32, u32, u32)> {
+    let mut command = Command::new(binary);
+    command.arg("--version");
+    let output = run_command_with_timeout(
+        &mut command,
+        Duration::from_secs(2),
+        "speech.cpp version check",
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let raw = format!("{stdout}\n{stderr}");
+    let version_token = raw
+        .split_once("speech.cpp ")?
+        .1
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .next()?;
+    let version_token = version_token.strip_prefix('v').unwrap_or(version_token);
+    let mut parts = version_token.split('.');
+    let version = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(version)
+}
+
 fn validate_sha256_hex(raw: &str) -> Result<String, String> {
     shared_validate_sha256_hex(raw)
         .map(str::to_ascii_lowercase)
@@ -226,7 +302,28 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
     let mid = selected_model_id(&cfg);
     let rt = catalog_runtime_speech();
     let rt_bin = find_speech_binary(&dir);
-    let rt_installed = rt_bin.is_some();
+    let selected_model_path = if mid == "custom-path" {
+        cfg.pointer("/whisper/modelPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    } else {
+        resolve_model_part(&cfg).map(|part| dir.join(part.entry))
+    };
+    let chibi_selected = selected_model_path.as_deref().map_or_else(
+        || mid.starts_with("chibi-asr-v2"),
+        |path| is_chibi_asr_v2_model(&mid, path),
+    );
+    let runtime_version = if chibi_selected {
+        rt_bin.as_deref().and_then(speech_cpp_version)
+    } else {
+        None
+    };
+    let rt_update_required = chibi_selected
+        && rt_bin.is_some()
+        && runtime_version.is_none_or(|version| version < (0, 21, 0));
+    let rt_installed = rt_bin.is_some() && !rt_update_required;
 
     let model_installed = if mid == "custom-path" {
         let mp = cfg
@@ -235,18 +332,23 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
             .unwrap_or("")
             .trim();
         !mp.is_empty() && !mp.contains('\0') && Path::new(mp).is_file()
-    } else if let Some(mp) = resolve_model_part(&cfg) {
-        dir.join(&mp.entry).is_file()
     } else {
-        false
+        selected_model_path
+            .as_ref()
+            .is_some_and(|path| path.is_file())
     };
 
-    let (reason_code, reason) = if rt_installed && model_installed {
+    let (reason_code, reason) = if rt_update_required {
+        (
+            "runtime_outdated",
+            "Chibi ASR v2 requires speech.cpp v0.21.0 or later. Update the manually installed runtime from https://github.com/nyosegawa/speech.cpp/releases/tag/v0.21.0.".to_string(),
+        )
+    } else if rt_installed && model_installed {
         ("", String::new())
     } else if !model_installed {
         (
             "model_missing",
-            "Local speech model (Haas-ja) is not installed.".to_string(),
+            "Local speech model is not installed.".to_string(),
         )
     } else {
         (
@@ -255,7 +357,12 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         )
     };
 
-    let rt_status = part_file_status_json(&rt_bin.unwrap_or_else(|| dir.join(&rt.entry)));
+    let mut rt_status = part_file_status_json(&rt_bin.unwrap_or_else(|| dir.join(&rt.entry)));
+    rt_status["installed"] = json!(rt_installed);
+    rt_status["updateRequired"] = json!(rt_update_required);
+    if let Some((major, minor, patch)) = runtime_version {
+        rt_status["installedVersion"] = json!(format!("speech.cpp {major}.{minor}.{patch}"));
+    }
     let models = catalog_asr_models();
     let addons = catalog_addons();
     let views = build_catalog_views(&dir, &cfg, &models, &addons, DEFAULT_MODEL_MACOS);
@@ -267,7 +374,7 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         addons: views.addons,
         custom: views.custom,
         runtime_installed: rt_installed,
-        runtime_update_required: None,
+        runtime_update_required: Some(rt_update_required),
         model_installed,
         reason,
         reason_code,
@@ -388,7 +495,7 @@ pub fn install_speech_part_async(
                 "error",
                 0,
                 0,
-                "speech.cpp runtime (speech) must be installed manually or placed in PATH / speech directory",
+                "Install or update speech.cpp manually for macOS. Chibi ASR v2 requires v0.21.0 or later: https://github.com/nyosegawa/speech.cpp/releases/tag/v0.21.0",
                 SPEECH_PART_UNSUPPORTED,
             );
             return;
@@ -1476,6 +1583,20 @@ mod tests {
         d
     }
 
+    fn install_fake_speech_binary(data_dir: &Path, version: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = speech_dir(data_dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("speech");
+        std::fs::write(
+            &binary,
+            format!("#!/bin/sh\nprintf '%s\\n' 'speech.cpp {version}, test runtime'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     #[test]
     fn base64_roundtrip_and_data_url_prefix() {
         let samples = [b"".as_slice(), b"a", b"ab", b"abc", b"hello syki mac!"];
@@ -1496,7 +1617,7 @@ mod tests {
         let dir = tmp_dir("status");
         let st = get_speech_status(&dir, r#"{"whisper":{"model":"haas-ja-v1.5-q8_0"}}"#);
         assert_eq!(st["supported"], true);
-        assert_eq!(st["defaultModel"], "haas-ja-v1.5-q8_0");
+        assert_eq!(st["defaultModel"], "chibi-asr-v2-q8_0");
         assert_eq!(st["runtime"]["part"]["id"], "speech-runtime-macos-arm64");
         let models = st["models"].as_array().unwrap();
         assert!(models
@@ -1506,6 +1627,148 @@ mod tests {
             .iter()
             .any(|m| m["part"]["id"] == "haas-ja-v1.0-q8_0"));
         assert_eq!(st["local"]["reasonCode"], "model_missing");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn speech_status_defaults_to_chibi_asr_v2_and_lists_it() {
+        let dir = tmp_dir("chibi-default-status");
+        let st = get_speech_status(&dir, "{}");
+        assert_eq!(st["defaultModel"], "chibi-asr-v2-q8_0");
+        assert!(st["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["part"]["id"] == "chibi-asr-v2-q8_0"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chibi_marks_speech_cpp_v020_outdated_but_keeps_haas_compatible() {
+        let data_dir = tmp_dir("chibi-old-runtime");
+        let speech_dir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&speech_dir).unwrap();
+        install_fake_speech_binary(&data_dir, "0.20.0");
+        std::fs::write(speech_dir.join("chibi-asr-25M-v2-Q8_0.gguf"), [1u8; 1024]).unwrap();
+
+        let chibi = get_speech_status(&data_dir, "{}");
+        assert_eq!(chibi["local"]["reasonCode"], "runtime_outdated");
+        assert_eq!(chibi["local"]["runtimeInstalled"], false);
+        assert_eq!(chibi["local"]["runtimeUpdateRequired"], true);
+        assert_eq!(chibi["runtime"]["status"]["installed"], false);
+        assert_eq!(chibi["runtime"]["status"]["updateRequired"], true);
+        assert!(chibi["local"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("v0.21.0 or later"));
+
+        std::fs::write(speech_dir.join("Haas-629M-ja-v1.5-Q8_0.gguf"), [1u8; 1024]).unwrap();
+        let haas = get_speech_status(&data_dir, r#"{"whisper":{"model":"haas-ja-v1.5-q8_0"}}"#);
+        assert_eq!(haas["local"]["ready"], true);
+        assert_eq!(haas["local"]["runtimeUpdateRequired"], false);
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn chibi_accepts_speech_cpp_v021_and_newer() {
+        let data_dir = tmp_dir("chibi-current-runtime");
+        let speech_dir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&speech_dir).unwrap();
+        install_fake_speech_binary(&data_dir, "0.21.0");
+        std::fs::write(speech_dir.join("chibi-asr-25M-v2-Q8_0.gguf"), [1u8; 1024]).unwrap();
+
+        let status = get_speech_status(&data_dir, "{}");
+        assert_eq!(status["local"]["ready"], true);
+        assert_eq!(status["runtime"]["status"]["installed"], true);
+        assert_eq!(
+            status["runtime"]["status"]["installedVersion"],
+            "speech.cpp 0.21.0"
+        );
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn custom_chibi_path_and_url_require_speech_cpp_v021() {
+        let data_dir = tmp_dir("custom-chibi-old-runtime");
+        let speech_dir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&speech_dir).unwrap();
+        install_fake_speech_binary(&data_dir, "0.20.0");
+
+        let custom_path = data_dir.join("private-model.gguf");
+        std::fs::write(&custom_path, [1u8; 1024]).unwrap();
+        let mut sidecar = custom_path.as_os_str().to_os_string();
+        sidecar.push(".json");
+        std::fs::write(
+            PathBuf::from(sidecar),
+            r#"{"architecture":"chibi-asr-v2","version":"v2"}"#,
+        )
+        .unwrap();
+        let custom_path_status = get_speech_status(
+            &data_dir,
+            &json!({
+                "whisper": {
+                    "model": "custom-path",
+                    "modelPath": custom_path.to_string_lossy()
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(
+            custom_path_status["local"]["reasonCode"],
+            "runtime_outdated"
+        );
+        assert_eq!(custom_path_status["local"]["runtimeUpdateRequired"], true);
+
+        let model_file = "chibi-asr-25M-v2-Q8_0.gguf";
+        std::fs::write(speech_dir.join(model_file), [1u8; 1024]).unwrap();
+        let custom_url_status = get_speech_status(
+            &data_dir,
+            &json!({
+                "whisper": {
+                    "model": "custom-url",
+                    "customUrl": format!("https://example.com/{model_file}")
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(custom_url_status["local"]["reasonCode"], "runtime_outdated");
+        assert_eq!(custom_url_status["local"]["runtimeUpdateRequired"], true);
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn speech_version_probe_is_cached_until_executable_metadata_changes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tmp_dir("speech-version-cache");
+        let binary = dir.join("speech");
+        let counter = dir.join("probes.txt");
+        let write_binary = |version: &str, suffix: &str| {
+            std::fs::write(
+                &binary,
+                format!(
+                    "#!/bin/sh\necho probe >> '{}'\nprintf 'speech.cpp {version}, test\\n'\n{suffix}",
+                    counter.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+
+        write_binary("0.21.0", "");
+        assert_eq!(speech_cpp_version(&binary), Some((0, 21, 0)));
+        assert_eq!(speech_cpp_version(&binary), Some((0, 21, 0)));
+        assert_eq!(
+            std::fs::read_to_string(&counter).unwrap().lines().count(),
+            1
+        );
+
+        write_binary("0.22.0", "# changed file stamp and size\n");
+        assert_eq!(speech_cpp_version(&binary), Some((0, 22, 0)));
+        assert_eq!(
+            std::fs::read_to_string(&counter).unwrap().lines().count(),
+            2
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

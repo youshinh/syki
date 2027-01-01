@@ -1,5 +1,6 @@
 const assert = require('assert');
 const SykiSearchWorkbench = require('./search_workbench.js');
+const { createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
 const tests = [];
 function test(name, fn) {
@@ -1792,9 +1793,20 @@ test('search modal copy tracks active scope in exact mode and preserves meaning 
 (async () => {
   let passed = 0;
   for (const t of tests) {
-    await t.fn();
-    passed++;
-    console.log('PASS:', t.name);
+    const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      value: createMemoryStorage(),
+      configurable: true,
+      writable: true
+    });
+    try {
+      await t.fn();
+      passed++;
+      console.log('PASS:', t.name);
+    } finally {
+      if (originalSessionStorage) Object.defineProperty(globalThis, 'sessionStorage', originalSessionStorage);
+      else delete globalThis.sessionStorage;
+    }
   }
   console.log(`${passed} search_workbench unit tests passed.`);
 })().catch((err) => {

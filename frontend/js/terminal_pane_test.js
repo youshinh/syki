@@ -242,7 +242,7 @@ function makeMockEnv() {
     this.dispose = () => disposed.push(this);
   }
   function MockFit() { this.fit = () => {}; }
-  const win = { Terminal: MockTerm, FitAddon: MockFit };
+  const win = { Terminal: MockTerm, FitAddon: MockFit, SykiPlatform: { isMac: false } };
   return { doc, win, root: createNode('div'), disposed };
 }
 

@@ -363,7 +363,7 @@
     },
     {
       "id": "F21",
-      "name": "Local STT (speech.cpp + Haas-ja + Pure-Rust WAV)",
+      "name": "Local STT (speech.cpp + Chibi ASR v2 default + Haas-ja + Pure-Rust WAV)",
       "weight": 6,
       "owner_tasks": [
         "#14"

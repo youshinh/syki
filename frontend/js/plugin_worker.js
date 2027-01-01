@@ -76,6 +76,18 @@
   }
 
   function lockDownGlobals() {
+    for (const name of ['localStorage', 'sessionStorage']) {
+      try {
+        Object.defineProperty(globalThis, name, {
+          value: undefined,
+          writable: false,
+          configurable: false,
+        });
+      } catch (_) {
+        try { delete globalThis[name]; } catch (_) {}
+      }
+    }
+
     const blockedFetch = function blockedFetch() {
       return Promise.reject(createBlockedNetworkError('fetch'));
     };
