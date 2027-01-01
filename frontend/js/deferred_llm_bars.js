@@ -1,4 +1,4 @@
-// Deferred LLM tasks engine, Ask Bar (Ctrl+L), and Command Bar (Ctrl+E) (bundled into /__boot_deferred.js).
+// Deferred LLM Ask/Command bars.
 (function (global) {
   'use strict';
 
@@ -2944,7 +2944,7 @@
     let askPromptToSend = finalPrompt, askCfgToSend = null, askPiiMappings = [], askPiiSummary = null, askInjectedNerves = [], askNerveVersion = null, askSlotName = '', diagTask = null;
     if (useSykiDiagram && window.SykiDiagram) {
       diagTask = window.SykiDiagram.prepareDiagramTask({ tabId: curTab.id, ctx, rawInstruction, targetText, liveText: liveBeforeEdit, flowDirection: S.config.general?.mermaidFlowDirection, forceSykiDiagram });
-      if (!diagTask.ok) { S.inlinePromptInput?.focus?.(); return; }
+      if (!diagTask.ok) { if (diagTask.reason === 'diagram_not_found') showMessage(t('sykiDiagramErrCompile'), 4000); S.inlinePromptInput?.focus?.(); return; }
       askPromptToSend = diagTask.prompt; askCfgToSend = diagTask.cfg; askSlotName = 'syki-diagram';
     } else {
       const routedAsk = await resolveRoutedTextModelAsync({
@@ -3031,7 +3031,7 @@
           label: t('intentOverrideAskAi'),
           onClick: () => runIntentOverride(diagramHistoryId, 'diagram', () => {
             const cancelled = askReqId && typeof cancelLlmTask === 'function' ? cancelLlmTask(askReqId, { silent: true }) : false;
-            if (!cancelled && typeof landedDiagramText === 'string' && landedDiagramText && typeof applyAnchorReplacement === 'function') applyAnchorReplacement(curTab.id, landedDiagramText, '', baseline);
+            if (!cancelled && typeof landedDiagramText === 'string' && landedDiagramText && typeof applyAnchorReplacement === 'function') applyAnchorReplacement(curTab.id, landedDiagramText, diagEdit ? cancelReplacement : '', baseline);
           })
         }
       });

@@ -282,6 +282,20 @@ OUTPUT FORMAT:
     const previousDsl = stripDslFences(opts.previousDsl);
     const compiled = compileOutput(rawOutput, opts);
     if (compiled && compiled.ok && compiled.dsl) {
+      // A cut-off or partly unreadable answer still compiles, into a smaller diagram. Replacing the
+      // person's diagram with that would lose steps without a word, so the edit is refused instead.
+      const lost = (compiled.warnings || []).filter((w) => EDIT_LOSS_WARNING_RE.test(String(w)));
+      if (lost.length > 0) {
+        return {
+          ok: false,
+          dsl: previousDsl,
+          preservedDsl: previousDsl,
+          fallbackKept: true,
+          markdown: '',
+          blocks: [],
+          warnings: ['edit_output_incomplete'].concat(lost)
+        };
+      }
       return Object.assign({}, compiled, {
         preservedDsl: compiled.dsl,
         fallbackKept: false
@@ -301,6 +315,8 @@ OUTPUT FORMAT:
   }
 
   const MAX_ENTRIES_PER_TAB = 20;
+  const MAX_VERSIONS_PER_ENTRY = 10;
+  const EDIT_LOSS_WARNING_RE = /skipped unparseable|stray else|produced empty output|limit \(\d+\) (?:reached|exceeded)|Block limit/;
   const _tabDiagramStore = new Map();
   let _diagramEntrySeq = 0;
 
@@ -364,7 +380,9 @@ OUTPUT FORMAT:
       sourceText: typeof entry.sourceText === 'string' && entry.sourceText.trim()
         ? entry.sourceText.trim()
         : (prev ? prev.sourceText : ''),
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      // Earlier versions stay findable: Ctrl+Z can bring one of them back into the note.
+      history: prev ? [versionOf(prev)].concat(prev.history || []).slice(0, MAX_VERSIONS_PER_ENTRY) : []
     };
     if (existingIdx >= 0) {
       list.splice(existingIdx, 1);
@@ -382,6 +400,35 @@ OUTPUT FORMAT:
     return list.find((item) => item.id === id) || null;
   }
 
+  function versionOf(v) {
+    return {
+      dsl: v.dsl,
+      markdown: v.markdown,
+      mermaidSources: v.mermaidSources,
+      mermaidKeys: v.mermaidKeys,
+      title: v.title,
+      sourceText: v.sourceText
+    };
+  }
+
+  // The entry as it was in version `v` (the entry itself when `v` is its current version).
+  function entryAtVersion(item, v, mermaidSrc) {
+    const view = v === item ? Object.assign({}, item) : Object.assign({}, item, versionOf(v), { history: item.history });
+    if (mermaidSrc) {
+      view.mermaidSrc = mermaidSrc;
+      // One answer can hold several diagrams; the Edit target is the one that was clicked.
+      const key = normalizeMermaidLookupKey(mermaidSrc);
+      const at = v.mermaidKeys.indexOf(key);
+      const heads = at >= 0 ? String(v.markdown || '').split(/```mermaid/)[at].match(/^###[ \t]+.+$/gm) : null;
+      if (heads) view.title = heads[heads.length - 1].replace(/^###[ \t]+/, '').trim();
+    }
+    return view;
+  }
+
+  function versionsOf(item) {
+    return [item].concat(item.history || []);
+  }
+
   function findDiagramByMermaid(tabId, mermaidSrc) {
     if (!tabId || !mermaidSrc) return null;
     const list = _tabDiagramStore.get(tabId);
@@ -389,10 +436,16 @@ OUTPUT FORMAT:
     const trimmed = String(mermaidSrc).replace(/\r\n?/g, '\n').trim();
     const key = normalizeMermaidLookupKey(trimmed);
     if (!key) return null;
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i];
-      if (item.mermaidSources.some((s) => s === trimmed) || item.mermaidKeys.some((k) => k === key)) {
-        return item;
+    // Current versions first, so a diagram that was generated again wins over an older copy of it.
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < list.length; i++) {
+        const versions = versionsOf(list[i]);
+        for (let k = pass === 0 ? 0 : 1; k < (pass === 0 ? 1 : versions.length); k++) {
+          const v = versions[k];
+          if (v.mermaidSources.some((s) => s === trimmed) || v.mermaidKeys.some((x) => x === key)) {
+            return entryAtVersion(list[i], v, trimmed);
+          }
+        }
       }
     }
     return null;
@@ -405,11 +458,79 @@ OUTPUT FORMAT:
     const trimmed = String(text).replace(/\r\n?/g, '\n').trim();
     if (!trimmed) return null;
     for (let i = 0; i < list.length; i++) {
-      const item = list[i];
-      const normalizedMd = item.markdown.replace(/\r\n?/g, '\n').trim();
-      if (normalizedMd === trimmed) return item;
+      const versions = versionsOf(list[i]);
+      for (let k = 0; k < versions.length; k++) {
+        if (versions[k].markdown.replace(/\r\n?/g, '\n').trim() === trimmed) {
+          return entryAtVersion(list[i], versions[k]);
+        }
+      }
     }
     return null;
+  }
+
+  // Finds `needle` in `text`, comparing with line endings ignored, and returns offsets in `text` itself.
+  function indexOfBlock(text, needle) {
+    const direct = text.indexOf(needle);
+    if (direct !== -1 || text.indexOf('\r') === -1) {
+      return direct === -1 ? null : { start: direct, end: direct + needle.length };
+    }
+    const map = [];
+    let flat = '';
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '\r' && text[i + 1] === '\n') continue;
+      flat += text[i] === '\r' ? '\n' : text[i];
+      map.push(i);
+    }
+    const at = flat.indexOf(needle.replace(/\r\n?/g, '\n'));
+    if (at === -1) return null;
+    const last = map[at + needle.replace(/\r\n?/g, '\n').length - 1];
+    return { start: map[at], end: last + (text[last] === '\r' ? 2 : 1) };
+  }
+
+  /**
+   * Where the diagram `entry` is in the note now. The stored Markdown first; when the person changed
+   * the heading or removed a sibling block, the clicked Mermaid block with the heading right above it.
+   * Null when the diagram is no longer in the note.
+   */
+  function locateDiagramBlock(liveText, entry) {
+    const text = String(liveText || '');
+    const e = entry || {};
+    if (e.markdown) {
+      const whole = indexOfBlock(text, e.markdown);
+      if (whole) return whole;
+    }
+    const wanted = e.mermaidSrc ? [e.mermaidSrc] : (e.mermaidSources || []);
+    const keys = wanted.map(normalizeMermaidLookupKey).filter(Boolean);
+    if (keys.length === 0) return null;
+    const fence = /```mermaid[^\n]*\r?\n([\s\S]*?)\r?\n```/gi;
+    let m;
+    while ((m = fence.exec(text)) !== null) {
+      if (!keys.includes(normalizeMermaidLookupKey(m[1]))) continue;
+      let start = m.index;
+      const before = text.slice(0, start).replace(/(?:\r?\n[ \t]*)+$/, '');
+      const lineStart = before.lastIndexOf('\n') + 1;
+      if (/^#{1,6}[ \t]/.test(before.slice(lineStart))) start = lineStart;
+      return { start, end: m.index + m[0].length };
+    }
+    return null;
+  }
+
+  // When only one diagram of a multi-diagram answer is still in the note, edit that diagram's DSL alone.
+  function dslForLocatedBlock(entry, locatedText, flowDirection) {
+    const sources = entry.mermaidSources || [];
+    const located = String(locatedText || '').replace(/\r\n?/g, '\n');
+    const whole = String(entry.markdown || '').replace(/\r\n?/g, '\n').trim();
+    // The whole answer is still in the note: the edit replaces all of it, so the model sees all of it.
+    if (sources.length < 2 || !entry.mermaidSrc || located.includes(whole)) return entry.dsl;
+    const key = normalizeMermaidLookupKey(entry.mermaidSrc);
+    const dslBlocks = String(entry.dsl || '').split(/\n(?=@[FSTCQEMGB](?:\s|$))/);
+    if (dslBlocks.length !== sources.length) return entry.dsl;
+    const at = (entry.mermaidKeys || []).indexOf(key);
+    if (at < 0) return entry.dsl;
+    const compiled = compileOutput(dslBlocks[at], { flowDirection });
+    if (!compiled.ok || !compiled.blocks[0]) return entry.dsl;
+    if (normalizeMermaidLookupKey(compiled.blocks[0].content) !== key) return entry.dsl;
+    return dslBlocks[at];
   }
 
   function clearDiagramEntries(tabId) {
@@ -442,23 +563,19 @@ OUTPUT FORMAT:
     }
     if (editEntry) {
       if (!rawInstruction) return { ok: false, needFocus: true };
+      const liveText = String(o.liveText || '');
+      // Without the diagram in the note there is nothing to replace: stop, rather than add a second diagram.
+      const replaceRange = locateDiagramBlock(liveText, editEntry);
+      if (!replaceRange) return { ok: false, reason: 'diagram_not_found' };
+      const currentDsl = dslForLocatedBlock(editEntry, liveText.slice(replaceRange.start, replaceRange.end), o.flowDirection);
       const editPlan = buildEditExecutionPlan({
-        currentDsl: editEntry.dsl,
+        currentDsl,
         instruction: rawInstruction,
         sourceText: editEntry.sourceText || '',
         flowDirection: o.flowDirection
       });
       if (!editPlan || !editPlan.ok) return { ok: false, needFocus: true };
-      const liveText = String(o.liveText || '');
-      let replaceRange = null;
-      let cancelReplacement = '';
-      if (editEntry.markdown) {
-        const matchIdx = liveText.indexOf(editEntry.markdown);
-        if (matchIdx !== -1) {
-          replaceRange = { start: matchIdx, end: matchIdx + editEntry.markdown.length };
-          cancelReplacement = editEntry.markdown;
-        }
-      }
+      const cancelReplacement = liveText.slice(replaceRange.start, replaceRange.end);
       return {
         ok: true,
         isEdit: true,
@@ -496,6 +613,7 @@ OUTPUT FORMAT:
       isEdit: !!dm.isEdit,
       entryId: dm.entryId,
       previousDsl: dm.previousDsl,
+      previousMarkdown: dm.previousMarkdown,
       sourceText: dm.sourceText,
       flowDirection: flowDirectionArg
     } : (opts || {});
@@ -549,6 +667,7 @@ OUTPUT FORMAT:
     findDiagramByMarkdown,
     clearDiagramEntries,
     resetDiagramStore,
+    locateDiagramBlock,
     attachEditAction,
     prepareDiagramTask,
     finalizeDiagramResult,
