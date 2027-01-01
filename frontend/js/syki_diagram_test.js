@@ -1234,6 +1234,107 @@ const SD = require('./syki_diagram.js');
   assert.equal(SD.getDiagramEntry('tab-rt-1', trackedRt.id).dsl, updatedDsl);
   assert.equal(SD.getDiagramEntry('tab-rt-1', trackedRt.id).sourceText, '元テキスト');
 
+  // 17. Edit regressions: the diagram on screen is the one replaced, and a cut-off answer never replaces it
+  const mermaidOf = (md, n = 0) => [...md.matchAll(/```mermaid\r?\n([\s\S]*?)\r?\n```/g)][n][1];
+  // Same call the preview card makes; returns the entry the Edit button would open, or null when no button is shown.
+  const editButton = (tab, src) => {
+    let opened = null;
+    const actions = SD.attachEditAction({}, tab, src, (o) => { opened = o.diagramEdit; }, (k) => k);
+    if (!actions.onEdit) return null;
+    actions.onEdit();
+    return opened;
+  };
+  const prepFor = (tab, entry, liveText) => SD.prepareDiagramTask({
+    tabId: tab, ctx: { diagramEdit: entry }, rawInstruction: '分岐を追加', liveText, flowDirection: 'TD'
+  });
+  const editWith = (tab, entry, raw) => SD.finalizeDiagramResult({
+    tabId: tab, rawOutput: raw, isEdit: true, entryId: entry.id, previousDsl: entry.dsl,
+    previousMarkdown: entry.markdown, sourceText: entry.sourceText, flowDirection: 'TD'
+  });
+
+  // 17a. A heading renamed by hand: the Edit button still finds the diagram, and the edit replaces that block in place.
+  SD.resetDiagramStore();
+  const genA = SD.finalizeDiagramResult({ tabId: 'tab-renamed', rawOutput: baseDsl, isEdit: false, sourceText: '元', flowDirection: 'TD' });
+  const renamedNote = '前文\n\n' + genA.markdown.replace('### 認証フロー', '### ログインの流れ') + '\n\n後文';
+  const renamedBtn = editButton('tab-renamed', mermaidOf(renamedNote));
+  assert.ok(renamedBtn, 'a renamed heading keeps the Edit button');
+  const renamedPrep = prepFor('tab-renamed', renamedBtn, renamedNote);
+  assert.ok(renamedPrep.replaceRange, 'a renamed heading still gives a replacement range');
+  assert.equal(renamedNote.slice(renamedPrep.replaceRange.start, renamedPrep.replaceRange.end),
+    genA.markdown.replace('### 認証フロー', '### ログインの流れ'));
+  assert.equal(renamedPrep.cancelReplacement, renamedNote.slice(renamedPrep.replaceRange.start, renamedPrep.replaceRange.end));
+
+  // 17b. One block of a two-block answer deleted: editing the remaining block replaces it, under its own title.
+  SD.resetDiagramStore();
+  const genB = SD.finalizeDiagramResult({
+    tabId: 'tab-sibling', rawOutput: baseDsl + '\n@S 通信\n  客 > 店 | 注文\n  店 > 客 | 受領',
+    isEdit: false, sourceText: '元', flowDirection: 'TD'
+  });
+  assert.equal(genB.blocks.length, 2);
+  const siblingNote = genB.markdown.slice(genB.markdown.indexOf('### 通信'));
+  const siblingBtn = editButton('tab-sibling', mermaidOf(siblingNote));
+  assert.ok(siblingBtn, 'the remaining block keeps the Edit button');
+  assert.equal(siblingBtn.title, '通信', 'the Edit target is the block that was clicked');
+  const siblingPrep = prepFor('tab-sibling', siblingBtn, '前文\n\n' + siblingNote);
+  assert.ok(siblingPrep.replaceRange, 'the remaining block still gives a replacement range');
+  assert.equal(('前文\n\n' + siblingNote).slice(siblingPrep.replaceRange.start, siblingPrep.replaceRange.end), siblingNote);
+  assert.ok(siblingPrep.prompt.includes('@S 通信'), 'the edit prompt carries the clicked diagram');
+  assert.ok(!siblingPrep.prompt.includes('@F 認証フロー'), 'the edit prompt leaves out the diagram that was deleted');
+  const bothBtn = editButton('tab-sibling', mermaidOf(genB.markdown, 1));
+  const bothPrep = prepFor('tab-sibling', bothBtn, genB.markdown);
+  assert.ok(bothPrep.prompt.includes('@F 認証フロー') && bothPrep.prompt.includes('@S 通信'), 'with both diagrams still in the note, the edit sees the whole answer');
+  assert.equal(genB.markdown.slice(bothPrep.replaceRange.start, bothPrep.replaceRange.end), genB.markdown);
+
+  // 17c. The diagram is gone from the note: the edit stops instead of inserting a second diagram.
+  const gonePrep = prepFor('tab-sibling', siblingBtn, '図を消したノート');
+  assert.equal(gonePrep.ok, false);
+  assert.equal(gonePrep.reason, 'diagram_not_found');
+
+  // 17d. CRLF notes: the range covers the block as it is stored, carriage returns included.
+  SD.resetDiagramStore();
+  const genD = SD.finalizeDiagramResult({ tabId: 'tab-crlf', rawOutput: baseDsl, isEdit: false, sourceText: '元', flowDirection: 'TD' });
+  const crlfNote = ('前文\n\n' + genD.markdown + '\n\n後文').replace(/\n/g, '\r\n');
+  const crlfPrep = prepFor('tab-crlf', editButton('tab-crlf', mermaidOf(genD.markdown)), crlfNote);
+  assert.ok(crlfPrep.replaceRange, 'a CRLF note gives a replacement range');
+  assert.equal(crlfNote.slice(crlfPrep.replaceRange.start, crlfPrep.replaceRange.end), genD.markdown.replace(/\n/g, '\r\n'));
+
+  // 17e. After an edit, Ctrl+Z brings the old diagram back: its Edit button returns and edits the old version.
+  SD.resetDiagramStore();
+  const genE = SD.finalizeDiagramResult({ tabId: 'tab-undo', rawOutput: baseDsl, isEdit: false, sourceText: '元', flowDirection: 'TD' });
+  const undoBtn = editButton('tab-undo', mermaidOf(genE.markdown));
+  const undoEdit = editWith('tab-undo', undoBtn, updatedDsl);
+  assert.equal(undoEdit.ok, true);
+  assert.ok(editButton('tab-undo', mermaidOf(undoEdit.markdown)), 'the edited diagram keeps its Edit button');
+  const restoredBtn = editButton('tab-undo', mermaidOf(genE.markdown));
+  assert.ok(restoredBtn, 'the diagram restored by undo gets its Edit button back');
+  assert.equal(restoredBtn.dsl, baseDsl, 'editing the restored diagram starts from the restored DSL');
+  assert.equal(restoredBtn.markdown, genE.markdown);
+  const restoredPrep = prepFor('tab-undo', restoredBtn, genE.markdown);
+  assert.ok(restoredPrep.replaceRange && restoredPrep.prompt.includes(baseDsl));
+  // Editing the restored diagram again replaces the current version in the history, not the undone one.
+  assert.equal(editWith('tab-undo', restoredBtn, updatedDsl).ok, true);
+  assert.equal(SD.getDiagramEntry('tab-undo', restoredBtn.id).dsl, updatedDsl);
+  assert.ok(editButton('tab-undo', mermaidOf(genE.markdown)), 'the older version stays editable after the second edit');
+
+  // 17f. An answer cut off at the token limit compiles to a smaller diagram; the edit must refuse it.
+  SD.resetDiagramStore();
+  const bigDsl = '@F 処理\n' + Array.from({ length: 10 }, (_, i) => `  手順${i + 1} > 手順${i + 2}`).join('\n');
+  const genF = SD.finalizeDiagramResult({ tabId: 'tab-cut', rawOutput: bigDsl, isEdit: false, sourceText: '元', flowDirection: 'TD' });
+  const cutBtn = editButton('tab-cut', mermaidOf(genF.markdown));
+  const cutEdit = editWith('tab-cut', cutBtn, bigDsl.slice(0, Math.floor(bigDsl.length * 0.45)));
+  assert.equal(cutEdit.ok, false, 'a cut-off edit answer is refused');
+  assert.ok(cutEdit.warnings.includes('edit_output_incomplete'));
+  assert.equal(SD.getDiagramEntry('tab-cut', cutBtn.id).dsl, bigDsl, 'the stored DSL is unchanged after a refused edit');
+  // A line the compiler cannot read is refused as well, even when the rest compiles.
+  const badLineEdit = editWith('tab-cut', cutBtn, bigDsl + '\n  これは辺ではない');
+  assert.equal(badLineEdit.ok, false);
+  assert.equal(SD.getDiagramEntry('tab-cut', cutBtn.id).dsl, bigDsl);
+
+  // 17g. Wiring: a missing diagram stops the request with a message, and "Ask AI instead" puts an edited diagram back.
+  assert.match(llmSrc, /diagram_not_found/);
+  assert.match(llmSrc, /sykiDiagramErrCompile/);
+  assert.match(llmSrc, /applyAnchorReplacement\(curTab\.id, landedDiagramText, diagEdit \? cancelReplacement : '', baseline\)/);
+
   console.log('syki_diagram tests passed');
 })().catch((err) => {
   console.error(err);
