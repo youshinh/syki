@@ -21,7 +21,7 @@
   ];
 
   const CATALOG_I18N_KEYS = {
-    'speech-runtime-v0.20.0-win-x64': {
+    'speech-runtime-v0.21.0-win-x64': {
       title: 'speechCatalogRuntimeSpeechTitle',
       note: 'speechCatalogRuntimeSpeechNote'
     },
@@ -44,6 +44,10 @@
     'nemotron-3.5-asr-ja-dialogue': {
       title: 'speechCatalogModelNemotronDialogueTitle',
       note: 'speechCatalogModelNemotronDialogueNote'
+    },
+    'chibi-asr-v2-q8_0': {
+      title: 'speechCatalogModelChibiAsrV2Q8Title',
+      note: 'speechCatalogModelChibiAsrV2Q8Note'
     },
     'haas-ja-v1.5-q8_0': {
       title: 'speechCatalogModelHaasV15Q8Title',

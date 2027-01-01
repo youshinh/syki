@@ -27,7 +27,7 @@
 | `F12` | **画像生成＆インフォグラフィック** | OpenAI 互換 / Gemini 画像生成モデルで図解・画像をローカルアセット保存＆自動挿入 |
 | `F13` | **ローカル意味検索 (`semindex`)** | `memmap2` + SIMD コサイン類似度検索で過去スクラップを高速 RAG 検索 |
 | `F18` | **組み込み PTY ターミナル** | `portable-pty` (ConPTY) + `xterm.js` + Git Worktree 作成ヘルパー |
-| `F21` | **ローカル音声入力 (STT) & WAV ドロップ文字起こし** | `speech.cpp` + `Haas-ja` デフォルト（または OpenAI 互換 / Gemini STT）。純 Rust WAV 変換。WAV ファイルのウィンドウドロップでも自動文字起こし＆ノート追記 |
+| `F21` | **ローカル音声入力 (STT) & WAV ドロップ文字起こし** | `speech.cpp` + `Chibi ASR v2` デフォルト（Haas-ja など他モデルも選択可、または OpenAI 互換 / Gemini STT）。純 Rust WAV 変換。WAV ファイルのウィンドウドロップでも自動文字起こし＆ノート追記 |
 | `F22` | **会議録音** | WASAPI ループバック（相手音声）＋マイクのデュアル録音＆ミックス文字起こし |
 | `F23` | **画像貼付＆AI OCR** | 貼付／ドロップ画像を Vision LLM で OCR・構造化テキスト化（`syki-cli ocr run <image>` / `ocr <image>` で同期テキスト返却） |
 

@@ -80,7 +80,7 @@
    xattr -cr /Applications/syki.app
    open /Applications/syki.app
    ```
-- ローカル STT（**`Haas-ja`** / `speech.cpp` Metal）は `nyosegawa/speech.cpp` が必要（任意: `brew install ffmpeg`）。
+- Windows と macOS のローカル STT の既定モデルは **Chibi ASR v2**（約29MB）です。Windows では音声設定から `speech.cpp` v0.21.0 を必要時にダウンロードします。Apple Silicon Mac では `nyosegawa/speech.cpp` **v0.21.0 以上**を手動でインストール／更新してください（任意: `brew install ffmpeg`）。Haas-ja など他のモデルも音声設定から選べます。
 - Windows 固有機能（グローバルホットキーポップアップ、システムトレイ常駐、WASAPI 会議録音）は未対応。
 
 **最初の 30 秒で試す**

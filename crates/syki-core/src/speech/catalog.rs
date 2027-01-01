@@ -7,10 +7,10 @@ use serde_json::{json, Value};
 use crate::speech::validation::validate_custom_model_url;
 
 /// Default local ASR model ID on macOS.
-pub const DEFAULT_MODEL_MACOS: &str = "haas-ja-v1.5-q8_0";
+pub const DEFAULT_MODEL_MACOS: &str = "chibi-asr-v2-q8_0";
 
 /// Default local ASR model ID on Windows.
-pub const DEFAULT_MODEL_WINDOWS: &str = "haas-ja-v1.0-q8_0";
+pub const DEFAULT_MODEL_WINDOWS: &str = "chibi-asr-v2-q8_0";
 
 /// Metadata for an installable speech runtime, ASR model, or addon.
 #[derive(Debug, Clone)]
@@ -80,6 +80,26 @@ impl CatalogPart {
             extract_patterns: &[],
         }
     }
+}
+
+/// Chibi ASR v2 Q8_0 GGUF model. Requires speech.cpp v0.21.0 or later.
+pub fn chibi_asr_model() -> CatalogPart {
+    CatalogPart::file_model(
+        "chibi-asr-v2-q8_0",
+        "Chibi ASR v2 Q8_0 (日本語・推奨)",
+        "日本語向け25Mパラメータ音声認識モデル。約28.8MB。speech.cpp v0.21.0以上が必要です。",
+        "https://huggingface.co/simulacra-inc/chibi-asr-v2-GGUF/resolve/main/chibi-asr-25M-v2-Q8_0.gguf",
+        "6fa004b60a84901d8131e50e2159e1c1a0aa335e0bada7bc09d41fb02335d18c",
+        28_837_984,
+        "chibi-asr-25M-v2-Q8_0.gguf",
+    )
+}
+
+/// Shared speech.cpp GGUF ASR models supported by both macOS and Windows.
+pub fn shared_asr_models() -> Vec<CatalogPart> {
+    let mut models = vec![chibi_asr_model()];
+    models.extend(haas_asr_models());
+    models
 }
 
 /// Shared Haas-ja v1.5 and v1.0 GGUF ASR models supported by both macOS and Windows.
@@ -370,9 +390,25 @@ mod tests {
     use crate::speech::validation::validate_sha256_hex;
 
     #[test]
-    fn haas_and_addon_catalogs_have_valid_sha256_pins_and_https_urls() {
-        let models = haas_asr_models();
-        assert_eq!(models.len(), 5);
+    fn chibi_asr_v2_is_the_default_local_model_on_both_platforms() {
+        assert_eq!(DEFAULT_MODEL_MACOS, "chibi-asr-v2-q8_0");
+        assert_eq!(DEFAULT_MODEL_WINDOWS, "chibi-asr-v2-q8_0");
+        let models = shared_asr_models();
+        let chibi = models
+            .iter()
+            .find(|model| model.id == DEFAULT_MODEL_MACOS)
+            .expect("default Chibi model must be in the shared catalog");
+        assert_eq!(chibi.size, 28_837_984);
+        assert_eq!(
+            chibi.sha256,
+            "6fa004b60a84901d8131e50e2159e1c1a0aa335e0bada7bc09d41fb02335d18c"
+        );
+    }
+
+    #[test]
+    fn shared_asr_and_addon_catalogs_have_valid_sha256_pins_and_https_urls() {
+        let models = shared_asr_models();
+        assert_eq!(models.len(), 6);
         assert!(models.iter().any(|m| m.id == DEFAULT_MODEL_MACOS));
         assert!(models.iter().any(|m| m.id == DEFAULT_MODEL_WINDOWS));
 
@@ -399,7 +435,7 @@ mod tests {
 
     #[test]
     fn resolve_model_part_handles_default_custom_url_and_custom_path() {
-        let models = haas_asr_models();
+        let models = shared_asr_models();
         let mac_default = resolve_model_part(&json!({}), &models, DEFAULT_MODEL_MACOS).unwrap();
         assert_eq!(mac_default.id, DEFAULT_MODEL_MACOS);
 
@@ -450,7 +486,7 @@ mod tests {
     #[test]
     fn build_catalog_views_maps_models_addons_and_optional_custom_url() {
         let dir = tempfile::tempdir().unwrap();
-        let models = haas_asr_models();
+        let models = shared_asr_models();
         let addons = shared_addons();
 
         let standard = build_catalog_views(

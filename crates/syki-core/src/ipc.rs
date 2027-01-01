@@ -976,16 +976,18 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[cfg(feature = "full")]
-    pub(super) fn temp_env(label: &str) -> (PathBuf, RuntimeEnv) {
+    pub(super) fn temp_env(_label: &str) -> (PathBuf, RuntimeEnv) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("syki-ipc-{label}-{nanos}"));
+        // Keep the socket path short so macOS exercises the data_dir/ipc branch instead of
+        // falling back to the system temp directory at the Unix socket path limit.
+        let dir = std::env::temp_dir().join(format!("si-{nanos:x}"));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let env = RuntimeEnv {
             data_dir: dir.clone(),
-            instance_id: format!("t-{label}-{}", nanos % 1_000_000_000),
+            instance_id: format!("t-{:x}", nanos % 1_000_000_000),
         };
         (dir, env)
     }

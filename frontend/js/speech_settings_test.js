@@ -458,10 +458,10 @@ const LEGACY_WHISPER = {
       defaultModel: 'haas-ja-v1.0-q8_0',
       runtime: {
         part: {
-          id: 'speech-runtime-v0.20.0-win-x64',
-          title: 'speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)',
-          note: '軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)',
-          size: 29548632
+          id: 'speech-runtime-v0.21.0-win-x64',
+          title: 'speech.cpp 実行ファイル (v0.21.0 / Windows x64 AVX2/Vulkan)',
+          note: 'Chibi ASR v2 対応のローカル音声認識エンジン(約21MB)',
+          size: 21647148
         },
         status: { installed: false, size: 0 }
       },
@@ -510,7 +510,7 @@ const LEGACY_WHISPER = {
     S4.init({ t: tEn, getLang: () => 'en', backend: fakeBackend, doc });
     await S4.refresh();
 
-    // 1. Catalog translation & dynamic runtime size (29,548,632 bytes -> 28 MB, not hardcoded 15 MB)
+    // 1. Catalog translation & dynamic runtime size (21,647,148 bytes -> 21 MB, not hardcoded 15 MB)
     const btSel = els['cfg-speech-model-bt'];
     assert.ok(btSel.options[0].textContent.includes(I18N.en.speechCatalogModelHaasQ8Title), 'known catalog model title translated in EN');
     assert.ok(!btSel.options[0].textContent.includes('量子化版'), 'no Japanese model title in EN');
@@ -518,7 +518,7 @@ const LEGACY_WHISPER = {
     assert.strictEqual(els['speech-model-note-bt'].textContent, I18N.en.speechCatalogModelHaasQ8Note, 'model note translated in EN');
 
     const hintBt = els['speech-ready-hint-bt'].textContent;
-    assert.ok(hintBt.includes('28 MB'), 'missing runtime hint computes dynamic size 28 MB, got: ' + hintBt);
+    assert.ok(hintBt.includes('21 MB'), 'missing runtime hint computes dynamic size 21 MB, got: ' + hintBt);
     assert.ok(!hintBt.includes('15MB') && !hintBt.includes('15 MB'), 'no hardcoded 15MB in missing runtime hint');
     assert.ok(!hintBt.includes('モデル'), 'no Japanese characters in EN missing runtime hint');
     assert.ok(!els['btn-speech-quick-runtime-bt'].classList.contains('hidden'), 'quick runtime button shown via reasonCode');
@@ -549,7 +549,7 @@ const LEGACY_WHISPER = {
 
     // 3. describeSlotTarget translates runtime title and falls back to '?' when size is 0
     statusPayload.runtime = {
-      part: { id: 'speech-runtime-v0.20.0-win-x64', title: 'speech.cpp 実行ファイル', size: 0 },
+      part: { id: 'speech-runtime-v0.21.0-win-x64', title: 'speech.cpp 実行ファイル', size: 0 },
       status: { installed: true, size: 0 }
     };
     await S4.refresh();
@@ -939,10 +939,12 @@ const LEGACY_WHISPER = {
     assert.strictEqual(saved.voice.batch.whisper.diarize, true, 'UI edit still applied');
   }
 
-  // English speech catalog localizes v0.20.0 runtime and all Haas-ja-v1.5 models without Japanese fallback.
+  // English speech catalog localizes v0.21.0 runtime, Chibi ASR v2, and Haas-ja-v1.5 without Japanese fallback.
   {
     const I18N = loadI18n();
     const tEn = createTranslator(I18N, 'en');
+    delete require.cache[require.resolve('./speech_settings.js')];
+    const SChibi = require('./speech_settings.js');
     const doc = fakeDoc(FORM_IDS.concat([
       'speech-runtime-status', 'speech-runtime-note', 'speech-model-note-rt', 'speech-model-note-bt'
     ]));
@@ -956,17 +958,18 @@ const LEGACY_WHISPER = {
     doc.els['cfg-speech-engine-bt'].value = 'whisper-local';
     const v15Status = {
       supported: true,
-      defaultModel: 'haas-ja-v1.5-q8_0',
+      defaultModel: 'chibi-asr-v2-q8_0',
       runtime: {
         part: {
-          id: 'speech-runtime-v0.20.0-win-x64',
-          title: 'speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)',
-          note: '軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)',
-          size: 21198547
+          id: 'speech-runtime-v0.21.0-win-x64',
+          title: 'speech.cpp 実行ファイル (v0.21.0 / Windows x64 AVX2/Vulkan)',
+          note: '軽量・高速なローカル音声認識エンジン(Chibi ASR v2対応、約21MB)',
+          size: 21647148
         },
-        status: { installed: true, size: 21198547 }
+        status: { installed: true, size: 21647148 }
       },
       models: [
+        { part: { id: 'chibi-asr-v2-q8_0', title: 'Chibi ASR v2 Q8_0', note: 'Japanese', size: 28837984 }, status: { installed: false, size: 0 } },
         { part: { id: 'haas-ja-v1.5-q8_0', title: 'Haas-ja v1.5 量子化版(q8_0・推奨)', note: '日本語', size: 683840800 }, status: { installed: false, size: 0 } },
         { part: { id: 'haas-ja-v1.5-q5_k', title: 'Haas-ja v1.5 バランス版(q5_k)', note: '日本語', size: 455480608 }, status: { installed: false, size: 0 } },
         { part: { id: 'haas-ja-v1.5-q4_k', title: 'Haas-ja v1.5 超軽量版(q4_k)', note: '日本語', size: 379360544 }, status: { installed: false, size: 0 } }
@@ -974,26 +977,26 @@ const LEGACY_WHISPER = {
       addons: []
     };
     const fakeBackend = { getSpeechStatus: () => JSON.stringify(v15Status) };
-    S.init({ t: tEn, getLang: () => 'en', backend: fakeBackend, doc });
-    await S.refresh();
+    SChibi.init({ t: tEn, getLang: () => 'en', backend: fakeBackend, doc });
+    await SChibi.refresh();
 
     const rtSel = doc.els['cfg-speech-model-rt'];
     const jpRe = /[\u3040-\u30ff\u4e00-\u9fff]/;
-    const rtTitle = S.catalogTitle(v15Status.runtime.part);
-    const rtNote = S.catalogNote(v15Status.runtime.part);
-    assert.strictEqual(rtTitle, I18N.en.speechCatalogRuntimeSpeechTitle, 'v0.20.0 runtime title localized in EN');
-    assert.strictEqual(rtNote, I18N.en.speechCatalogRuntimeSpeechNote, 'v0.20.0 runtime note localized in EN');
-    assert.ok(!jpRe.test(rtTitle) && !jpRe.test(rtNote), 'v0.20.0 runtime title/note have no Japanese fallback in EN');
-    assert.ok(rtSel.options[0].textContent.includes(I18N.en.speechCatalogModelHaasV15Q8Title), 'haas-ja-v1.5-q8_0 title localized in EN');
-    assert.ok(rtSel.options[1].textContent.includes(I18N.en.speechCatalogModelHaasV15Q5Title), 'haas-ja-v1.5-q5_k title localized in EN');
-    assert.ok(rtSel.options[2].textContent.includes(I18N.en.speechCatalogModelHaasV15Q4Title), 'haas-ja-v1.5-q4_k title localized in EN');
-    assert.ok(!jpRe.test(rtSel.options[0].textContent), 'haas-ja-v1.5-q8_0 option has no Japanese in EN');
-    assert.strictEqual(doc.els['speech-model-note-rt'].textContent, I18N.en.speechCatalogModelHaasV15Q8Note, 'haas-ja-v1.5-q8_0 note localized in EN');
-    assert.strictEqual(S.catalogNote(v15Status.models[1].part), I18N.en.speechCatalogModelHaasV15Q5Note, 'haas-ja-v1.5-q5_k note localized in EN');
-    assert.strictEqual(S.catalogNote(v15Status.models[2].part), I18N.en.speechCatalogModelHaasV15Q4Note, 'haas-ja-v1.5-q4_k note localized in EN');
+    const rtTitle = SChibi.catalogTitle(v15Status.runtime.part);
+    const rtNote = SChibi.catalogNote(v15Status.runtime.part);
+    assert.strictEqual(rtTitle, I18N.en.speechCatalogRuntimeSpeechTitle, 'v0.21.0 runtime title localized in EN');
+    assert.strictEqual(rtNote, I18N.en.speechCatalogRuntimeSpeechNote, 'v0.21.0 runtime note localized in EN');
+    assert.ok(!jpRe.test(rtTitle) && !jpRe.test(rtNote), 'v0.21.0 runtime title/note have no Japanese fallback in EN');
+    assert.ok(rtSel.options[0].textContent.includes(I18N.en.speechCatalogModelChibiAsrV2Q8Title), 'Chibi ASR v2 title localized in EN');
+    assert.strictEqual(rtSel.value, 'chibi-asr-v2-q8_0', 'new profile selects the configured default Chibi model');
+    assert.ok(!jpRe.test(rtSel.options[0].textContent), 'Chibi ASR v2 option has no Japanese in EN');
+    assert.strictEqual(doc.els['speech-model-note-rt'].textContent, I18N.en.speechCatalogModelChibiAsrV2Q8Note, 'Chibi ASR v2 note localized in EN');
+    assert.ok(rtSel.options[1].textContent.includes(I18N.en.speechCatalogModelHaasV15Q8Title), 'haas-ja-v1.5-q8_0 title localized in EN');
+    assert.strictEqual(SChibi.catalogNote(v15Status.models[2].part), I18N.en.speechCatalogModelHaasV15Q5Note, 'haas-ja-v1.5-q5_k note localized in EN');
+    assert.strictEqual(SChibi.catalogNote(v15Status.models[3].part), I18N.en.speechCatalogModelHaasV15Q4Note, 'haas-ja-v1.5-q4_k note localized in EN');
   }
 
-  // Outdated runtime Update flow + v0.20.0 / Haas-ja-v1.5 catalog localization
+  // Outdated runtime Update flow + v0.21.0 / ASR catalog localization
   {
     const I18N = loadI18n(__dirname);
     const tEn = createTranslator(I18N, 'en');
@@ -1017,10 +1020,10 @@ const LEGACY_WHISPER = {
       defaultModel: 'haas-ja-v1.5-q8_0',
       runtime: {
         part: {
-          id: 'speech-runtime-v0.20.0-win-x64',
-          title: 'speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)',
-          note: '軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)',
-          size: 21198547
+          id: 'speech-runtime-v0.21.0-win-x64',
+          title: 'speech.cpp 実行ファイル (v0.21.0 / Windows x64 AVX2/Vulkan)',
+          note: 'Chibi ASR v2 対応のローカル音声認識エンジン(約21MB)',
+          size: 21647148
         },
         status: { installed: false, updateRequired: true, installedVersion: 'legacy', size: 28000000 }
       },
@@ -1058,7 +1061,7 @@ const LEGACY_WHISPER = {
     assert.strictEqual(els['btn-speech-runtime-install'].textContent, I18N.en.speechUpdate, 'Runtime button labeled Update');
     assert.strictEqual(els['btn-speech-runtime-remove'].classList.contains('hidden'), false, 'Remove button remains visible alongside Update');
     assert.ok(els['speech-runtime-status'].textContent.includes(I18N.en.speechUpdateRequired), 'Runtime status shows Update required');
-    assert.ok(els['speech-ready-hint-rt'].textContent.includes('20 MB'), 'Outdated hint includes dynamic runtime size');
+    assert.ok(els['speech-ready-hint-rt'].textContent.includes('21 MB'), 'Outdated hint includes dynamic runtime size');
     assert.strictEqual(els['btn-speech-quick-runtime-rt'].classList.contains('hidden'), false, 'Quick runtime update button visible');
     assert.strictEqual(els['btn-speech-quick-runtime-rt'].textContent, I18N.en.speechUpdateEngine, 'Quick button labeled Update Speech Engine');
 
@@ -1068,8 +1071,8 @@ const LEGACY_WHISPER = {
     assert.ok(rtSel.options[1].textContent.includes(I18N.en.speechCatalogModelHaasV15Q5Title));
     assert.ok(rtSel.options[2].textContent.includes(I18N.en.speechCatalogModelHaasV15Q4Title));
     assert.strictEqual(els['speech-model-note-rt'].textContent, I18N.en.speechCatalogModelHaasV15Q8Note);
-    assert.ok(I18N.en.speechCatalogRuntimeSpeechTitle.includes('v0.20.0'));
-    assert.ok(I18N.ja.speechCatalogRuntimeSpeechTitle.includes('v0.20.0'));
+    assert.ok(I18N.en.speechCatalogRuntimeSpeechTitle.includes('v0.21.0'));
+    assert.ok(I18N.ja.speechCatalogRuntimeSpeechTitle.includes('v0.21.0'));
     assert.ok(tJa('speechCatalogModelHaasV15Q8Title').includes('Haas-ja v1.5'));
 
     // Clicking Update shows progress + cancel and hides Update & Remove while downloading
@@ -1081,9 +1084,9 @@ const LEGACY_WHISPER = {
     assert.strictEqual(els['speech-runtime-progress'].classList.contains('hidden'), false);
 
     // Completing update transitions runtime row to Installed + Ready
-    statusPayload.runtime.status = { installed: true, updateRequired: false, installedVersion: 'speech-runtime-v0.20.0-win-x64', size: 21198547 };
+    statusPayload.runtime.status = { installed: true, updateRequired: false, installedVersion: 'speech-runtime-v0.21.0-win-x64', size: 21647148 };
     statusPayload.local = { ready: true, runtimeInstalled: true, runtimeUpdateRequired: false, modelInstalled: true, reason: '', reasonCode: '', modelWarning: '' };
-    S9.onInstallEvent(startedReqId, 'done', 21198547, 21198547, '');
+    S9.onInstallEvent(startedReqId, 'done', 21647148, 21647148, '');
     await new Promise((r) => setTimeout(r, 15));
     assert.strictEqual(els['btn-speech-runtime-install'].classList.contains('hidden'), true, 'Update button hidden once up-to-date');
     assert.strictEqual(els['btn-speech-runtime-remove'].classList.contains('hidden'), false, 'Remove button visible once up-to-date');
@@ -1142,15 +1145,16 @@ const LEGACY_WHISPER = {
     assert.deepStrictEqual(secondOut.voice.realtime.whisper.futureNested, { beamSize: 5 }, 'snapshot is isolated from caller mutations');
   }
 
-  // EN and JA localization for all five target catalog IDs (Windows v0.20.0, macOS arm64, and Haas-ja v1.5 variants).
+  // EN and JA localization for runtime and model catalog entries, including Chibi ASR v2.
   {
     const I18N = loadI18n(__dirname);
     const tEn = createTranslator(I18N, 'en');
     const tJa = createTranslator(I18N, 'ja');
     const jpRe = /[\u3040-\u30ff\u4e00-\u9fff]/;
     const targets = [
-      { id: 'speech-runtime-v0.20.0-win-x64', titleKey: 'speechCatalogRuntimeSpeechTitle', noteKey: 'speechCatalogRuntimeSpeechNote' },
+      { id: 'speech-runtime-v0.21.0-win-x64', titleKey: 'speechCatalogRuntimeSpeechTitle', noteKey: 'speechCatalogRuntimeSpeechNote' },
       { id: 'speech-runtime-macos-arm64', titleKey: 'speechCatalogRuntimeSpeechMacTitle', noteKey: 'speechCatalogRuntimeSpeechMacNote' },
+      { id: 'chibi-asr-v2-q8_0', titleKey: 'speechCatalogModelChibiAsrV2Q8Title', noteKey: 'speechCatalogModelChibiAsrV2Q8Note' },
       { id: 'haas-ja-v1.5-q8_0', titleKey: 'speechCatalogModelHaasV15Q8Title', noteKey: 'speechCatalogModelHaasV15Q8Note' },
       { id: 'haas-ja-v1.5-q5_k', titleKey: 'speechCatalogModelHaasV15Q5Title', noteKey: 'speechCatalogModelHaasV15Q5Note' },
       { id: 'haas-ja-v1.5-q4_k', titleKey: 'speechCatalogModelHaasV15Q4Title', noteKey: 'speechCatalogModelHaasV15Q4Note' }

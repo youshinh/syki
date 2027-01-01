@@ -559,8 +559,10 @@ function extractFunction(src, headerRe) {
   const macIds = [...new Set([...sharedIds, ...extractRustCatalogIds(macSpeechSrc)])];
   const allBackendIds = [...new Set([...winIds, ...macIds])];
 
-  assert.ok(winIds.includes('speech-runtime-v0.20.0-win-x64'), 'Windows catalog includes speech-runtime-v0.20.0-win-x64');
+  assert.ok(winIds.includes('speech-runtime-v0.21.0-win-x64'), 'Windows catalog includes speech-runtime-v0.21.0-win-x64');
   assert.ok(macIds.includes('speech-runtime-macos-arm64'), 'macOS catalog includes speech-runtime-macos-arm64');
+  assert.ok(winIds.includes('chibi-asr-v2-q8_0'), 'Windows catalog includes chibi-asr-v2-q8_0');
+  assert.ok(macIds.includes('chibi-asr-v2-q8_0'), 'macOS catalog includes chibi-asr-v2-q8_0');
   for (const id of ['haas-ja-v1.5-q8_0', 'haas-ja-v1.5-q5_k', 'haas-ja-v1.5-q4_k']) {
     assert.ok(winIds.includes(id), `Windows catalog includes ${id}`);
     assert.ok(macIds.includes(id), `macOS catalog includes ${id}`);

@@ -65,7 +65,7 @@ syki/
 - `F12` Image generation & infographic prompt (OpenAI-compatible + Gemini)
 - `F13` Semantic search (`semindex` with `memmap2` + SIMD cosine scan)
 - `F18` Embedded PTY terminal (`portable-pty` ConPTY + `xterm.js` + git worktree helper)
-- `F21` Local STT (`speech.cpp` + `Haas-ja` default + OpenAI-compatible STT; pure Rust `symphonia`+`rubato` WAV transcoding)
+- `F21` Local STT (`speech.cpp` + Chibi ASR v2 default + selectable Haas-ja and other models + OpenAI-compatible STT; pure Rust `symphonia`+`rubato` WAV transcoding)
 - `F22` Meeting recording (typed COM WASAPI loopback + mic dual capture & mix)
 - `F23` Image paste & **AI OCR only** (Vision LLM via OpenAI-compatible VLM / Gemini Vision + `syki-cli ocr run <image>` / `ocr <image>`)
 
@@ -91,7 +91,7 @@ flowchart LR
     T11["#11 CDP PDF Print<br>F08/syki tab pdf"]
     T12["#12 AI & Vision OCR<br>F11/F12/F23/syki ocr"]
     T13["#13 Embedded PTY<br>F18/syki pty"]
-    T14["#14 Speech STT<br>F21 Haas-ja/syki speech"]
+    T14["#14 Speech STT<br>F21 Chibi ASR v2/syki speech"]
     T15["#15 Meeting Audio<br>F22 WASAPI Loopback"]
     T16["#16 E2E & Perf Gate<br>RPC + RAM/Latency Gates"]
 

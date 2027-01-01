@@ -1,4 +1,4 @@
-//! Local STT (`speech.cpp` / `Haas-ja`), Pure-Rust PCM16 WAV encoder, and Voice Cache (#14).
+//! Local STT (`speech.cpp` / Chibi ASR / Haas-ja), Pure-Rust PCM16 WAV encoder, and Voice Cache (#14).
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use syki_core::rpc::RpcEvent;
 use syki_core::speech::catalog::{
-    build_catalog_views, build_speech_status_json, haas_asr_models, part_view_json_with_status,
+    build_catalog_views, build_speech_status_json, part_view_json_with_status,
     resolve_catalog_part, resolve_model_part as shared_resolve_model_part,
-    selected_model_id as shared_selected_model_id, shared_addons, CatalogPart, SpeechStatusParams,
-    DEFAULT_MODEL_WINDOWS,
+    selected_model_id as shared_selected_model_id, shared_addons, shared_asr_models, CatalogPart,
+    SpeechStatusParams, DEFAULT_MODEL_WINDOWS,
 };
 pub use syki_core::speech::chunking::TranscriptionOutcome;
 #[cfg(test)]
@@ -138,14 +138,14 @@ pub fn validate_whisper_model_file(path: &Path) -> Result<Value, String> {
 
 fn catalog_runtime_speech() -> CatalogPart {
     CatalogPart {
-        id: "speech-runtime-v0.20.0-win-x64",
+        id: "speech-runtime-v0.21.0-win-x64",
         kind: "runtime",
         role: "runtime",
-        title: "speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)",
-        note: "軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)",
-        url: "https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.0/speech-0.20.0-windows-x64-vulkan.zip".into(),
-        sha256: "cf375bfb105aa46ec982c041cd03826d7ff8aff98e31d2cc5cb103bafa3f30c2".into(),
-        size: 21_198_547,
+        title: "speech.cpp 実行ファイル (v0.21.0 / Windows x64 AVX2/Vulkan)",
+        note: "Chibi ASR v2対応のローカル音声認識エンジン(約21MB)",
+        url: "https://github.com/nyosegawa/speech.cpp/releases/download/v0.21.0/speech-0.21.0-windows-x64-vulkan.zip".into(),
+        sha256: "1859732d6be42b0856af00b8bf1d7b8609a25822f8f7bfb357dd0a5e830e1945".into(),
+        size: 21_647_148,
         entry: "speech-cpp/speech.exe".into(),
         is_zip: true,
         extract_patterns: &["speech.exe", "speech.dll", "ggml*.dll"],
@@ -203,7 +203,7 @@ fn catalog_asr_models() -> Vec<CatalogPart> {
         is_zip: true,
         extract_patterns: &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"],
     }];
-    models.extend(haas_asr_models());
+    models.extend(shared_asr_models());
     models.extend([
         CatalogPart::file_model(
             "kotoba-v2.0-q5_0",
@@ -267,7 +267,7 @@ fn uses_sherpa_onnx(model_id: &str) -> bool {
 }
 
 fn uses_speech_cpp(model_id: &str, cfg: &Value) -> bool {
-    if model_id.starts_with("haas-") {
+    if model_id.starts_with("haas-") || model_id.starts_with("chibi-asr-v2") {
         return true;
     }
     if model_id == "custom-path" {
@@ -3898,6 +3898,34 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(work_dir);
+    }
+
+    #[test]
+    fn chibi_asr_v2_uses_speech_cpp_v021_and_is_listed_as_a_model() {
+        let model_id = "chibi-asr-v2-q8_0";
+        assert!(uses_speech_cpp(model_id, &json!({})));
+        assert_eq!(
+            runtime_for_model(model_id, &json!({})).id,
+            "speech-runtime-v0.21.0-win-x64"
+        );
+        assert!(catalog_asr_models()
+            .iter()
+            .any(|model| model.id == model_id));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-speech-chibi-default-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let status = get_speech_status(&data_dir, "{}");
+        assert_eq!(status["defaultModel"], model_id);
+        assert!(status["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["part"]["id"] == model_id));
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 
     #[test]
