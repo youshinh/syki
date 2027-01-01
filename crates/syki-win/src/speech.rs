@@ -3912,14 +3912,20 @@ mod tests {
             .iter()
             .any(|model| model.id == model_id));
 
-        let data_dir = tempfile::tempdir().unwrap();
-        let status = get_speech_status(data_dir.path(), "{}");
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-speech-chibi-default-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let status = get_speech_status(&data_dir, "{}");
         assert_eq!(status["defaultModel"], model_id);
         assert!(status["models"]
             .as_array()
             .unwrap()
             .iter()
             .any(|model| model["part"]["id"] == model_id));
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 
     #[test]
